@@ -42,6 +42,9 @@ pub struct ImageConverterApp {
     toast: Option<pages::jobs::Toast>,
     /// SPEC FR-GEN-012: no wheel bloom/rotation.
     reduced_motion: bool,
+    tray_menu: crate::ui::tray_menu::TrayMenu,
+    /// Settings for the wheel: hotkey being recorded, hover delay.
+    wheel_prefs: crate::ui::wheel::Prefs,
     prompt_seen: usize,
 }
 
@@ -75,12 +78,16 @@ impl ImageConverterApp {
             placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0,
             theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0,
             jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None,
-            reduced_motion: match get("reduced_motion").as_str() { "1" => true, "0" => false, _ => !crate::platform::system_animations() } };
+            // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
+            reduced_motion: get("wheel_motion_off") == "1",
+            tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get("hotkey"), &get("dwell_ms")) };
         app.jobs.load_history(security::data_dir().join("jobs.tsv"), 30);
         app.apply_nav(get("tab").parse().unwrap_or(0));
         // Debug builds: open the click-mode wheel at (600, 400) on these files, to look at it without a drag.
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_WHEEL") { app.wheel.open(600, 400, false, std::env::split_paths(&p).collect()); }
+        #[cfg(debug_assertions)]
+        if std::env::var_os("GDRA_DEMO_MENU").is_some() { app.tray_menu.open(1500, 900); }
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
@@ -166,7 +173,8 @@ impl eframe::App for ImageConverterApp {
         storage.set_string("defender", flag(self.state.scan_opts.defender));
         storage.set_string("clamav", flag(self.state.scan_opts.clamav));
         storage.set_string("deep_scan", flag(self.state.scan_opts.deep));
-        storage.set_string("reduced_motion", flag(self.reduced_motion));
+        storage.set_string("wheel_motion_off", flag(self.reduced_motion));
+        self.wheel_prefs.save(storage);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -198,7 +206,7 @@ impl eframe::App for ImageConverterApp {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
                     if self.nav == 3 {
                         let mut notice = None;
-                        pages::jobs::show(ui, &mut self.jobs, &mut notice, &self.paused, &mut self.reduced_motion);
+                        pages::jobs::show(ui, &mut self.jobs, &mut notice, &self.paused, &mut self.reduced_motion, &mut self.wheel_prefs);
                         if let Some(n) = notice { self.toast = Some(pages::jobs::Toast::Text(n, std::time::Instant::now())); }
                         return;
                     }
@@ -267,10 +275,9 @@ impl ImageConverterApp {
 
 /// Resident-app behaviour: tray/hook signals, the wheel, jobs and the result toast.
 impl ImageConverterApp {
-    fn resident(&mut self, ctx: &egui::Context) {
+    fn signal(&mut self, ctx: &egui::Context, s: crate::platform::Signal) {
         use crate::platform::Signal;
         use std::sync::atomic::Ordering;
-        while let Ok(s) = self.signals.try_recv() {
             match s {
                 Signal::Open { x, y, drag, files } => self.wheel.open(x, y, drag, files),
                 Signal::Cycle => self.wheel.cycle(),
@@ -286,7 +293,16 @@ impl ImageConverterApp {
                     self.toast = Some(pages::jobs::Toast::Text(if now { tr("Wheel paused", "Đã tạm dừng vòng thao tác") } else { tr("Wheel on", "Đã bật vòng thao tác") }.into(), std::time::Instant::now()));
                 }
                 Signal::Exit => { self.exiting = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                Signal::Menu { x, y } => self.tray_menu.open(x, y),
             }
+    }
+
+    fn resident(&mut self, ctx: &egui::Context) {
+        use crate::{platform::Signal, ui::tray_menu::Choice};
+        while let Ok(s) = self.signals.try_recv() { self.signal(ctx, s); }
+        let paused = self.paused.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(c) = self.tray_menu.show(ctx, paused) {
+            self.signal(ctx, match c { Choice::Open => Signal::ShowWorkspace, Choice::TogglePause => Signal::TogglePause, Choice::Exit => Signal::Exit });
         }
         // Closing the window hides it; the app stays in the tray until "Exit".
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {

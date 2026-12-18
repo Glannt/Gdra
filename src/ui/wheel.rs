@@ -5,19 +5,20 @@
 //! creation while the user is mid-drag).
 use crate::{domain::{context::FileContext, registry::{self, Descriptor, Mode, Op}}, platform, ui::{i18n::{pick, tr}, icons, theme}};
 use eframe::egui::{self, epaint::Mesh, pos2, vec2, Color32, ImageSource, Pos2, Rect, Stroke, Vec2};
-use std::{f32::consts::TAU, path::PathBuf, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{f32::consts::TAU, path::PathBuf, sync::atomic::{AtomicBool, AtomicU32, Ordering}, time::{Duration, Instant}};
 
 pub const TITLE: &str = "Gdra wheel";
 /// Window side in points (leaves room for the hovered segment to grow).
 const SIZE: f32 = 400.0;
 const HUB: f32 = 62.0;
 const OUTER: f32 = 176.0;
-/// Hover this long on a group to open it (SPEC §5.5 default 350 ms).
-const DWELL: Duration = Duration::from_millis(350);
+/// Hover this long on a group (or the centre, to go back) before the wheel acts. Set in Settings; 1 s by default
+/// so passing over a group on the way to another item does not open it.
+pub static DWELL_MS: AtomicU32 = AtomicU32::new(1000);
 const OPEN_ANIM: f32 = 0.18;
-const SWITCH_ANIM: f32 = 0.22;
+const SWITCH_ANIM: f32 = 0.24;
 
-/// SPEC FR-GEN-012: no bloom/rotation when set.
+/// SPEC FR-GEN-012: no grow/fade when set (Settings › Reduce motion).
 pub static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,11 @@ pub fn entries(mode: Mode, ctx: Option<&FileContext>) -> Vec<Entry> {
     out.into_iter().map(|e| match e { Entry::Group(_, mut v) if v.len() == 1 => Entry::Leaf(v.remove(0)), e => e }).collect()
 }
 
+/// How a new ring comes in: Shift (next mode) grows it from the centre; entering or leaving a submenu makes the
+/// items rise out of the hub and fade in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switch { Grow, FadeUp }
+
 pub struct Wheel {
     pub open: bool,
     drag: bool,
@@ -113,16 +119,17 @@ pub struct Wheel {
     opened_at: Instant,
     /// Last mode change or submenu enter/leave, for the ring transition.
     switched_at: Instant,
-    /// +1 = new ring turns in clockwise (next mode / into a submenu), -1 = back.
-    switch_dir: f32,
+    switch: Switch,
     focus: bool,
+    /// The open animation starts on the first painted frame, not when the signal arrived.
+    painted: bool,
 }
 
 impl Default for Wheel {
     fn default() -> Self {
         let long_ago = Instant::now() - Duration::from_secs(10);
         Self { open: false, drag: false, anchor: (0, 0), mode: Mode::Convert, files: None, sub: None, hover: Hit::Outside, hover_since: Instant::now(),
-            drag_ended: None, opened_at: long_ago, switched_at: long_ago, switch_dir: 1.0, focus: false }
+            drag_ended: None, opened_at: long_ago, switched_at: long_ago, switch: Switch::Grow, focus: false, painted: false }
     }
 }
 
@@ -137,11 +144,11 @@ impl Wheel {
         platform::WHEEL_OPEN.store(true, Ordering::Relaxed);
     }
     pub fn cycle(&mut self) {
-        if self.open { self.mode = self.mode.next(); self.sub = None; self.switched(1.0); }
+        if self.open { self.mode = self.mode.next(); self.sub = None; self.switched(Switch::Grow); }
     }
     pub fn drag_ended(&mut self) { if self.open && self.drag { self.drag_ended = Some(Instant::now()); } }
     pub fn close(&mut self) { self.open = false; platform::WHEEL_OPEN.store(false, Ordering::Relaxed); }
-    fn switched(&mut self, dir: f32) { self.switched_at = Instant::now(); self.switch_dir = dir; self.hover = Hit::Outside; }
+    fn switched(&mut self, how: Switch) { self.switched_at = Instant::now(); self.switch = how; self.hover = Hit::Outside; }
 
     fn ring(&self) -> (Vec<Entry>, Option<&'static str>) {
         let root = entries(self.mode, self.files.as_ref());
@@ -167,6 +174,7 @@ impl Wheel {
 
     fn frame(&mut self, ui: &mut egui::Ui) -> Option<Pick> {
         let ctx = &ui.ctx().clone();
+        if !std::mem::replace(&mut self.painted, true) { self.opened_at = Instant::now(); }
         let ppp = platform::place(TITLE, self.anchor.0, self.anchor.1, SIZE).unwrap_or(ctx.pixels_per_point());
         if std::mem::take(&mut self.focus) { ctx.send_viewport_cmd(egui::ViewportCommand::Focus); } // click mode: keys go to the wheel
         let center = pos2(SIZE / 2.0, SIZE / 2.0);
@@ -180,7 +188,7 @@ impl Wheel {
         let (ring, _) = self.ring();
         let h = hit(cursor - center, ring.len(), HUB, OUTER);
         if h != self.hover { self.hover = h; self.hover_since = Instant::now(); }
-        let dwelled = self.hover_since.elapsed() >= DWELL;
+        let dwelled = self.hover_since.elapsed() >= Duration::from_millis(DWELL_MS.load(Ordering::Relaxed) as u64);
 
         let mut picked = None;
         let choose = |e: Option<&Entry>, files: Option<FileContext>| -> Option<Pick> {
@@ -195,16 +203,16 @@ impl Wheel {
         } else if clicked && !self.drag {
             match h {
                 Hit::Segment(i) => match ring.get(i) {
-                    Some(Entry::Group(..)) => { self.sub = Some(i); self.switched(1.0); }
+                    Some(Entry::Group(..)) => { self.sub = Some(i); self.switched(Switch::FadeUp); }
                     e => { picked = choose(e, self.files.clone()); if picked.is_some() { self.close(); } }
                 },
-                Hit::Center if self.sub.is_some() => { self.sub = None; self.switched(-1.0); }
+                Hit::Center if self.sub.is_some() => { self.sub = None; self.switched(Switch::FadeUp); }
                 _ => self.close(),
             }
         } else if dwelled && self.drag {
             match h {
-                Hit::Segment(i) if self.sub.is_none() && matches!(ring.get(i), Some(Entry::Group(..))) => { self.sub = Some(i); self.switched(1.0); }
-                Hit::Center if self.sub.is_some() => { self.sub = None; self.switched(-1.0); }
+                Hit::Segment(i) if self.sub.is_none() && matches!(ring.get(i), Some(Entry::Group(..))) => { self.sub = Some(i); self.switched(Switch::FadeUp); }
+                Hit::Center if self.sub.is_some() => { self.sub = None; self.switched(Switch::FadeUp); }
                 _ => {}
             }
         }
@@ -224,47 +232,56 @@ impl Wheel {
         let progress = |since: Instant, secs: f32| if reduced { 1.0 } else { ease_out(since.elapsed().as_secs_f32() / secs) };
         let open = progress(self.opened_at, OPEN_ANIM);
         let switch = progress(self.switched_at, SWITCH_ANIM);
-        let scale = 0.82 + 0.18 * open;
-        let (r0, r1) = (HUB * scale + 3.0, OUTER * scale);
-        // A new ring (mode change, submenu) turns in from a few degrees back and fades in.
-        let turn = (1.0 - switch) * 0.35 * self.switch_dir;
         let fade = |col: Color32, t: f32| col.gamma_multiply(t.clamp(0.0, 1.0));
         let p = ui.painter().clone();
 
-        p.circle_filled(c, r1 + 6.0, fade(Color32::from_black_alpha(60), open));
-        p.circle_filled(c, r1, fade(theme::surface(), open));
+        // Whole wheel: grows from 82 % when it opens.
+        let scale = 0.82 + 0.18 * open;
+        let hub = HUB * scale;
+        let r0 = hub + 3.0;
+        let full = OUTER * scale;
+        // Items: Shift grows the ring from 85 %; a submenu rises out of the hub (outer edge sweeps from hub to rim).
+        let (r1, items_alpha) = match self.switch {
+            Switch::Grow => (r0 + (full - r0) * (0.85 + 0.15 * switch), open * switch),
+            Switch::FadeUp => (r0 + (full - r0) * switch, open * switch),
+        };
+        let shift = match self.switch { Switch::FadeUp => (1.0 - switch) * 10.0, Switch::Grow => 0.0 }; // labels drift up into place
+
+        p.circle_filled(c, full + 6.0, fade(Color32::from_black_alpha(60), open));
+        p.circle_filled(c, full, fade(theme::surface(), open));
         let n = ring.len().max(1);
         let step = TAU / n as f32;
         for (i, e) in ring.iter().enumerate() {
-            let glow = ui.ctx().animate_bool_with_time(egui::Id::new(("wheel-hover", self.mode as u8, self.sub, i)), h == Hit::Segment(i), 0.12);
-            let a = mid_angle(i, n) - turn;
-            let grow = 8.0 * glow;
-            let alpha = open * switch;
-            p.add(sector(c, r0, r1 + grow, a - step / 2.0, a + step / 2.0, fade(lerp(theme::surface_alt(), theme::accent(), glow), alpha)));
-            let ink = fade(lerp(theme::fg(), theme::on_accent(), glow), alpha);
-            let at = polar(c, a, (r0 + r1 + grow) / 2.0);
-            egui::Image::new(e.icon()).tint(ink).paint_at(ui, Rect::from_center_size(at - vec2(0.0, 11.0), Vec2::splat(20.0)));
+            let glow = ui.ctx().animate_bool_with_time(egui::Id::unique(("wheel-hover", self.mode as u8, self.sub, i)), h == Hit::Segment(i), 0.12);
+            let a = mid_angle(i, n);
+            let grow = 6.0 * glow;
+            p.add(sector(c, r0, r1 + grow, a - step / 2.0, a + step / 2.0, fade(lerp(theme::surface_alt(), theme::accent(), glow), items_alpha)));
+            let ink = fade(lerp(theme::fg(), theme::on_accent(), glow), items_alpha);
+            // Icon + label centred as one block on the middle of the band.
+            let at = polar(c, a, (r0 + r1) / 2.0) + vec2(0.0, shift);
             let chord = 2.0 * ((r0 + r1) / 2.0) * (step / 2.0).sin();
-            let galley = p.layout(e.label().to_string(), theme::bold_font(12.5), ink, (chord * 0.86).min(r1 - r0 - 8.0));
-            p.galley(at + vec2(-galley.size().x / 2.0, 3.0), galley, ink);
+            let galley = p.layout(e.label().to_string(), theme::bold_font(12.5), ink, (chord * 0.86).min(r1 - r0 - 10.0).max(40.0));
+            let block = 20.0 + 4.0 + galley.size().y;
+            let top = at.y - block / 2.0;
+            egui::Image::new(e.icon()).tint(ink).paint_at(ui, Rect::from_center_size(pos2(at.x, top + 10.0), Vec2::splat(20.0)));
+            p.galley(pos2(at.x - galley.size().x / 2.0, top + 24.0), galley, ink);
             if matches!(e, Entry::Group(..)) {
-                // Dots on the rim mark a submenu (opens after a short hover, or on click).
-                for k in [-1.0f32, 0.0, 1.0] { p.circle_filled(polar(c, a + k * 0.045, r1 + grow - 8.0), 2.0, ink); }
+                // Three dots on the rim mark a submenu.
+                for k in [-1.0f32, 0.0, 1.0] { p.circle_filled(polar(c, a + k * 0.04, r1 + grow - 7.0), 1.8, ink); }
             }
         }
-        // Thin dividers: the ring stays fully covered but reads as separate buttons.
+        // Dividers on the exact segment edges, from the hub to the rim.
         if n > 1 {
             for i in 0..n {
-                let a = mid_angle(i, n) - turn - step / 2.0;
-                p.line_segment([polar(c, a, r0), polar(c, a, r1)], Stroke::new(2.0, fade(theme::surface(), open)));
+                let a = mid_angle(i, n) - step / 2.0;
+                p.line_segment([polar(c, a, r0), polar(c, a, full)], Stroke::new(2.0, fade(theme::surface(), open)));
             }
         }
-        p.circle_stroke(c, r1, Stroke::new(1.0, fade(theme::border(), open)));
 
-        // Hub: mode or submenu title, item count, and a strip showing which of the three modes is on.
-        let hub_hot = ui.ctx().animate_bool_with_time(egui::Id::new("wheel-hub"), h == Hit::Center, 0.12);
-        p.circle_filled(c, HUB * scale, fade(lerp(theme::bg(), theme::surface_alt(), hub_hot), open));
-        p.circle_stroke(c, HUB * scale, Stroke::new(1.5, fade(theme::accent(), open)));
+        // Hub: mode or submenu title, item count, slider dots.
+        let hub_hot = ui.ctx().animate_bool_with_time(egui::Id::unique("wheel-hub"), h == Hit::Center, 0.12);
+        p.circle_filled(c, hub, fade(lerp(theme::bg(), theme::surface_alt(), hub_hot), open));
+        p.circle_stroke(c, hub, Stroke::new(1.5, fade(theme::accent(), open)));
         let top = title.unwrap_or(pick(self.mode.label().0, self.mode.label().1));
         p.text(c - vec2(0.0, 16.0), egui::Align2::CENTER_CENTER, top, theme::bold_font(14.5), fade(theme::fg(), open * switch));
         let sub = match (self.files.as_ref().map(|f| f.items.len()), self.sub.is_some()) {
@@ -274,14 +291,73 @@ impl Wheel {
             _ => tr("Shift: next", "Shift: đổi").to_string(),
         };
         p.text(c + vec2(0.0, 3.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(11.0), fade(theme::fg_muted(), open));
-        let x = ui.ctx().animate_value_with_time(egui::Id::new("wheel-mode-dot"), self.mode as u8 as f32, if reduced { 0.0 } else { SWITCH_ANIM });
-        for k in 0..3 { p.circle_filled(c + vec2((k as f32 - 1.0) * 12.0, 24.0), 2.5, fade(theme::border(), open)); }
-        p.rect_filled(Rect::from_center_size(c + vec2((x - 1.0) * 12.0, 24.0), vec2(12.0, 5.0)), 3.0, fade(theme::accent(), open));
+        slider_dots(ui, c + vec2(0.0, 24.0), 3, self.mode as usize, reduced, open);
         if ring.is_empty() {
-            p.text(c + vec2(0.0, (r0 + r1) / 2.0), egui::Align2::CENTER_CENTER, tr("Nothing fits these files", "Không có thao tác phù hợp"),
+            p.text(c + vec2(0.0, (r0 + full) / 2.0), egui::Align2::CENTER_CENTER, tr("Nothing fits these files", "Không có thao tác phù hợp"),
                 egui::FontId::proportional(12.0), fade(theme::fg_muted(), open));
         }
     }
+}
+
+/// Hero-slider style page dots: the current one stretches into a pill and the others make room.
+fn slider_dots(ui: &egui::Ui, center: Pos2, count: usize, current: usize, reduced: bool, alpha: f32) {
+    let (dot, pill, gap) = (6.0, 18.0, 5.0);
+    let widths: Vec<f32> = (0..count).map(|k| {
+        let t = ui.ctx().animate_bool_with_time(egui::Id::unique(("wheel-dot", k)), k == current, if reduced { 0.0 } else { SWITCH_ANIM });
+        dot + (pill - dot) * t
+    }).collect();
+    let total = widths.iter().sum::<f32>() + gap * (count.saturating_sub(1)) as f32;
+    let mut x = center.x - total / 2.0;
+    for w in &widths {
+        let t = (w - dot) / (pill - dot);
+        let col = lerp(theme::border(), theme::accent(), t).gamma_multiply(alpha);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(x, center.y - dot / 2.0), vec2(*w, dot)), dot / 2.0, col);
+        x += w + gap;
+    }
+}
+
+/// Wheel settings kept between runs: hotkey (Win32 MOD_* flags + virtual key) and the hover delay.
+pub struct Prefs { pub hotkey: (u32, u32), pub dwell_ms: u32, pub recording: bool }
+
+impl Prefs {
+    pub fn load(hotkey: &str, dwell: &str) -> Self {
+        let hotkey = hotkey.split_once(':').and_then(|(m, k)| Some((m.parse().ok()?, k.parse().ok()?))).filter(|&(m, k): &(u32, u32)| m & 0b11 != 0 && k != 0);
+        let p = Self { hotkey: hotkey.unwrap_or((0x0001 | 0x0002, 0x20)), dwell_ms: dwell.parse().unwrap_or(1000).clamp(200, 2000), recording: false };
+        p.apply();
+        p
+    }
+    pub fn save(&self, s: &mut dyn eframe::Storage) {
+        s.set_string("hotkey", format!("{}:{}", self.hotkey.0, self.hotkey.1));
+        s.set_string("dwell_ms", self.dwell_ms.to_string());
+    }
+    pub fn apply(&self) {
+        platform::set_hotkey(self.hotkey.0, self.hotkey.1);
+        DWELL_MS.store(self.dwell_ms, Ordering::Relaxed);
+    }
+}
+
+/// Win32 virtual-key code for the keys a wheel shortcut may use (letters, digits, F1–F12, Space).
+pub fn vk_of(key: egui::Key) -> Option<u32> {
+    use egui::Key::*;
+    let name = key.name();
+    match key {
+        Space => Some(0x20),
+        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12 => name[1..].parse::<u32>().ok().map(|n| 0x6F + n),
+        _ if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() => Some(name.as_bytes()[0].to_ascii_uppercase() as u32),
+        _ => None,
+    }
+}
+
+/// "Ctrl+Alt+Space" for MOD_* flags and a virtual key.
+pub fn hotkey_label((mods, vk): (u32, u32)) -> String {
+    let mut s = String::new();
+    for (bit, name) in [(0x2, "Ctrl+"), (0x1, "Alt+"), (0x4, "Shift+"), (0x8, "Win+")] { if mods & bit != 0 { s.push_str(name); } }
+    match vk {
+        0x20 => s.push_str("Space"),
+        0x70..=0x7B => s.push_str(&format!("F{}", vk - 0x6F)),
+        _ => s.push(char::from_u32(vk).unwrap_or('?')),
+    }
+    s
 }
 
 #[cfg(test)]
@@ -306,6 +382,17 @@ mod tests {
         let tools = entries(Mode::Tools, None);
         assert!(tools.iter().any(|e| matches!(e, Entry::Group(g, v) if g.0 == "Rotate" && v.len() == 3)));
         assert!(tools.len() <= 8, "root ring stays readable");
+    }
+
+    #[test]
+    fn hotkey_keys_and_labels() {
+        assert_eq!(vk_of(egui::Key::Space), Some(0x20));
+        assert_eq!(vk_of(egui::Key::G), Some(0x47));
+        assert_eq!(vk_of(egui::Key::Num5), Some(0x35));
+        assert_eq!(vk_of(egui::Key::F12), Some(0x7B));
+        assert_eq!(vk_of(egui::Key::Escape), None);
+        assert_eq!(hotkey_label((0x3, 0x20)), "Ctrl+Alt+Space");
+        assert_eq!(hotkey_label((0x6, 0x7B)), "Ctrl+Shift+F12");
     }
 
     #[test]
