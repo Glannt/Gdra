@@ -257,6 +257,13 @@ impl Wheel {
         // Shift: the ring arrives turned 15° and swings back to its place (submenus do not turn).
         let turn = match self.switch { Switch::Turn => (1.0 - switch) * 15f32.to_radians(), Switch::FadeUp => 0.0 };
 
+        let season = crate::ui::season::current();
+        let t = ui.input(|i| i.time) as f32;
+        if let Some(s) = season {
+            crate::ui::season::paint_back(&p, c, full, s, open, t);
+            if !reduced { ui.ctx().request_repaint(); } // particles move while the wheel is open
+        }
+        let base = season.map_or(theme::surface_alt(), |s| { let (col, k) = s.tint(); lerp(theme::surface_alt(), col, k) });
         p.circle_filled(c, full + 6.0, fade(Color32::from_black_alpha(60), open));
         p.circle_filled(c, full, fade(theme::surface(), open));
         let n = ring.len().max(1);
@@ -265,7 +272,7 @@ impl Wheel {
             let glow = ui.ctx().animate_bool_with_time(egui::Id::unique(("wheel-hover", self.mode as u8, self.sub, i)), h == Hit::Segment(i), 0.12);
             let a = mid_angle(i, n) + turn;
             let grow = 6.0 * glow;
-            p.add(sector(c, r0, r1 + grow, a - step / 2.0, a + step / 2.0, fade(lerp(theme::surface_alt(), theme::accent(), glow), items_alpha)));
+            p.add(sector(c, r0, r1 + grow, a - step / 2.0, a + step / 2.0, fade(lerp(base, theme::accent(), glow), items_alpha)));
             let ink = fade(lerp(theme::fg(), theme::on_accent(), glow), items_alpha);
             // Icon + label centred as one block on the middle of the band.
             let at = polar(c, a, (r0 + r1) / 2.0) + vec2(0.0, shift);
@@ -286,6 +293,10 @@ impl Wheel {
                 let a = mid_angle(i, n) + turn - step / 2.0;
                 p.line_segment([polar(c, a, r0), polar(c, a, full)], Stroke::new(2.0, fade(theme::surface(), open)));
             }
+        }
+
+        if let Some(s) = season {
+            crate::ui::season::paint_front(&p, c, full, s, open, self.opened_at.elapsed().as_secs_f32(), t, !reduced, SIZE);
         }
 
         // Hub: mode or submenu title, item count, slider dots.
@@ -335,6 +346,8 @@ pub struct Prefs {
     pub keys: [(u32, u32); platform::SHORTCUTS],
     pub trigger: u32,
     pub dwell_ms: u32,
+    /// Seasonal look: 0 off, 1–4 spring…winter, 5 by month.
+    pub season: u8,
     /// Shortcut whose edit dialog is open, with the combination pressed so far.
     pub editing: Option<(usize, Option<(u32, u32)>)>,
 }
@@ -348,7 +361,8 @@ impl Prefs {
         for (slot, s) in keys.iter_mut().zip(saved.split(';')) { if let Some(k) = pair(s) { *slot = k; } }
         let trigger = get("trigger").parse().ok().filter(|t| (1..=0xFE).contains(t) && *t != 0x1B).unwrap_or(0x10);
         if let Ok(mut h) = HIDDEN.lock() { *h = get("wheel_hidden").split(',').filter(|s| !s.is_empty()).map(String::from).collect(); }
-        let p = Self { keys, trigger, dwell_ms: get("dwell_ms").parse().unwrap_or(1000).clamp(200, 2000), editing: None };
+        let season = get("wheel_season").parse().ok().filter(|s| *s <= 5).unwrap_or(5);
+        let p = Self { keys, trigger, dwell_ms: get("dwell_ms").parse().unwrap_or(1000).clamp(200, 2000), season, editing: None };
         p.apply();
         p
     }
@@ -356,12 +370,14 @@ impl Prefs {
         s.set_string("hotkeys", self.keys.iter().map(|(m, k)| format!("{m}:{k}")).collect::<Vec<_>>().join(";"));
         s.set_string("trigger", self.trigger.to_string());
         s.set_string("dwell_ms", self.dwell_ms.to_string());
+        s.set_string("wheel_season", self.season.to_string());
         s.set_string("wheel_hidden", HIDDEN.lock().map(|h| h.join(",")).unwrap_or_default());
     }
     pub fn apply(&self) {
         platform::set_hotkeys(&self.keys);
         platform::TRIGGER_VK.store(self.trigger, Ordering::Relaxed);
         DWELL_MS.store(self.dwell_ms, Ordering::Relaxed);
+        crate::ui::season::CHOICE.store(self.season, Ordering::Relaxed);
     }
 }
 

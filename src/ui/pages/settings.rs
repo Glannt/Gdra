@@ -14,7 +14,7 @@ pub struct General {
     pub history_days: u32,
     /// Windows 11 Acrylic behind the main window.
     pub acrylic: bool,
-    /// Opacity of the colour over the Acrylic, 60–95 %.
+    /// Opacity of the colour over the Acrylic, 20–95 % (lower = more glass).
     pub glass_tint: u8,
 }
 
@@ -26,7 +26,7 @@ impl General {
             english_suffix: get("english_suffix") == "1",
             history_days: get("history_days").parse().unwrap_or(30).clamp(1, 365),
             acrylic: get("acrylic") != "0",
-            glass_tint: get("glass_tint").parse().unwrap_or(80).clamp(60, 95),
+            glass_tint: get("glass_tint").parse().unwrap_or(55).clamp(20, 95),
         }
     }
     pub fn save(&self, s: &mut dyn eframe::Storage) {
@@ -57,9 +57,7 @@ pub fn show(ui: &mut egui::Ui, a: Args) {
     ui.add_space(12.0);
     let tabs = [tr("General", "Chung"), tr("Appearance", "Giao diện"), tr("Keys", "Phím tắt"), tr("Wheel", "Vòng thao tác"),
         tr("Files", "Tệp"), tr("Privacy", "Riêng tư"), tr("Advanced", "Nâng cao")];
-    ui.horizontal_wrapped(|ui| {
-        for (i, t) in tabs.iter().enumerate() { if widgets::chip(ui, t, *a.tab == i).clicked() { *a.tab = i; } }
-    });
+    widgets::underline_tabs(ui, &tabs, a.tab);
     ui.add_space(12.0);
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -114,8 +112,8 @@ fn general(ui: &mut egui::Ui, g: &mut General) {
 fn appearance(ui: &mut egui::Ui, mode: &mut Mode, lang: &mut Choice, reduced: &mut bool, g: &mut General) {
     title(ui, tr("Appearance", "Giao diện"));
     row(ui, tr("Theme", "Chủ đề"), |ui| {
-        for (m, t) in [(Mode::System, tr("System", "Hệ thống")), (Mode::Light, tr("Light", "Sáng")), (Mode::Dark, tr("Dark", "Tối"))] {
-            if widgets::chip(ui, t, *mode == m).clicked() { *mode = m; }
+        for (m, icon, t) in [(Mode::System, crate::ui::icons::monitor(), tr("System", "Hệ thống")), (Mode::Light, crate::ui::icons::sun(), tr("Light", "Sáng")), (Mode::Dark, crate::ui::icons::moon(), tr("Dark", "Tối"))] {
+            if widgets::icon_chip(ui, icon, t, *mode == m).clicked() { *mode = m; }
         }
     });
     row(ui, tr("Language", "Ngôn ngữ"), |ui| {
@@ -128,7 +126,7 @@ fn appearance(ui: &mut egui::Ui, mode: &mut Mode, lang: &mut Choice, reduced: &m
     switch(ui, &mut g.acrylic, tr("Acrylic background", "Nền kính mờ (Acrylic)"),
         tr("Windows 11 blurs what is behind the window. Turns solid while the window is not active.", "Windows 11 làm mờ phần phía sau cửa sổ. Tự về nền đặc khi cửa sổ không được chọn."));
     if g.acrylic {
-        row(ui, tr("Background opacity", "Độ đục nền"), |ui| { ui.add(egui::Slider::new(&mut g.glass_tint, 60..=95).suffix(" %")); });
+        row(ui, tr("Background opacity", "Độ đục nền"), |ui| { ui.add(egui::Slider::new(&mut g.glass_tint, 20..=95).suffix(" %")); });
     }
 }
 
@@ -253,6 +251,11 @@ fn wheel_page(ui: &mut egui::Ui, paused: &AtomicBool, p: &mut wheel::Prefs) {
     }
     row(ui, tr("Hover delay before a group opens", "Giữ chuột bao lâu thì mở nhóm"), |ui| {
         if ui.add(egui::Slider::new(&mut p.dwell_ms, 200..=2000).step_by(50.0).suffix(" ms")).changed() { p.apply(); }
+    });
+    row(ui, tr("Seasonal look", "Chủ đề mùa"), |ui| {
+        for (v, (en, vi)) in crate::ui::season::CHOICES {
+            if widgets::chip(ui, crate::ui::i18n::pick(en, vi), p.season == v).clicked() { p.season = v; p.apply(); }
+        }
     });
     ui.add_space(6.0);
     wheel_items(ui);

@@ -3,7 +3,7 @@ use super::theme;
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     // Flat panel: a slightly lighter fill, no border, so pages stay light.
-    egui::Frame::new().fill(theme::surface()).corner_radius(10).inner_margin(14).show(ui, add).inner
+    egui::Frame::new().fill(theme::card_bg()).corner_radius(10).inner_margin(14).show(ui, add).inner
 }
 
 pub fn icon(ui: &mut Ui, src: ImageSource<'static>, size: f32, color: Color32) -> Response {
@@ -112,4 +112,40 @@ fn with_fills<R>(ui: &mut Ui, f: Fills, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 fn sized(ui: &mut Ui, size: Vec2, enabled: bool, b: egui::Button<'_>, f: Fills) -> Response {
     ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| with_fills(ui, f, |ui| ui.add_enabled(enabled, b))).inner
+}
+
+/// Text tabs with an accent underline under the current one, on a 1 px baseline (Settings).
+pub fn underline_tabs(ui: &mut Ui, labels: &[&str], current: &mut usize) {
+    let (base_y, left, right) = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        let mut bottom = ui.min_rect().bottom();
+        for (i, label) in labels.iter().enumerate() {
+            let galley = ui.painter().layout_no_wrap(label.to_string(), theme::bold_font(13.0), Color32::PLACEHOLDER);
+            let (rect, resp) = ui.allocate_exact_size(galley.size() + egui::vec2(0.0, 12.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() { *current = i; }
+            let on = *current == i;
+            let ink = if on { theme::accent_text() } else if resp.hovered() { theme::fg() } else { theme::fg_muted() };
+            ui.painter().galley(rect.left_top(), galley, ink);
+            let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.15);
+            if t > 0.0 {
+                let w = rect.width() * t;
+                let bar = egui::Rect::from_min_size(egui::pos2(rect.center().x - w / 2.0, rect.bottom() - 2.0), egui::vec2(w, 2.0));
+                ui.painter().rect_filled(bar, 1.0, theme::accent());
+            }
+            bottom = bottom.max(rect.bottom());
+        }
+        (bottom, ui.min_rect().left(), ui.max_rect().right())
+    }).inner;
+    ui.painter().hline(left..=right, base_y + 0.5, Stroke::new(1.0, theme::border()));
+}
+
+/// Chip with an icon before the text (theme choice).
+pub fn icon_chip(ui: &mut Ui, src: ImageSource<'static>, text: &str, selected: bool) -> Response {
+    let (fill, stroke, color) = if selected { (theme::accent_soft(), theme::accent(), theme::accent_text()) }
+        else { (theme::surface_alt(), theme::border(), theme::fg()) };
+    let hover = if selected { fill } else { theme::hover() };
+    let b = egui::Button::image_and_text(egui::Image::new(src).fit_to_exact_size(Vec2::splat(14.0)).tint(color), theme::bold(text, 12.5).color(color))
+        .corner_radius(6).min_size(egui::vec2(56.0, 28.0));
+    with_fills(ui, Fills { rest: fill, hover, stroke: Stroke::new(1.0, stroke) }, |ui| ui.add(b))
 }

@@ -7,7 +7,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, dragging: bool, height: f32
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = dragging || resp.hovered();
-    ui.painter().rect_filled(rect, 10, if hot { theme::accent_soft() } else { theme::surface() });
+    ui.painter().rect_filled(rect, 10, if hot { theme::accent_soft() } else { theme::card_bg() });
     widgets::dashed_rect(ui.painter(), rect.shrink(1.0), Stroke::new(1.5, if hot { theme::accent() } else { theme::border() }));
     if resp.clicked() {
         if let Some(paths) = rfd::FileDialog::new().add_filter(tr("Images", "Ảnh"), SUPPORTED_EXTENSIONS).pick_files() { state.add_paths(paths); }

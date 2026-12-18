@@ -4,6 +4,7 @@ pub mod editor_window;
 pub mod icons;
 pub mod info_window;
 pub mod pages;
+pub mod season;
 pub mod theme;
 pub mod tray_menu;
 pub mod wheel;

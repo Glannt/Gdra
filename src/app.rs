@@ -6,7 +6,7 @@ use crate::{
     models::conversion::{Compression, OutputFormat},
     security,
     state::app_state::AppState,
-    ui::{components::{details_modal, file_table, preview_panel::{PreviewData, PreviewView}, sidebar}, i18n, pages, theme},
+    ui::{components::{details_modal, file_table, preview_panel::{PreviewData, PreviewView}, sidebar, title_bar}, i18n, pages, theme},
     utils,
 };
 
@@ -110,6 +110,8 @@ impl ImageConverterApp {
         if let Ok(t) = std::env::var("GDRA_DEMO_TAB") { app.apply_nav(t.parse().unwrap_or(4)); app.settings_tab = std::env::var("GDRA_DEMO_SUB").ok().and_then(|s| s.parse().ok()).unwrap_or(0); }
         #[cfg(debug_assertions)]
         if let Some(s) = std::env::var("GDRA_DEMO_KEYEDIT").ok().and_then(|s| s.parse().ok()) { app.wheel_prefs.editing = Some((s, None)); }
+        #[cfg(debug_assertions)]
+        if let Some(s) = std::env::var("GDRA_DEMO_SEASON").ok().and_then(|s| s.parse().ok()) { app.wheel_prefs.season = s; app.wheel_prefs.apply(); }
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
@@ -224,11 +226,12 @@ impl eframe::App for ImageConverterApp {
         i18n::set(self.lang.resolve());
         if let Some(i) = nav { self.apply_nav(i); }
 
-        let main = egui::Rect::from_min_max(egui::pos2(side.right() + 1.0, full.top()), full.max);
+        // The page starts under the drawn title bar; the sidebar runs to the top, its logo sits in the bar.
+        let main = egui::Rect::from_min_max(egui::pos2(side.right() + 1.0, full.top() + title_bar::HEIGHT), full.max);
         let mut action = file_table::Action::None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 2, bottom: 12 }).show(ui, |ui| {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
                     if self.nav == 4 {
                         pages::settings::show(ui, pages::settings::Args { tab: &mut self.settings_tab, general: &mut self.general, theme_mode: &mut self.theme_mode,
@@ -251,6 +254,7 @@ impl eframe::App for ImageConverterApp {
                 });
             });
         });
+        title_bar::show(ui, full);
         if let file_table::Action::Details(i) = action { self.details = Some(i); }
         if let Some(i) = self.details { if !details_modal::show(&ctx, &mut self.state, i) { self.details = None; } }
         if self.state.quarantine_prompt.len() != self.prompt_seen {
