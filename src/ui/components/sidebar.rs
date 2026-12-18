@@ -18,11 +18,12 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
         });
     });
     ui.add_space(24.0);
-    let items: [(fn() -> ImageSource<'static>, &str, &str); 4] = [
+    let items: [(fn() -> ImageSource<'static>, &str, &str); 5] = [
         (icons::compress, tr("Compress", "Nén ảnh"), tr("One image or whole folders", "Một ảnh hoặc cả thư mục")),
         (icons::convert, tr("Convert", "Chuyển đổi"), tr("Any format to any format", "Định dạng bất kỳ sang bất kỳ")),
         (icons::shield, tr("Security", "Bảo mật"), tr("Scan & quarantine", "Quét & cách ly")),
         (icons::layers, tr("Jobs", "Tác vụ"), tr("Wheel work, undo", "Việc từ vòng thao tác, hoàn tác")),
+        (icons::settings, tr("Settings", "Cài đặt"), tr("Wheel, keys, privacy", "Vòng, phím tắt, riêng tư")),
     ];
     for (i, (icon, title, sub)) in items.into_iter().enumerate() {
         if nav(ui, icon(), title, sub, i, i == active) { clicked = Some(i); }

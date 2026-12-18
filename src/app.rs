@@ -45,6 +45,10 @@ pub struct ImageConverterApp {
     tray_menu: crate::ui::tray_menu::TrayMenu,
     /// Settings for the wheel: hotkey being recorded, hover delay.
     wheel_prefs: crate::ui::wheel::Prefs,
+    general: pages::settings::General,
+    settings_tab: usize,
+    /// Hide the window on the first frame (autostart `--minimized` or the "start minimized" setting).
+    hide_on_start: bool,
     prompt_seen: usize,
 }
 
@@ -80,14 +84,18 @@ impl ImageConverterApp {
             jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None,
             // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
             reduced_motion: get("wheel_motion_off") == "1",
-            tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get("hotkey"), &get("dwell_ms")) };
-        app.jobs.load_history(security::data_dir().join("jobs.tsv"), 30);
+            tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get("hotkey"), &get("dwell_ms")),
+            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false };
+        app.hide_on_start = app.general.start_minimized || std::env::args().any(|a| a == "--minimized");
+        app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64);
         app.apply_nav(get("tab").parse().unwrap_or(0));
         // Debug builds: open the click-mode wheel at (600, 400) on these files, to look at it without a drag.
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_WHEEL") { app.wheel.open(600, 400, false, std::env::split_paths(&p).collect()); }
         #[cfg(debug_assertions)]
-        if std::env::var_os("GDRA_DEMO_MENU").is_some() { app.tray_menu.open(1500, 900); }
+        if std::env::var_os("GDRA_DEMO_MENU").is_some() { app.tray_menu.toggle(1500, 1000); }
+        #[cfg(debug_assertions)]
+        if let Ok(t) = std::env::var("GDRA_DEMO_TAB") { app.apply_nav(t.parse().unwrap_or(4)); app.settings_tab = std::env::var("GDRA_DEMO_SUB").ok().and_then(|s| s.parse().ok()).unwrap_or(0); }
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
@@ -175,10 +183,12 @@ impl eframe::App for ImageConverterApp {
         storage.set_string("deep_scan", flag(self.state.scan_opts.deep));
         storage.set_string("wheel_motion_off", flag(self.reduced_motion));
         self.wheel_prefs.save(storage);
+        self.general.save(storage);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.hide_on_start) { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); }
         if !self.placed { self.place_window(&ctx); }
         self.update_theme(&ctx);
         self.state.poll();
@@ -204,9 +214,14 @@ impl eframe::App for ImageConverterApp {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 18)).show(ui, |ui| {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
+                    if self.nav == 4 {
+                        pages::settings::show(ui, pages::settings::Args { tab: &mut self.settings_tab, general: &mut self.general, theme_mode: &mut self.theme_mode,
+                            lang: &mut self.lang, reduced_motion: &mut self.reduced_motion, paused: &self.paused, wheel: &mut self.wheel_prefs, jobs: &mut self.jobs });
+                        return;
+                    }
                     if self.nav == 3 {
                         let mut notice = None;
-                        pages::jobs::show(ui, &mut self.jobs, &mut notice, &self.paused, &mut self.reduced_motion, &mut self.wheel_prefs);
+                        pages::jobs::show(ui, &mut self.jobs, &mut notice);
                         if let Some(n) = notice { self.toast = Some(pages::jobs::Toast::Text(n, std::time::Instant::now())); }
                         return;
                     }
@@ -246,7 +261,7 @@ impl ImageConverterApp {
     /// Sidebar tabs: 0 = Compress (keep each file's format), 1 = Convert (one chosen format).
     /// Sidebar tabs: 0 = Compress (keep each file's format), 1 = Convert (one chosen format), 2 = Security.
     fn apply_nav(&mut self, i: usize) {
-        self.nav = i.min(3);
+        self.nav = i.min(4);
         match self.nav {
             0 => self.state.set_format(OutputFormat::Same),
             1 => { let f = self.state.convert_format; self.state.set_format(f); }
@@ -288,12 +303,13 @@ impl ImageConverterApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                Signal::ShowPage(i) => { self.apply_nav(i); self.signal(ctx, Signal::ShowWorkspace); }
                 Signal::TogglePause => {
                     let now = !self.paused.fetch_xor(true, Ordering::Relaxed);
                     self.toast = Some(pages::jobs::Toast::Text(if now { tr("Wheel paused", "Đã tạm dừng vòng thao tác") } else { tr("Wheel on", "Đã bật vòng thao tác") }.into(), std::time::Instant::now()));
                 }
                 Signal::Exit => { self.exiting = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
-                Signal::Menu { x, y } => self.tray_menu.open(x, y),
+                Signal::Menu { x, y } => self.tray_menu.toggle(x, y),
             }
     }
 
@@ -302,7 +318,7 @@ impl ImageConverterApp {
         while let Ok(s) = self.signals.try_recv() { self.signal(ctx, s); }
         let paused = self.paused.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(c) = self.tray_menu.show(ctx, paused) {
-            self.signal(ctx, match c { Choice::Open => Signal::ShowWorkspace, Choice::TogglePause => Signal::TogglePause, Choice::Exit => Signal::Exit });
+            self.signal(ctx, match c { Choice::Open => Signal::ShowWorkspace, Choice::Settings => Signal::ShowPage(4), Choice::Jobs => Signal::ShowPage(3), Choice::TogglePause => Signal::TogglePause, Choice::Exit => Signal::Exit });
         }
         // Closing the window hides it; the app stays in the tray until "Exit".
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
@@ -310,7 +326,7 @@ impl ImageConverterApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
-        if let Some(id) = self.jobs.poll().pop() { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
+        if let Some(id) = self.jobs.poll().pop() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
         pages::jobs::toast(ctx, &mut self.jobs, &mut self.toast);
         if self.jobs.list.iter().any(|j| j.status == crate::domain::jobs::Status::Running) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
     }
@@ -343,7 +359,7 @@ impl ImageConverterApp {
             }
             _ => {
                 let s = crate::domain::registry::suffix(pick.op.op);
-                self.jobs.submit(pick.op, &pick.files, None, crate::ui::i18n::pick(s.0, s.1).to_string());
+                self.jobs.submit(pick.op, &pick.files, None, if self.general.english_suffix { s.0 } else { crate::ui::i18n::pick(s.0, s.1) }.to_string());
             }
         }
     }

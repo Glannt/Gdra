@@ -15,12 +15,10 @@ fn status(s: Status) -> (&'static str, Color32) {
     }
 }
 
-pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>, paused: &std::sync::atomic::AtomicBool, reduced: &mut bool, prefs: &mut crate::ui::wheel::Prefs) {
+pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
     ui.label(theme::bold(tr("Jobs", "Tác vụ"), 22.0));
     ui.label(theme::muted(tr("Work started from the wheel. Originals are never changed; results are new files next to them.",
         "Các việc chạy từ vòng thao tác. File gốc không bao giờ bị sửa; kết quả là file mới nằm cạnh file gốc."), 13.0));
-    ui.add_space(12.0);
-    settings(ui, paused, reduced, prefs);
     ui.add_space(12.0);
     if jobs.list.is_empty() {
         widgets::card(ui, |ui| { ui.label(theme::muted(tr("No jobs yet. In Explorer, drag a file and tap Shift.",
@@ -122,63 +120,3 @@ pub fn toast(root: &egui::Context, jobs: &mut Jobs, toast: &mut Option<Toast>) {
     root.request_repaint_after(Duration::from_millis(250));
 }
 
-/// Wheel preferences (SPEC S15, the part that exists so far).
-fn settings(ui: &mut egui::Ui, paused: &std::sync::atomic::AtomicBool, reduced: &mut bool, prefs: &mut crate::ui::wheel::Prefs) {
-    use std::sync::atomic::Ordering;
-    widgets::card(ui, |ui| {
-        ui.label(theme::bold(tr("Wheel", "Vòng thao tác"), 15.0));
-        ui.add_space(6.0);
-        let row = |ui: &mut egui::Ui, on: &mut bool, title: &str, hint: &str| {
-            ui.horizontal(|ui| {
-                let changed = widgets::toggle(ui, on).changed();
-                ui.vertical(|ui| { ui.label(theme::bold(title, 13.0)); ui.label(theme::muted(hint, 12.0)); });
-                changed
-            }).inner
-        };
-        let mut on = !paused.load(Ordering::Relaxed);
-        if row(ui, &mut on, tr("Open with Shift while dragging", "Mở bằng Shift khi đang kéo file"),
-            tr("In Explorer or on the desktop: drag files, tap Shift.", "Trong Explorer hoặc Desktop: kéo file rồi bấm Shift.")) {
-            paused.store(!on, Ordering::Relaxed);
-        }
-        ui.add_space(4.0);
-        row(ui, reduced, tr("Reduce motion", "Giảm hiệu ứng chuyển động"),
-            tr("No grow or fade animations on the wheel.", "Bỏ hiệu ứng phóng to và hiện dần của vòng thao tác."));
-        ui.add_space(10.0);
-        hotkey_row(ui, prefs);
-        ui.add_space(10.0);
-        ui.label(theme::bold(tr("Hover delay before a group opens", "Thời gian giữ chuột để mở nhóm"), 13.0));
-        if ui.add(egui::Slider::new(&mut prefs.dwell_ms, 200..=2000).step_by(50.0).suffix(" ms")).changed() { prefs.apply(); }
-    });
-}
-
-/// Shortcut that opens the wheel for the files selected in Explorer. Click, then press the new keys.
-fn hotkey_row(ui: &mut egui::Ui, prefs: &mut crate::ui::wheel::Prefs) {
-    use crate::ui::wheel::{hotkey_label, vk_of};
-    ui.label(theme::bold(tr("Shortcut for selected files", "Phím tắt cho file đang chọn"), 13.0));
-    ui.horizontal(|ui| {
-        let text = if prefs.recording { tr("Press keys… (Esc cancels)", "Nhấn tổ hợp phím… (Esc để huỷ)").to_string() } else { hotkey_label(prefs.hotkey) };
-        let b = egui::Button::new(theme::bold(text.as_str(), 13.0)).min_size(egui::vec2(200.0, 30.0))
-            .stroke(egui::Stroke::new(1.0, if prefs.recording { theme::accent() } else { theme::border() }));
-        if ui.add(b).clicked() { prefs.recording = !prefs.recording; }
-        if !crate::platform::HOTKEY_OK.load(std::sync::atomic::Ordering::Relaxed) {
-            ui.label(egui::RichText::new(tr("Taken by another app", "Ứng dụng khác đang dùng")).color(theme::danger()).size(12.0));
-        }
-    });
-    if !prefs.recording { return; }
-    let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
-        egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
-        _ => None,
-    }));
-    match pressed {
-        Some((egui::Key::Escape, _)) => prefs.recording = false,
-        // Ctrl or Alt is required so the shortcut never steals normal typing.
-        Some((key, m)) if (m.ctrl || m.alt) && vk_of(key).is_some() => {
-            let mods = (m.alt as u32) | (m.ctrl as u32) << 1 | (m.shift as u32) << 2;
-            prefs.hotkey = (mods, vk_of(key).unwrap_or(0x20));
-            prefs.recording = false;
-            prefs.apply();
-        }
-        _ => {}
-    }
-    ui.ctx().request_repaint();
-}
