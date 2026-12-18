@@ -79,6 +79,9 @@ impl Entry {
             (_, Op::CopyTo) => icons::download(),
             (_, Op::MoveTo) => icons::upload(),
             (_, Op::Zip) => icons::zap(),
+            (_, Op::StripMetadata) => icons::trash(),
+            (_, Op::Extract) => icons::archive(),
+            (_, Op::Info) => icons::info(),
         }
     }
 }

@@ -34,9 +34,12 @@ pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str) -> Outcome {
         Op::Flip(h) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| if h { i.fliph() } else { i.flipv() }),
         Op::Grayscale => same_format(item, dir, &format!("{stem}-{suffix}"), 90, |i| DynamicImage::ImageLuma8(i.to_luma8())),
         Op::Compress(q) => same_format(item, dir, &format!("{stem}-{suffix}"), q, |i| i),
+        // Decoding then encoding keeps pixels only: EXIF (incl. GPS), XMP, ICC and PNG text chunks are not written back.
+        Op::StripMetadata => same_format(item, dir, &format!("{stem}-{suffix}"), 95, |i| i),
+        Op::Extract => extract(item, dir, &stem),
         Op::CopyTo => copy_to(item, dest.ok_or("No destination")?),
         Op::MoveTo => move_to(item, dest.ok_or("No destination")?),
-        Op::Reveal | Op::CopyPath | Op::CopyName | Op::Terminal | Op::Zip => Err("Not a per-file job".into()),
+        Op::Reveal | Op::CopyPath | Op::CopyName | Op::Terminal | Op::Zip | Op::Info => Err("Not a per-file job".into()),
     }
 }
 
@@ -176,4 +179,44 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp or partial file left");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Hard limits for one archive: a crafted zip must not fill the disk (zip bomb) or the folder table.
+const EXTRACT_MAX_BYTES: u64 = 8 << 30;
+const EXTRACT_MAX_ENTRIES: usize = 100_000;
+
+/// .zip into a new folder named after it, next to it. Extracted into a temp folder first, then published under
+/// a free name, so a failed or refused archive leaves nothing behind.
+fn extract(item: &Item, dir: &Path, stem: &str) -> Outcome {
+    let temp = dir.join(format!(".gdra-extract-{}-{}", std::process::id(), stem));
+    let done = unzip_into(&item.path, &temp);
+    if let Err(e) = done { let _ = std::fs::remove_dir_all(&temp); return Err(e); }
+    match output::publish_free(&temp, dir, stem, "") {
+        Ok(out) => Ok((out.clone(), Undo::created(&out))),
+        Err(e) => { let _ = std::fs::remove_dir_all(&temp); Err(e.to_string()) }
+    }
+}
+
+fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Not a readable zip: {e}"))?;
+    if zip.len() > EXTRACT_MAX_ENTRIES { return Err("Too many entries".into()); }
+    std::fs::create_dir(to).map_err(|e| e.to_string())?;
+    let mut written = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        // Zip-slip: names with "..", drive letters or absolute paths are refused, not cleaned up.
+        let Some(rel) = entry.enclosed_name() else { return Err(format!("Unsafe path in archive: {}", entry.name())); };
+        if entry.is_symlink() { continue; } // a link could point outside the folder
+        let out = to.join(rel);
+        if entry.is_dir() { std::fs::create_dir_all(&out).map_err(|e| e.to_string())?; continue; }
+        if let Some(p) = out.parent() { std::fs::create_dir_all(p).map_err(|e| e.to_string())?; }
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(|e| e.to_string())?;
+        // Count real bytes, not the header's claim, and stop at the limit.
+        let left = EXTRACT_MAX_BYTES - written;
+        let n = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut f).map_err(|e| e.to_string())?;
+        written += n;
+        if written > EXTRACT_MAX_BYTES { return Err("Archive expands beyond 8 GB".into()); }
+    }
+    Ok(())
 }

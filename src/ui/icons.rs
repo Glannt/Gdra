@@ -9,7 +9,7 @@ macro_rules! icons {
 
 icons! {
     image => "image.svg", compress => "compress.svg", convert => "convert.svg", layers => "layers.svg",
-    zap => "zap.svg", shield => "shield.svg", settings => "settings.svg",
+    zap => "zap.svg", shield => "shield.svg", settings => "settings.svg", archive => "archive.svg",
     upload => "upload.svg", sliders => "sliders.svg", eye => "eye.svg",
     download => "download.svg", folder => "folder.svg", info => "info.svg", close => "close.svg",
     trash => "trash.svg", handle => "handle.svg", link => "link.svg",
