@@ -15,7 +15,7 @@ fn wait(jobs: &mut Jobs, id: u64) -> Status {
     loop {
         jobs.poll();
         let j = jobs.list.iter().find(|j| j.id == id).unwrap();
-        if j.status != Status::Running { return j.status; }
+        if !j.status.active() { return j.status; }
         assert!(t.elapsed() < Duration::from_secs(30), "job hung");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -210,4 +210,37 @@ fn clipboard_text_and_image_become_new_files() {
     assert!(std::fs::read_to_string(&a).unwrap().ends_with("xin chào"));
     let (i, _) = exec::save_clipboard_image(&image::RgbaImage::new(3, 2), &d).unwrap();
     assert_eq!(image::image_dimensions(i).unwrap(), (3, 2));
+}
+
+#[test]
+fn v030_stale_files_are_skipped_and_failures_can_be_retried() {
+    let d = dir("retry");
+    png(&d.join("good.png"));
+    png(&d.join("gone.png"));
+    std::fs::write(d.join("bad.png"), b"PIXELFORGE-TEST not an image").unwrap();
+    let ctx = FileContext::new([d.join("good.png"), d.join("gone.png"), d.join("bad.png")]);
+    std::fs::remove_file(d.join("gone.png")).unwrap(); // deleted after it was picked
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    let id = jobs.submit(op("convert.image.jpg"), &ctx, None, String::new());
+    assert_eq!(wait(&mut jobs, id), Status::Partial);
+    let job = jobs.list.iter().find(|j| j.id == id).unwrap();
+    assert!(job.items.iter().any(|i| i.output.as_ref().is_err_and(|e| e.contains("missing"))), "stale file reported");
+    assert_eq!(jobs.retryable(id).len(), 2);
+    // Fix the broken file, then retry: only the failed ones run again.
+    png(&d.join("bad.png"));
+    let again = jobs.retry(id).expect("retry starts a job");
+    assert_eq!(wait(&mut jobs, again), Status::Succeeded, "gone.png no longer exists and is dropped from the retry");
+    assert!(d.join("bad.jpg").exists());
+}
+
+#[test]
+fn v030_jobs_wait_their_turn() {
+    let d = dir("queue");
+    let files: Vec<_> = (0..6).map(|i| { let p = d.join(format!("{i}.png")); png(&p); p }).collect();
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    let a = jobs.submit(op("convert.image.webp"), &FileContext::new(files.clone()), None, String::new());
+    let b = jobs.submit(op("convert.image.bmp"), &FileContext::new(files), None, String::new());
+    assert_eq!(jobs.list.iter().find(|j| j.id == b).unwrap().status, Status::Queued, "starts queued");
+    assert_eq!(wait(&mut jobs, a), Status::Succeeded);
+    assert_eq!(wait(&mut jobs, b), Status::Succeeded);
 }

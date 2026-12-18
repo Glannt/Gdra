@@ -4,7 +4,16 @@ use rayon::prelude::*;
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status { Running, Succeeded, Partial, Failed, Cancelled }
+pub enum Status { Queued, Validating, Running, Succeeded, Partial, Failed, Cancelled }
+
+impl Status {
+    /// Not finished yet: waiting, checking its files or working.
+    pub fn active(self) -> bool { matches!(self, Self::Queued | Self::Validating | Self::Running) }
+}
+
+/// One job runs at a time (SPEC §7: bounded resources); the others wait as `Queued`. Items inside a job still
+/// run in parallel on the rayon pool.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone)]
 pub struct ItemResult { pub input: PathBuf, pub output: Result<PathBuf, String> }
@@ -19,6 +28,8 @@ pub struct Job {
     pub finished: Option<SystemTime>,
     /// Set once undo ran (a second undo is refused).
     pub undone: bool,
+    /// Destination and name suffix the job ran with, kept for "retry failed"; `None` for jobs loaded from history.
+    retry: Option<(Option<PathBuf>, String)>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -31,7 +42,7 @@ impl Job {
     }
 }
 
-enum Event { Item(u64, ItemResult, Option<Undo>), Done(u64) }
+enum Event { Stage(u64, Status), Item(u64, ItemResult, Option<Undo>), Done(u64) }
 
 pub struct Jobs {
     pub list: Vec<Job>,
@@ -56,11 +67,19 @@ impl Jobs {
         self.next += 1;
         let cancel = Arc::new(AtomicBool::new(false));
         let total = if d.batch == Batch::Aggregate { 1 } else { ctx.items.len() };
-        self.list.push(Job { id, descriptor: d, status: Status::Running, total, items: Vec::new(), undo: Vec::new(),
-            finished: None, undone: false, cancel: cancel.clone() });
+        self.list.push(Job { id, descriptor: d, status: Status::Queued, total, items: Vec::new(), undo: Vec::new(),
+            finished: None, undone: false, retry: Some((dest.clone(), suffix.clone())), cancel: cancel.clone() });
         let (items, tx, notify) = (ctx.items.clone(), self.tx.clone(), self.notify.clone());
         std::thread::spawn(move || {
             let send = |r: ItemResult, u: Option<Undo>| { let _ = tx.send(Event::Item(id, r, u)); notify(); };
+            let stage = |s: Status| { let _ = tx.send(Event::Stage(id, s)); notify(); };
+            let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            stage(Status::Validating);
+            // Stale context (SPEC §6.1): a file deleted or replaced by another kind since it was picked is not touched.
+            let check = d.batch != Batch::Aggregate; // a zip of a folder is judged as a whole
+            let (items, stale): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| !check || i.path.exists() && (i.kind == super::context::FileKind::Folder || super::capability::detect(&i.path) == i.kind));
+            for i in stale { send(ItemResult { input: i.path, output: Err("File changed or missing since it was picked".into()) }, None); }
+            stage(Status::Running);
             if d.op == Op::Zip {
                 let r = exec::zip(&items);
                 let input = items.first().map(|i| i.path.clone()).unwrap_or_default();
@@ -87,6 +106,7 @@ impl Jobs {
         let mut ended = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
+                Event::Stage(id, s) => if let Some(j) = self.get_mut(id) && j.status.active() { j.status = s; },
                 Event::Item(id, r, u) => if let Some(j) = self.get_mut(id) { j.items.push(r); j.undo.extend(u); },
                 Event::Done(id) => if let Some(j) = self.list.iter_mut().find(|j| j.id == id) {
                     let ok = j.items.iter().filter(|i| i.output.is_ok()).count();
@@ -102,6 +122,22 @@ impl Jobs {
     }
 
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Job> { self.list.iter_mut().find(|j| j.id == id) }
+
+    /// Inputs of the job that failed (not cancelled) and can run again: the job is over and kept its settings.
+    pub fn retryable(&self, id: u64) -> Vec<PathBuf> {
+        let Some(j) = self.list.iter().find(|j| j.id == id) else { return Vec::new() };
+        if j.status.active() || j.retry.is_none() || j.descriptor.batch == Batch::Aggregate { return Vec::new(); }
+        j.items.iter().filter(|i| i.output.as_ref().is_err_and(|e| e != "Cancelled")).map(|i| i.input.clone()).collect()
+    }
+
+    /// Runs the failed items of job `id` again as a new job (SPEC S29: per-item retry). Returns the new id.
+    pub fn retry(&mut self, id: u64) -> Option<u64> {
+        let failed = self.retryable(id);
+        let j = self.list.iter().find(|j| j.id == id)?;
+        let (d, (dest, suffix)) = (j.descriptor, j.retry.clone()?);
+        let ctx = FileContext::new(failed);
+        (!ctx.is_empty()).then(|| self.submit(d, &ctx, dest, suffix))
+    }
 
     /// Undoes every eligible output of the job; returns how many items were undone and what was refused.
     pub fn undo(&mut self, id: u64) -> Result<usize, String> {
@@ -155,7 +191,7 @@ impl Jobs {
             kept.push_str(line);
             kept.push('\n');
             self.list.push(Job { id: self.next, descriptor: *d, status, total: total.parse().unwrap_or(0), items, undo: Vec::new(),
-                finished: Some(finished), undone: false, cancel: Arc::new(AtomicBool::new(false)) });
+                finished: Some(finished), undone: false, retry: None, cancel: Arc::new(AtomicBool::new(false)) });
             self.next += 1;
         }
         if kept.len() != text.len() { let _ = std::fs::write(&file, kept); }
@@ -166,7 +202,7 @@ impl Jobs {
 impl Jobs {
     /// Forgets finished jobs here and in the history file. Running jobs stay.
     pub fn clear_history(&mut self) {
-        self.list.retain(|j| j.status == Status::Running);
+        self.list.retain(|j| j.status.active());
         if let Some(f) = &self.history { let _ = std::fs::write(f, ""); }
     }
 }

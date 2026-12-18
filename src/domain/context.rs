@@ -1,5 +1,5 @@
-//! FileContext (SPEC §6.1): a snapshot of what the user picked. Built from metadata and the extension only;
-//! file content is never read here (the wheel must open fast).
+//! FileContext (SPEC §6.1): a snapshot of what the user picked. Each file's kind comes from its first 64 bytes
+//! (`capability::detect`), so the wheel offers what the file really is, not what its name says.
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +17,7 @@ impl FileContext {
         let items = paths.into_iter().filter_map(|path| {
             let meta = std::fs::metadata(&path).ok()?;
             let name = path.file_name()?.to_string_lossy().into_owned();
-            let kind = if meta.is_dir() { FileKind::Folder } else { kind_of(&path) };
+            let kind = if meta.is_dir() { FileKind::Folder } else { super::capability::detect(&path) };
             Some(Item { path, name, kind })
         }).collect();
         Self { items }
@@ -27,15 +27,5 @@ impl FileContext {
 
 }
 
-pub fn kind_of(path: &Path) -> FileKind {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    match ext.as_str() {
-        _ if crate::models::image_file::is_supported_image(path) => FileKind::Image,
-        "pdf" => FileKind::Pdf,
-        "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" => FileKind::Archive,
-        "mp4" | "mkv" | "wmv" | "mov" | "avi" | "webm" => FileKind::Video,
-        "mp3" | "m4a" | "wav" | "wma" | "flac" | "ogg" | "opus" => FileKind::Audio,
-        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "txt" | "rtf" => FileKind::Document,
-        _ => FileKind::Other,
-    }
-}
+/// Kind from the name alone (no file access), for paths that may not exist yet.
+pub fn kind_of(path: &Path) -> FileKind { super::capability::by_extension(path) }
