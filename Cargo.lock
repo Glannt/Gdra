@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "image-converter"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "av1oxide",
