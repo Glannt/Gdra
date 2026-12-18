@@ -37,6 +37,11 @@ pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str) -> Outcome {
         // Decoding then encoding keeps pixels only: EXIF (incl. GPS), XMP, ICC and PNG text chunks are not written back.
         Op::StripMetadata => same_format(item, dir, &format!("{stem}-{suffix}"), 95, |i| i),
         Op::Extract => extract(item, dir, &stem),
+        Op::Edit(p) => {
+            p.validate()?;
+            let format = if p.format == OutputFormat::Same { OutputFormat::of_path(&item.path) } else { p.format };
+            image_op(&item.path, dir, &format!("{stem}-{suffix}"), format, p.quality, move |i| edit(i, &p))
+        }
         Op::CopyTo => copy_to(item, dest.ok_or("No destination")?),
         Op::MoveTo => move_to(item, dest.ok_or("No destination")?),
         Op::Reveal | Op::CopyPath | Op::CopyName | Op::Terminal | Op::Zip | Op::Info => Err("Not a per-file job".into()),
@@ -219,4 +224,41 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
         if written > EXTRACT_MAX_BYTES { return Err("Archive expands beyond 8 GB".into()); }
     }
     Ok(())
+}
+
+/// Clipboard image (PNG) or text (.txt) as a new file in `dir` (S18). Validated, published under a free name.
+pub fn save_clipboard_image(img: &image::RgbaImage, dir: &Path) -> Outcome {
+    let mut bytes = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    validate(&bytes, OutputFormat::Png)?;
+    save_bytes(&bytes, dir, "Clipboard image", "png")
+}
+
+pub fn save_clipboard_text(text: &str, dir: &Path) -> Outcome {
+    // BOM so Notepad and older tools read UTF-8 (Vietnamese) correctly.
+    save_bytes(&[b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat(), dir, "Clipboard text", "txt")
+}
+
+fn save_bytes(bytes: &[u8], dir: &Path, stem: &str, ext: &str) -> Outcome {
+    let temp = Temp::new(dir).map_err(|e| e.to_string())?;
+    std::fs::write(temp.path(), bytes).map_err(|e| e.to_string())?;
+    let out = temp.publish(dir, stem, ext).map_err(|e| e.to_string())?;
+    Ok((out.clone(), Undo::created(&out)))
+}
+
+/// Applies editor parameters (S04) in a fixed order: resize, rotate, flip, grayscale.
+pub fn edit(img: DynamicImage, p: &crate::domain::registry::EditParams) -> DynamicImage {
+    use image::imageops::FilterType;
+    let (w, h) = (img.width(), img.height());
+    let mut img = if p.max_side > 0 && w.max(h) > p.max_side {
+        img.resize(p.max_side, p.max_side, FilterType::Lanczos3)
+    } else if p.max_side == 0 && p.scale_pct != 100 {
+        let s = |v: u32| ((v as u64 * p.scale_pct as u64 / 100) as u32).max(1);
+        img.resize_exact(s(w), s(h), FilterType::Lanczos3)
+    } else { img };
+    img = match p.rotate { 90 => img.rotate90(), 180 => img.rotate180(), 270 => img.rotate270(), _ => img };
+    if p.flip_h { img = img.fliph(); }
+    if p.flip_v { img = img.flipv(); }
+    if p.gray { img = DynamicImage::ImageLuma8(img.to_luma8()); }
+    img
 }

@@ -15,6 +15,8 @@ const OUTER: f32 = 176.0;
 /// Hover this long on a group (or the centre, to go back) before the wheel acts. Set in Settings; 1 s by default
 /// so passing over a group on the way to another item does not open it.
 pub static DWELL_MS: AtomicU32 = AtomicU32::new(1000);
+/// Operation ids the user removed from the wheel (Settings › Wheel, SPEC S14).
+pub static HIDDEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 const OPEN_ANIM: f32 = 0.18;
 const SWITCH_ANIM: f32 = 0.24;
 
@@ -82,6 +84,7 @@ impl Entry {
             (_, Op::StripMetadata) => icons::trash(),
             (_, Op::Extract) => icons::archive(),
             (_, Op::Info) => icons::info(),
+            (_, Op::Edit(_)) => icons::edit(),
         }
     }
 }
@@ -90,6 +93,8 @@ impl Entry {
 /// (the drag has not reached the wheel yet); the choice is re-checked against the dropped files.
 pub fn entries(mode: Mode, ctx: Option<&FileContext>) -> Vec<Entry> {
     let ops: Vec<Descriptor> = match ctx { Some(c) => registry::available(mode, c), None => registry::all().into_iter().filter(|d| d.mode == mode).collect() };
+    let hidden = HIDDEN.lock().map(|h| h.clone()).unwrap_or_default();
+    let ops: Vec<Descriptor> = ops.into_iter().filter(|d| !hidden.iter().any(|h| h == d.id)).collect();
     let mut out: Vec<Entry> = Vec::new();
     for d in ops {
         match d.group {
@@ -104,10 +109,10 @@ pub fn entries(mode: Mode, ctx: Option<&FileContext>) -> Vec<Entry> {
     out.into_iter().map(|e| match e { Entry::Group(_, mut v) if v.len() == 1 => Entry::Leaf(v.remove(0)), e => e }).collect()
 }
 
-/// How a new ring comes in: Shift (next mode) grows it from the centre; entering or leaving a submenu makes the
+/// How a new ring comes in: Shift (next mode) turns it in from 15° clockwise and lets it settle back; entering or leaving a submenu makes the
 /// items rise out of the hub and fade in.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Switch { Grow, FadeUp }
+enum Switch { Turn, FadeUp }
 
 pub struct Wheel {
     pub open: bool,
@@ -132,7 +137,7 @@ impl Default for Wheel {
     fn default() -> Self {
         let long_ago = Instant::now() - Duration::from_secs(10);
         Self { open: false, drag: false, anchor: (0, 0), mode: Mode::Convert, files: None, sub: None, hover: Hit::Outside, hover_since: Instant::now(),
-            drag_ended: None, opened_at: long_ago, switched_at: long_ago, switch: Switch::Grow, focus: false, painted: false }
+            drag_ended: None, opened_at: long_ago, switched_at: long_ago, switch: Switch::Turn, focus: false, painted: false }
     }
 }
 
@@ -147,7 +152,7 @@ impl Wheel {
         platform::WHEEL_OPEN.store(true, Ordering::Relaxed);
     }
     pub fn cycle(&mut self) {
-        if self.open { self.mode = self.mode.next(); self.sub = None; self.switched(Switch::Grow); }
+        if self.open { self.mode = self.mode.next(); self.sub = None; self.switched(Switch::Turn); }
     }
     pub fn drag_ended(&mut self) { if self.open && self.drag { self.drag_ended = Some(Instant::now()); } }
     pub fn close(&mut self) { self.open = false; platform::WHEEL_OPEN.store(false, Ordering::Relaxed); }
@@ -243,12 +248,14 @@ impl Wheel {
         let hub = HUB * scale;
         let r0 = hub + 3.0;
         let full = OUTER * scale;
-        // Items: Shift grows the ring from 85 %; a submenu rises out of the hub (outer edge sweeps from hub to rim).
+        // Items: a submenu rises out of the hub (outer edge sweeps from hub to rim); Shift keeps full size and turns.
         let (r1, items_alpha) = match self.switch {
-            Switch::Grow => (r0 + (full - r0) * (0.85 + 0.15 * switch), open * switch),
+            Switch::Turn => (full, open * switch),
             Switch::FadeUp => (r0 + (full - r0) * switch, open * switch),
         };
-        let shift = match self.switch { Switch::FadeUp => (1.0 - switch) * 10.0, Switch::Grow => 0.0 }; // labels drift up into place
+        let shift = match self.switch { Switch::FadeUp => (1.0 - switch) * 10.0, Switch::Turn => 0.0 }; // labels drift up into place
+        // Shift: the ring arrives turned 15° and swings back to its place (submenus do not turn).
+        let turn = match self.switch { Switch::Turn => (1.0 - switch) * 15f32.to_radians(), Switch::FadeUp => 0.0 };
 
         p.circle_filled(c, full + 6.0, fade(Color32::from_black_alpha(60), open));
         p.circle_filled(c, full, fade(theme::surface(), open));
@@ -256,7 +263,7 @@ impl Wheel {
         let step = TAU / n as f32;
         for (i, e) in ring.iter().enumerate() {
             let glow = ui.ctx().animate_bool_with_time(egui::Id::unique(("wheel-hover", self.mode as u8, self.sub, i)), h == Hit::Segment(i), 0.12);
-            let a = mid_angle(i, n);
+            let a = mid_angle(i, n) + turn;
             let grow = 6.0 * glow;
             p.add(sector(c, r0, r1 + grow, a - step / 2.0, a + step / 2.0, fade(lerp(theme::surface_alt(), theme::accent(), glow), items_alpha)));
             let ink = fade(lerp(theme::fg(), theme::on_accent(), glow), items_alpha);
@@ -276,7 +283,7 @@ impl Wheel {
         // Dividers on the exact segment edges, from the hub to the rim.
         if n > 1 {
             for i in 0..n {
-                let a = mid_angle(i, n) - step / 2.0;
+                let a = mid_angle(i, n) + turn - step / 2.0;
                 p.line_segment([polar(c, a, r0), polar(c, a, full)], Stroke::new(2.0, fade(theme::surface(), open)));
             }
         }
@@ -320,23 +327,53 @@ fn slider_dots(ui: &egui::Ui, center: Pos2, count: usize, current: usize, reduce
 }
 
 /// Wheel settings kept between runs: hotkey (Win32 MOD_* flags + virtual key) and the hover delay.
-pub struct Prefs { pub hotkey: (u32, u32), pub dwell_ms: u32, pub recording: bool }
+/// Default shortcuts, in `platform::Shortcut` order: Ctrl+Alt+Space, Ctrl+Alt+V, off, off.
+pub const DEFAULT_KEYS: [(u32, u32); platform::SHORTCUTS] = [(0x3, 0x20), (0x3, 0x56), (0, 0), (0, 0)];
+/// Keys that may open the wheel while dragging: Shift, Ctrl, Alt, Caps Lock.
+pub const TRIGGERS: [(u32, &str); 4] = [(0x10, "Shift"), (0x11, "Ctrl"), (0x12, "Alt"), (0x14, "Caps Lock")];
+
+/// Shortcut and wheel settings kept between runs.
+pub struct Prefs {
+    pub keys: [(u32, u32); platform::SHORTCUTS],
+    pub trigger: u32,
+    pub dwell_ms: u32,
+    /// Shortcut whose edit dialog is open, with the combination pressed so far.
+    pub editing: Option<(usize, Option<(u32, u32)>)>,
+}
 
 impl Prefs {
-    pub fn load(hotkey: &str, dwell: &str) -> Self {
-        let hotkey = hotkey.split_once(':').and_then(|(m, k)| Some((m.parse().ok()?, k.parse().ok()?))).filter(|&(m, k): &(u32, u32)| m & 0b11 != 0 && k != 0);
-        let p = Self { hotkey: hotkey.unwrap_or((0x0001 | 0x0002, 0x20)), dwell_ms: dwell.parse().unwrap_or(1000).clamp(200, 2000), recording: false };
+    pub fn load(get: impl Fn(&str) -> String) -> Self {
+        let pair = |s: &str| s.split_once(':').and_then(|(m, k)| Some((m.parse().ok()?, k.parse().ok()?)));
+        let mut keys = DEFAULT_KEYS;
+        let saved = get("hotkeys");
+        if saved.is_empty() { if let Some(k) = pair(&get("hotkey")) { keys[0] = k; } } // setting from before there were several
+        for (slot, s) in keys.iter_mut().zip(saved.split(';')) { if let Some(k) = pair(s) { *slot = k; } }
+        let trigger = get("trigger").parse().ok().filter(|t| TRIGGERS.iter().any(|(v, _)| v == t)).unwrap_or(0x10);
+        if let Ok(mut h) = HIDDEN.lock() { *h = get("wheel_hidden").split(',').filter(|s| !s.is_empty()).map(String::from).collect(); }
+        let p = Self { keys, trigger, dwell_ms: get("dwell_ms").parse().unwrap_or(1000).clamp(200, 2000), editing: None };
         p.apply();
         p
     }
     pub fn save(&self, s: &mut dyn eframe::Storage) {
-        s.set_string("hotkey", format!("{}:{}", self.hotkey.0, self.hotkey.1));
+        s.set_string("hotkeys", self.keys.iter().map(|(m, k)| format!("{m}:{k}")).collect::<Vec<_>>().join(";"));
+        s.set_string("trigger", self.trigger.to_string());
         s.set_string("dwell_ms", self.dwell_ms.to_string());
+        s.set_string("wheel_hidden", HIDDEN.lock().map(|h| h.join(",")).unwrap_or_default());
     }
     pub fn apply(&self) {
-        platform::set_hotkey(self.hotkey.0, self.hotkey.1);
+        platform::set_hotkeys(&self.keys);
+        platform::TRIGGER_VK.store(self.trigger, Ordering::Relaxed);
         DWELL_MS.store(self.dwell_ms, Ordering::Relaxed);
     }
+    pub fn trigger_name(&self) -> &'static str { TRIGGERS.iter().find(|(v, _)| *v == self.trigger).map_or("Shift", |t| t.1) }
+}
+
+/// Why `combo` cannot be shortcut number `slot`: it needs Ctrl or Alt (so typing is never taken), and two Gdra
+/// shortcuts cannot share a combination.
+pub fn shortcut_problem(keys: &[(u32, u32)], slot: usize, combo: (u32, u32)) -> Option<(&'static str, &'static str)> {
+    if combo.0 & 0x3 == 0 { return Some(("Use Ctrl or Alt in the shortcut", "Phím tắt cần có Ctrl hoặc Alt")); }
+    if keys.iter().enumerate().any(|(i, k)| i != slot && *k == combo) { return Some(("Already used by another Gdra shortcut", "Đã dùng cho phím tắt khác của Gdra")); }
+    None
 }
 
 /// Win32 virtual-key code for the keys a wheel shortcut may use (letters, digits, F1–F12, Space).
@@ -385,6 +422,15 @@ mod tests {
         let tools = entries(Mode::Tools, None);
         assert!(tools.iter().any(|e| matches!(e, Entry::Group(g, v) if g.0 == "Rotate" && v.len() == 3)));
         assert!(tools.len() <= 8, "root ring stays readable");
+    }
+
+    #[test]
+    fn shortcut_rules() {
+        let keys = DEFAULT_KEYS;
+        assert!(shortcut_problem(&keys, 2, (0x4, 0x41)).is_some(), "Shift+A would eat typing");
+        assert!(shortcut_problem(&keys, 2, (0x3, 0x20)).is_some(), "same as the wheel shortcut");
+        assert!(shortcut_problem(&keys, 0, (0x3, 0x20)).is_none(), "keeping its own combination is fine");
+        assert!(shortcut_problem(&keys, 2, (0x2, 0x50)).is_none());
     }
 
     #[test]

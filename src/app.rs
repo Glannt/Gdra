@@ -47,6 +47,7 @@ pub struct ImageConverterApp {
     wheel_prefs: crate::ui::wheel::Prefs,
     general: pages::settings::General,
     info: Option<crate::ui::info_window::InfoWindow>,
+    editor: Option<crate::ui::editor_window::EditorWindow>,
     /// First-run guide (SPEC S16) still to show.
     guide: bool,
     settings_tab: usize,
@@ -87,8 +88,8 @@ impl ImageConverterApp {
             jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None,
             // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
             reduced_motion: get("wheel_motion_off") == "1",
-            tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get("hotkey"), &get("dwell_ms")),
-            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false, info: None, guide: get("onboarded") != "1" };
+            tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get),
+            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false, info: None, editor: None, guide: get("onboarded") != "1" };
         app.hide_on_start = app.general.start_minimized || std::env::args().any(|a| a == "--minimized");
         // Debug demo runs keep their jobs out of the real history file.
         if !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) { app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64); }
@@ -249,7 +250,7 @@ impl eframe::App for ImageConverterApp {
             self.quarantine = security::quarantine::list(&self.state.quarantine_dir);
         }
         pages::security::prompt(&ctx, &mut self.state, &mut self.quarantine);
-        if self.guide && pages::guide::show(&ctx, self.wheel_prefs.hotkey) { self.guide = false; }
+        if self.guide && pages::guide::show(&ctx, self.wheel_prefs.keys[0]) { self.guide = false; }
 
         if dragging {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
@@ -318,6 +319,7 @@ impl ImageConverterApp {
                 }
                 Signal::Exit => { self.exiting = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
                 Signal::Menu { x, y } => self.tray_menu.toggle(x, y),
+                Signal::PasteClipboard(folder) => self.paste_clipboard(folder),
             }
     }
 
@@ -337,6 +339,16 @@ impl ImageConverterApp {
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
         if let Some(id) = self.jobs.poll().pop() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
         pages::jobs::toast(ctx, &mut self.jobs, &mut self.toast);
+        let edit = self.editor.as_mut().map(|w| w.show(ctx));
+        match edit {
+            Some(crate::ui::editor_window::Reply::Cancel) => self.editor = None,
+            Some(crate::ui::editor_window::Reply::Run(d, files)) => {
+                self.editor = None;
+                let s = crate::domain::registry::suffix(d.op);
+                self.jobs.submit(d, &files, None, if self.general.english_suffix { s.0 } else { crate::ui::i18n::pick(s.0, s.1) }.to_string());
+            }
+            _ => {}
+        }
         let reply = self.info.as_mut().map(|w| w.show(ctx));
         match reply {
             Some(crate::ui::info_window::Reply::Close) => self.info = None,
@@ -361,6 +373,7 @@ impl ImageConverterApp {
         match pick.op.op {
             Op::Reveal => utils::os::reveal(&items[0].path),
             Op::Info => self.info = Some(crate::ui::info_window::InfoWindow::new(items[0].path.clone())),
+            Op::Edit(_) => self.editor = Some(crate::ui::editor_window::EditorWindow::new(pick.op, pick.files.clone())),
             Op::CopyPath => { ctx.copy_text(lines(|i| i.path.display().to_string())); self.toast = note(tr("Path copied", "Đã copy đường dẫn").into()); }
             Op::CopyName => { ctx.copy_text(lines(|i| i.name.clone())); self.toast = note(tr("Name copied", "Đã copy tên").into()); }
             Op::Terminal => {
@@ -389,4 +402,22 @@ impl ImageConverterApp {
 
 fn pick_title(op: crate::domain::registry::Op) -> &'static str {
     if op == crate::domain::registry::Op::MoveTo { tr("Move to folder", "Chuyển tới thư mục") } else { tr("Copy to folder", "Copy tới thư mục") }
+}
+
+impl ImageConverterApp {
+    /// S18: the clipboard image or text becomes a file in the Explorer folder in front (desktop otherwise).
+    fn paste_clipboard(&mut self, folder: Option<std::path::PathBuf>) {
+        use crate::domain::exec;
+        let note = |s: String| Some(pages::jobs::Toast::Text(s, std::time::Instant::now()));
+        let Some(dir) = folder else { self.toast = note(tr("Open a folder in Explorer first", "Hãy mở một thư mục trong Explorer trước").into()); return };
+        let saved = match crate::platform::clipboard_content() {
+            Some(crate::platform::Clip::Image(img)) => exec::save_clipboard_image(&img, &dir),
+            Some(crate::platform::Clip::Text(t)) => exec::save_clipboard_text(&t, &dir),
+            None => { self.toast = note(tr("Nothing to save: copy an image or text", "Không có gì để lưu: hãy copy ảnh hoặc chữ").into()); return }
+        };
+        self.toast = note(match saved {
+            Ok((p, _)) => format!("{} {}", tr("Saved", "Đã lưu"), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            Err(e) => format!("{}: {e}", tr("Not saved", "Không lưu được")),
+        });
+    }
 }
