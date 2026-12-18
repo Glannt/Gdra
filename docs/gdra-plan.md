@@ -250,3 +250,14 @@ Test mới:
 
 - Compression presets (S30, image domain): Web, Email and Archive are built in. "+" saves the current settings under a name; right-click a preset to delete it. Stored in the `presets` key.
 - "Estimated output ≈ X (±%)" above the run button: the previewed image's real ratio applied to every queued file, capped by the size limit.
+
+## v0.2.5 (patch: SVG input)
+
+- SVG can be added, compressed and converted.
+  - resvg draws it with the longer side between 1024 and 8192 px. Outputs are raster; "keep format" writes PNG.
+  - Text uses the system fonts.
+  - Only images embedded as `data:` URLs are drawn. An href to a local or remote file is never read.
+- The scanner checks SVG as text instead of calling every SVG dangerous. Flagged:
+  - `<script>`, `javascript:`, `on…=` handlers, `<!ENTITY` (malicious).
+  - `foreignObject` and remote hrefs (suspicious).
+  - Hidden archives or executables (malicious).

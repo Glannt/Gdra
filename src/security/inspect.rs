@@ -128,6 +128,7 @@ struct Parsed<'a> {
 }
 
 pub fn content(path: &Path, b: &[u8], f: &mut Vec<Finding>) {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) && looks_like_svg(b) { return svg(b, f); }
     if let Some(what) = starts_dangerous(b) {
         hit(f, 100, "Not an image: the content is another file type", "Không phải ảnh: nội dung là loại file khác", what);
         return;
@@ -417,4 +418,36 @@ fn png_chunks_only(mut b: &[u8]) -> bool {
         b = &b[12 + len..];
     }
     true
+}
+
+fn looks_like_svg(b: &[u8]) -> bool {
+    let head: Vec<u8> = b.iter().skip_while(|c| c.is_ascii_whitespace() || **c == 0xEF || **c == 0xBB || **c == 0xBF).take(5).map(u8::to_ascii_lowercase).collect();
+    head.starts_with(b"<svg") || head.starts_with(b"<?xml") || head.starts_with(b"<!--") || head.starts_with(b"<!doc")
+}
+
+/// SVG is text that a browser runs: what makes it dangerous is script, not pixels. Gdra itself only rasterises it
+/// (no script runs, no external file is read), but the file is still flagged so it is not opened elsewhere.
+fn svg(b: &[u8], f: &mut Vec<Finding>) {
+    let t = b.to_ascii_lowercase();
+    let has = |s: &str| memmem::find(&t, s.as_bytes()).is_some();
+    if has("<script") { hit(f, 60, "SVG contains a script", "SVG có chứa script", "<script>"); }
+    if has("javascript:") { hit(f, 60, "SVG contains a javascript: link", "SVG có liên kết javascript:", "javascript:"); }
+    if let Some(h) = event_handler(&t) { hit(f, 60, "SVG has an event handler that runs code", "SVG có event handler chạy code", h); }
+    if has("<!entity") { hit(f, 60, "SVG declares XML entities (entity bombs, file reads)", "SVG khai báo entity XML (bom entity, đọc file)", "<!ENTITY"); }
+    if has("<foreignobject") { hit(f, 20, "SVG embeds HTML (foreignObject)", "SVG nhúng HTML (foreignObject)", "<foreignObject>"); }
+    if has("href=\"http") || has("href='http") { hit(f, 20, "SVG loads content from the internet", "SVG tải nội dung từ internet", "href=http…"); }
+    if let Some(what) = EMBEDDED.iter().find(|(sig, _)| memmem::find(b, sig).is_some()).map(|(_, w)| *w) {
+        hit(f, 100, "A file is hidden inside the SVG", "Có file ẩn trong SVG", what);
+    }
+}
+
+/// `on…=` attribute (onload, onclick, …) in lower-cased SVG text, e.g. ` onload=`.
+fn event_handler(t: &[u8]) -> Option<String> {
+    memmem::find_iter(t, b"on").find_map(|i| {
+        if i == 0 || !t[i - 1].is_ascii_whitespace() { return None; }
+        let name_end = i + 2 + t[i + 2..].iter().take_while(|c| c.is_ascii_lowercase()).count();
+        if name_end - i < 5 { return None; } // "on" + at least 3 letters
+        let eq = name_end + t[name_end..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+        (t.get(eq) == Some(&b'=')).then(|| String::from_utf8_lossy(&t[i..name_end]).into_owned())
+    })
 }

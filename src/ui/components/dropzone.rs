@@ -20,7 +20,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, dragging: bool, height: f32
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(theme::bold(if dragging { tr("Release to add", "Thả để thêm") } else { tr("Drop images or folders here, or click to browse", "Thả ảnh hoặc thư mục vào đây, hoặc bấm để chọn") }, 14.0));
-            ui.label(theme::muted(tr("JPG, PNG, WebP, AVIF, BMP, TIFF, GIF, ICO, TGA, QOI  ·  Folders are scanned automatically", "JPG, PNG, WebP, AVIF, BMP, TIFF, GIF, ICO, TGA, QOI  ·  Tự quét thư mục"), 11.0));
+            ui.label(theme::muted(tr("JPG, PNG, WebP, AVIF, BMP, TIFF, GIF, ICO, TGA, QOI, SVG  ·  Folders are scanned automatically", "JPG, PNG, WebP, AVIF, BMP, TIFF, GIF, ICO, TGA, QOI, SVG  ·  Tự quét thư mục"), 11.0));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::secondary_button(ui, icons::folder(), tr("Choose folder", "Chọn thư mục"), egui::vec2(140.0, 28.0), true).clicked() {

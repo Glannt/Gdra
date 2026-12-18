@@ -29,6 +29,7 @@ fn special(path: &Path) -> Option<ImageFormat> {
 
 /// Pixels as the camera meant them: the EXIF orientation is applied, since outputs carry no EXIF to say "rotate me".
 pub fn decode(path: &Path) -> Result<DynamicImage> {
+    if has_ext(path, "svg") { return svg(path); }
     match special(path) {
         Some(ImageFormat::WebP) => {
             let bytes = std::fs::read(path).with_context(|| format!("Cannot open {}", path.display()))?;
@@ -50,6 +51,7 @@ pub fn decode(path: &Path) -> Result<DynamicImage> {
 
 /// Size of the decoded image (after EXIF orientation), read from the header where the format allows.
 pub fn dimensions(path: &Path) -> Result<(u32, u32)> {
+    if has_ext(path, "svg") { let s = svg_size(&svg_tree(path)?); return Ok((s.0 as u32, s.1 as u32)); }
     match special(path) {
         Some(ImageFormat::Avif) => {
             let bytes = std::fs::read(path).with_context(|| format!("Cannot open {}", path.display()))?;
@@ -63,6 +65,38 @@ pub fn dimensions(path: &Path) -> Result<(u32, u32)> {
     let (w, h) = decoder.dimensions();
     let turned = matches!(decoder.orientation(), Ok(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH));
     Ok(if turned { (h, w) } else { (w, h) })
+}
+
+/// An SVG is drawn so its longer side is at least this many pixels (icons are often 24 px), and at most `SVG_MAX`.
+const SVG_MIN: f32 = 1024.0;
+const SVG_MAX: f32 = 8192.0;
+
+fn svg_tree(path: &Path) -> Result<resvg::usvg::Tree> {
+    use resvg::usvg;
+    static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    let data = std::fs::read(path).with_context(|| format!("Cannot open {}", path.display()))?;
+    let mut opt = usvg::Options::default();
+    opt.fontdb = FONTS.get_or_init(|| { let mut db = usvg::fontdb::Database::new(); db.load_system_fonts(); std::sync::Arc::new(db) }).clone();
+    // Only images embedded as data: URLs; an href to a local or remote file is never read.
+    opt.image_href_resolver = usvg::ImageHrefResolver { resolve_data: usvg::ImageHrefResolver::default_data_resolver(), resolve_string: Box::new(|_, _| None) };
+    usvg::Tree::from_data(&data, &opt).map_err(|e| anyhow::anyhow!("Cannot read SVG {}: {e}", path.display()))
+}
+
+/// Raster size an SVG is drawn at: its own size scaled into `SVG_MIN..=SVG_MAX` on the longer side.
+fn svg_size(tree: &resvg::usvg::Tree) -> (f32, f32) {
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let s = (w.max(h).clamp(SVG_MIN, SVG_MAX)) / w.max(h);
+    ((w * s).round().max(1.0), (h * s).round().max(1.0))
+}
+
+fn svg(path: &Path) -> Result<DynamicImage> {
+    let tree = svg_tree(path)?;
+    let (w, h) = svg_size(&tree);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w as u32, h as u32).context("SVG too large")?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(w / tree.size().width(), h / tree.size().height()), &mut pixmap.as_mut());
+    // tiny-skia stores premultiplied alpha; image wants straight alpha.
+    let px = pixmap.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
+    image::RgbaImage::from_raw(w as u32, h as u32, px).map(DynamicImage::ImageRgba8).context("Bad SVG pixel buffer")
 }
 
 fn reader(path: &Path) -> Result<ImageReader<std::io::BufReader<std::fs::File>>> {
@@ -108,6 +142,18 @@ mod tests {
         assert_eq!((img.width(), img.height()), (2, 4), "turned upright");
         assert_eq!(dimensions(&p).unwrap(), (2, 4));
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn svg_is_drawn_at_a_useful_size() {
+        let d = dir("svg");
+        let p = d.join("icon.svg");
+        std::fs::write(&p, r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="#ff0000"/><image href="C:/Windows/win.ini" width="5" height="5"/></svg>"##).unwrap();
+        assert_eq!(dimensions(&p).unwrap(), (1024, 512));
+        let img = decode(&p).unwrap().to_rgba8();
+        assert_eq!((img.width(), img.height()), (1024, 512));
+        assert_eq!(img.get_pixel(500, 300).0, [255, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

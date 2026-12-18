@@ -1,12 +1,12 @@
 [package]
 name = "image-converter"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Offline batch image compressor and converter"
 license = "MIT"
 
 [dependencies]
-resvg = { version = "0.50", default-features = false } # renders assets/app.svg into the window and tray icon
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] } # app icon; SVG input (text needs fonts, embedded images)
 eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "persistence"] }
 egui_extras = { version = "0.38.0", default-features = false, features = ["svg"] }
 rfd = "0.18.0"

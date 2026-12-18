@@ -508,3 +508,22 @@ fn sweep_false_positives_stay_fixed() {
     // A real short-tag shell in a text chunk is still caught.
     assert_verdict(&scan_bytes(&d, "s.png", &png_with_chunk(b"tEXt", b"Comment\0<?=`id`?> PIXELFORGE-TEST")), Verdict::Malicious, "Script");
 }
+
+#[test]
+fn svg_with_script_is_flagged_and_plain_svg_passes() {
+    let d = workdir("svg");
+    let clean = d.join("logo.svg");
+    std::fs::write(&clean, r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#).unwrap();
+    assert_eq!(security::scan(&clean, &Options::default()).verdict, Verdict::Clean);
+    let attacks = [
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><script>/* {MARK} */</script></svg>"#),
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" onload="/* {MARK} */"/>"#),
+        format!(r#"<?xml version="1.0"?><!DOCTYPE s [<!ENTITY x "{MARK}">]><svg xmlns="http://www.w3.org/2000/svg"/>"#),
+    ];
+    for (i, a) in attacks.iter().enumerate() {
+        let p = d.join(format!("attack{i}.svg"));
+        std::fs::write(&p, a).unwrap();
+        assert_verdict(&security::scan(&p, &Options::default()), Verdict::Malicious, "SVG");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
