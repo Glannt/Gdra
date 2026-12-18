@@ -37,7 +37,7 @@ impl ImageFile {
     }
 }
 
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "avif", "bmp", "tif", "tiff", "gif", "ico", "tga", "qoi"];
+pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "avif", "bmp", "tif", "tiff", "gif", "ico", "tga", "qoi", "svg"];
 
 pub fn is_supported_image(path: &std::path::Path) -> bool {
     path.extension().and_then(|v| v.to_str())
