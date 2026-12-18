@@ -8,6 +8,7 @@ use std::{env, fs, path::PathBuf};
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 /// Resource id of the icon group; the lowest id is the one Explorer shows.
 const GROUP_ID: u16 = 1;
 const LANG_EN_US: u16 = 0x0409;
@@ -15,10 +16,13 @@ const LANG_EN_US: u16 = 0x0409;
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=THIRD-PARTY-LICENSES.txt");
+    licences();
     let windows_msvc = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if !windows_msvc { return; }
     let ico = fs::read("assets/app.ico").expect("assets/app.ico");
-    let res = icon_res(&ico).expect("assets/app.ico is not a valid icon file");
+    let mut res = icon_res(&ico).expect("assets/app.ico is not a valid icon file");
+    entry(&mut res, RT_VERSION, 1, &version_info(&env::var("CARGO_PKG_VERSION").unwrap()), 0x0030); // MOVEABLE | PURE
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("app.res");
     fs::write(&out, res).unwrap();
     // link.exe takes .res files as inputs. Only the binaries get it (test and lib links do not need an icon).
@@ -63,4 +67,47 @@ fn entry(res: &mut Vec<u8>, kind: u16, name: u16, data: &[u8], flags: u16) {
     res.extend(0u32.to_le_bytes()); // Characteristics
     res.extend(data);
     while res.len() % 4 != 0 { res.push(0); }
+}
+
+/// THIRD-PARTY-LICENSES.txt (made by scripts/third-party-licenses.ps1), deflated into OUT_DIR so the exe carries the
+/// notices its open-source parts require; Settings › Advanced opens them. Missing file: an empty notice.
+fn licences() {
+    let text = fs::read("THIRD-PARTY-LICENSES.txt").unwrap_or_default();
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("licenses.deflate");
+    fs::write(out, miniz_oxide::deflate::compress_to_vec(&text, 9)).unwrap();
+}
+
+/// VS_VERSIONINFO: what Explorer shows under Properties › Details (product name, version, copyright).
+fn version_info(version: &str) -> Vec<u8> {
+    let n: Vec<u32> = version.split(['.', '-']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
+    let (major, minor, patch) = (n[0], n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0));
+    let mut fixed = Vec::new();
+    for v in [0xFEEF04BD, 0x0001_0000, major << 16 | minor, patch << 16, major << 16 | minor, patch << 16,
+        0x3F, 0, 0x0004_0004 /* VOS_NT_WINDOWS32 */, 1 /* VFT_APP */, 0, 0, 0u32] { fixed.extend(v.to_le_bytes()); }
+    let strings: Vec<Vec<u8>> = [
+        ("CompanyName", "Gdra contributors"), ("FileDescription", "Gdra"), ("FileVersion", version), ("InternalName", "Gdra"),
+        ("LegalCopyright", "Copyright (c) 2026 Gdra contributors. MIT License."), ("OriginalFilename", "Gdra.exe"),
+        ("ProductName", "Gdra"), ("ProductVersion", version),
+    ].iter().map(|(k, v)| { let w = utf16z(v); node(k, &w, (w.len() / 2) as u16, true, &[]) }).collect();
+    let table = node("040904B0", &[], 0, true, &strings); // US English, Unicode
+    let string_info = node("StringFileInfo", &[], 0, true, &[table]);
+    let translation = node("Translation", &[0x09, 0x04, 0xB0, 0x04], 4, false, &[]);
+    let var_info = node("VarFileInfo", &[], 0, true, &[translation]);
+    node("VS_VERSION_INFO", &fixed, fixed.len() as u16, false, &[string_info, var_info])
+}
+
+fn utf16z(s: &str) -> Vec<u8> { s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() }
+
+/// One version-resource block: wLength, wValueLength, wType (1 = text), key, value, children, each 4-byte aligned.
+fn node(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = vec![0, 0];
+    b.extend(value_len.to_le_bytes());
+    b.extend((text as u16).to_le_bytes());
+    b.extend(utf16z(key));
+    while b.len() % 4 != 0 { b.push(0); }
+    b.extend(value);
+    for c in children { while b.len() % 4 != 0 { b.push(0); } b.extend(c); }
+    let len = b.len() as u16;
+    b[..2].copy_from_slice(&len.to_le_bytes());
+    b
 }
