@@ -261,3 +261,9 @@ Test mới:
   - `<script>`, `javascript:`, `on…=` handlers, `<!ENTITY` (malicious).
   - `foreignObject` and remote hrefs (suspicious).
   - Hidden archives or executables (malicious).
+
+## v0.2.6 (patch: P1 image corpus)
+
+- `tests/image_corpus.rs` covers these cases, all built in code: transparency per format, truncated/garbage/empty files, a PNG header claiming 100 000², a corrupt ICC profile, animated GIF, 16-bit and grayscale inputs. Each case also checks the source file is unchanged.
+- Fixed: 16-bit and grayscale images failed to convert to WebP ("Unimplemented"). They are now flattened to 8-bit RGB(A) first.
+- Not covered: multi-frame TIFF. The test cannot write one without adding a dependency. Only the first page is converted.
