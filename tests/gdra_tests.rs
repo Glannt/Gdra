@@ -182,3 +182,32 @@ fn remove_metadata_drops_exif() {
     assert!(after.iter().any(|f| f.1 == "EXIF block" && f.2 == "None"), "{after:?}");
     assert_eq!(std::fs::read(d.join("gps.jpg")).unwrap(), jpg, "original untouched");
 }
+
+#[test]
+fn editor_params_resize_rotate_and_reject_bad_values() {
+    use image_converter::domain::registry::{EditParams, Op};
+    let d = dir("edit");
+    png(&d.join("e.png")); // 10 × 4
+    let base = op("tool.image.edit");
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    let p = EditParams { max_side: 5, rotate: 90, ..Default::default() };
+    let id = jobs.submit(registry::Descriptor { op: Op::Edit(p), ..base }, &FileContext::new([d.join("e.png")]), None, "edited".into());
+    assert_eq!(wait(&mut jobs, id), Status::Succeeded);
+    assert_eq!(image::image_dimensions(d.join("e-edited.png")).unwrap(), (2, 5), "fit 5 px, then turned");
+    let bad = EditParams { scale_pct: 0, ..Default::default() };
+    let id = jobs.submit(registry::Descriptor { op: Op::Edit(bad), ..base }, &FileContext::new([d.join("e.png")]), None, "edited".into());
+    assert_eq!(wait(&mut jobs, id), Status::Failed);
+}
+
+#[test]
+fn clipboard_text_and_image_become_new_files() {
+    use image_converter::domain::exec;
+    let d = dir("clip");
+    let (a, _) = exec::save_clipboard_text("PIXELFORGE-TEST xin chào", &d).unwrap();
+    let (b, _) = exec::save_clipboard_text("again", &d).unwrap();
+    assert_eq!(a.file_name().unwrap(), "Clipboard text.txt");
+    assert_eq!(b.file_name().unwrap(), "Clipboard text (2).txt");
+    assert!(std::fs::read_to_string(&a).unwrap().ends_with("xin chào"));
+    let (i, _) = exec::save_clipboard_image(&image::RgbaImage::new(3, 2), &d).unwrap();
+    assert_eq!(image::image_dimensions(i).unwrap(), (3, 2));
+}

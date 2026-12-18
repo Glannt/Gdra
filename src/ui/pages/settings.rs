@@ -119,36 +119,117 @@ fn appearance(ui: &mut egui::Ui, mode: &mut Mode, lang: &mut Choice, reduced: &m
         tr("No grow or fade animations on the wheel.", "Bỏ hiệu ứng phóng to và hiện dần của vòng thao tác."));
 }
 
+/// Shortcut names (en, vi) and one-line descriptions, in `platform::Shortcut` order.
+const SHORTCUT_TEXT: [((&str, &str), (&str, &str)); platform::SHORTCUTS] = [
+    (("Wheel for selected files", "Vòng cho file đang chọn"),
+     ("Opens the wheel for the files selected in Explorer or on the desktop.", "Mở vòng thao tác cho các file đang chọn trong Explorer hoặc Desktop.")),
+    (("Save clipboard as a file", "Lưu clipboard thành file"),
+     ("The copied image or text becomes a file in the Explorer folder in front.", "Ảnh hoặc chữ đang copy thành file trong thư mục Explorer đang mở.")),
+    (("Pause or resume the wheel", "Tạm dừng / bật lại vòng"), ("Same as the tray item.", "Giống mục trên khay.")),
+    (("Open Gdra settings", "Mở cài đặt Gdra"), ("Shows this page.", "Mở trang này.")),
+];
+
+/// Keys drawn as separate key caps, like PowerToys.
+fn key_caps(ui: &mut egui::Ui, combo: (u32, u32), strong: bool) {
+    if combo.1 == 0 { ui.label(theme::muted(tr("Off", "Tắt"), 13.0)); return; }
+    for part in wheel::hotkey_label(combo).split('+') {
+        let fill = if strong { theme::accent() } else { theme::surface_alt() };
+        let ink = if strong { theme::on_accent() } else { theme::fg() };
+        egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 4))
+            .stroke(egui::Stroke::new(1.0, theme::border())).show(ui, |ui| { ui.label(theme::bold(part, 13.0).color(ink)); });
+    }
+}
+
+/// One shortcut per row: name and purpose on the left, key caps and an edit button on the right.
 fn keys(ui: &mut egui::Ui, p: &mut wheel::Prefs) {
-    use wheel::{hotkey_label, vk_of};
     title(ui, tr("Keys", "Phím tắt"));
-    row(ui, tr("Open the wheel while dragging", "Mở vòng khi đang kéo"), |ui| { ui.label(theme::muted("Shift", 13.0)); });
-    row(ui, tr("Open the wheel for selected files", "Mở vòng cho file đang chọn"), |ui| {
-        let text = if p.recording { tr("Press keys… (Esc cancels)", "Nhấn tổ hợp phím… (Esc để huỷ)").to_string() } else { hotkey_label(p.hotkey) };
-        let b = egui::Button::new(theme::bold(text.as_str(), 13.0)).min_size(egui::vec2(200.0, 30.0))
-            .stroke(egui::Stroke::new(1.0, if p.recording { theme::accent() } else { theme::border() }));
-        if ui.add(b).clicked() { p.recording = !p.recording; }
-        if !platform::HOTKEY_OK.load(Ordering::Relaxed) {
-            ui.label(egui::RichText::new(tr("Taken by another app", "Ứng dụng khác đang dùng")).color(theme::danger()).size(12.0));
-        }
+    shortcut_row(ui, tr("Open the wheel while dragging", "Mở vòng khi đang kéo"),
+        tr("Keep the mouse button down on a file and press this key; press again to switch mode.", "Giữ chuột trên file đang kéo rồi nhấn phím này; nhấn tiếp để đổi chế độ."), |ui| {
+        let mut t = p.trigger;
+        egui::ComboBox::from_id_salt("trigger-key").selected_text(p.trigger_name()).width(140.0).show_ui(ui, |ui| {
+            for (vk, name) in wheel::TRIGGERS { ui.selectable_value(&mut t, vk, name); }
+        });
+        if t != p.trigger { p.trigger = t; p.apply(); }
     });
-    ui.label(theme::muted(tr("Use Ctrl or Alt with a letter, digit, F1–F12 or Space.", "Dùng Ctrl hoặc Alt cùng chữ, số, F1–F12 hoặc Space."), 12.0));
-    if !p.recording { return; }
+    for (i, ((name, name_vi), (hint, hint_vi))) in SHORTCUT_TEXT.into_iter().enumerate() {
+        shortcut_row(ui, crate::ui::i18n::pick(name, name_vi), crate::ui::i18n::pick(hint, hint_vi), |ui| {
+            if widgets::ghost_icon(ui, crate::ui::icons::edit(), tr("Edit shortcut", "Sửa phím tắt")).clicked() {
+                p.editing = Some((i, None));
+                // Like PowerToys: shortcuts are off while one is being recorded, so pressing a current one is seen here.
+                platform::set_hotkeys(&[(0, 0); platform::SHORTCUTS]);
+            }
+            key_caps(ui, p.keys[i], false);
+            if p.keys[i].1 != 0 && !platform::HOTKEY_OK[i].load(Ordering::Relaxed) && p.editing.is_none() {
+                ui.label(egui::RichText::new(tr("Taken by another app", "App khác đang dùng")).color(theme::danger()).size(12.0));
+            }
+        });
+    }
+    edit_dialog(ui, p);
+}
+
+fn shortcut_row(ui: &mut egui::Ui, name: &str, hint: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 340.0).max(220.0));
+            ui.label(theme::bold(name, 13.0));
+            ui.add(egui::Label::new(theme::muted(hint, 12.0)).wrap());
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+    });
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(6.0);
+}
+
+/// "Activation shortcut" dialog: press a combination, see it as key caps, Save / Reset / Turn off / Cancel.
+fn edit_dialog(ui: &mut egui::Ui, p: &mut wheel::Prefs) {
+    let Some((slot, draft)) = p.editing else { return };
     let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
-        egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+        egui::Event::Key { key, pressed: true, modifiers, .. } if *key != egui::Key::Escape =>
+            wheel::vk_of(*key).map(|vk| ((modifiers.alt as u32) | (modifiers.ctrl as u32) << 1 | (modifiers.shift as u32) << 2, vk)),
         _ => None,
     }));
-    match pressed {
-        Some((egui::Key::Escape, _)) => p.recording = false,
-        // Ctrl or Alt is required so the shortcut never steals normal typing.
-        Some((key, m)) if (m.ctrl || m.alt) && vk_of(key).is_some() => {
-            p.hotkey = ((m.alt as u32) | (m.ctrl as u32) << 1 | (m.shift as u32) << 2, vk_of(key).unwrap_or(0x20));
-            p.recording = false;
-            p.apply();
+    let draft = pressed.or(draft);
+    let problem = draft.and_then(|d| wheel::shortcut_problem(&p.keys, slot, d));
+    let mut close = None; // Some(new value) or Some(None) for cancel
+    let modal = egui::Modal::new(egui::Id::unique("shortcut-edit")).frame(egui::Frame::new().fill(theme::surface()).corner_radius(12).inner_margin(20)
+        .stroke(egui::Stroke::new(1.0, theme::border())));
+    let resp = modal.show(ui.ctx(), |ui| {
+        ui.set_width(420.0);
+        ui.label(theme::bold(tr("Activation shortcut", "Phím tắt kích hoạt"), 17.0));
+        ui.label(theme::muted(tr("Press the combination you want. Use Ctrl or Alt, with a letter, digit, F1–F12 or Space.",
+            "Nhấn tổ hợp bạn muốn. Dùng Ctrl hoặc Alt cùng chữ, số, F1–F12 hoặc Space."), 12.5));
+        ui.add_space(14.0);
+        egui::Frame::new().fill(theme::bg()).corner_radius(8).inner_margin(16).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(44.0);
+            ui.horizontal_centered(|ui| match draft {
+                Some(d) => key_caps(ui, d, problem.is_none()),
+                None => key_caps(ui, p.keys[slot], false),
+            });
+        });
+        ui.add_space(8.0);
+        if let Some((en, vi)) = problem { ui.label(egui::RichText::new(crate::ui::i18n::pick(en, vi)).color(theme::danger()).size(12.5)); }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let ok = draft.is_some() && problem.is_none();
+            if widgets::primary_button(ui, crate::ui::icons::zap(), tr("Save", "Lưu"), egui::vec2(96.0, 32.0), ok).clicked() { close = Some(draft); }
+            if widgets::secondary_button(ui, crate::ui::icons::convert(), tr("Reset", "Mặc định"), egui::vec2(110.0, 32.0), true).clicked() {
+                close = Some(Some(wheel::DEFAULT_KEYS[slot]));
+            }
+            if widgets::secondary_button(ui, crate::ui::icons::close(), tr("Turn off", "Tắt"), egui::vec2(96.0, 32.0), true).clicked() { close = Some(Some((0, 0))); }
+            if widgets::secondary_button(ui, crate::ui::icons::close(), tr("Cancel", "Huỷ"), egui::vec2(96.0, 32.0), true).clicked() { close = Some(None); }
+        });
+    });
+    if resp.should_close() && close.is_none() { close = Some(None); }
+    match close {
+        Some(value) => {
+            if let Some(v) = value { p.keys[slot] = v; }
+            p.editing = None;
+            p.apply(); // registers again, including the ones paused while recording
         }
-        _ => {}
+        None => { p.editing = Some((slot, draft)); ui.ctx().request_repaint(); }
     }
-    ui.ctx().request_repaint();
 }
 
 fn wheel_page(ui: &mut egui::Ui, paused: &AtomicBool, p: &mut wheel::Prefs) {
@@ -161,6 +242,32 @@ fn wheel_page(ui: &mut egui::Ui, paused: &AtomicBool, p: &mut wheel::Prefs) {
     row(ui, tr("Hover delay before a group opens", "Giữ chuột bao lâu thì mở nhóm"), |ui| {
         if ui.add(egui::Slider::new(&mut p.dwell_ms, 200..=2000).step_by(50.0).suffix(" ms")).changed() { p.apply(); }
     });
+    ui.add_space(6.0);
+    wheel_items(ui);
+}
+
+/// S14: choose which operations each ring shows. Hidden ones stay available elsewhere (Workspace tabs).
+fn wheel_items(ui: &mut egui::Ui) {
+    use crate::domain::registry::{self, Mode};
+    ui.label(theme::bold(tr("Items on the wheel", "Mục trên vòng"), 13.0));
+    ui.label(theme::muted(tr("Untick what you never use; the ring gets roomier.", "Bỏ chọn mục không dùng để vòng thoáng hơn."), 12.0));
+    ui.add_space(6.0);
+    let mut hidden = wheel::HIDDEN.lock().map(|h| h.clone()).unwrap_or_default();
+    let before = hidden.len();
+    ui.columns(3, |cols| {
+        for (col, mode) in cols.iter_mut().zip([Mode::Convert, Mode::Tools, Mode::Actions]) {
+            col.label(theme::bold(crate::ui::i18n::pick(mode.label().0, mode.label().1), 13.0).color(theme::accent_text()));
+            for d in registry::all().into_iter().filter(|d| d.mode == mode) {
+                let name = match d.group { Some(g) => format!("{} › {}", crate::ui::i18n::pick(g.0, g.1), crate::ui::i18n::pick(d.label.0, d.label.1)), None => crate::ui::i18n::pick(d.label.0, d.label.1).to_string() };
+                let mut on = !hidden.iter().any(|h| h == d.id);
+                if col.checkbox(&mut on, name).changed() { if on { hidden.retain(|h| h != d.id); } else { hidden.push(d.id.to_string()); } }
+            }
+        }
+    });
+    let mut changed = hidden.len() != before;
+    ui.add_space(6.0);
+    if !hidden.is_empty() && widgets::secondary_button(ui, crate::ui::icons::convert(), tr("Show all", "Hiện tất cả"), egui::vec2(140.0, 30.0), true).clicked() { hidden.clear(); changed = true; }
+    if changed { if let Ok(mut h) = wheel::HIDDEN.lock() { *h = hidden; } }
 }
 
 fn files(ui: &mut egui::Ui, g: &mut General) {

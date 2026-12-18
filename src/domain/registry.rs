@@ -30,8 +30,43 @@ pub enum Op {
     Reveal, CopyPath, CopyName, Terminal, CopyTo, MoveTo, Zip,
     /// .zip into a new folder next to it.
     Extract,
+    /// Image editor (S04): the wheel opens the editor; the job carries the chosen parameters.
+    Edit(EditParams),
     /// Opens the File information window (S11); writes nothing.
     Info,
+}
+
+/// Settings from the image editor, applied in this order: resize, rotate, flip, grayscale, encode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditParams {
+    /// Percent of the original size, 1–400 (100 = unchanged). Ignored when `max_side` is set.
+    pub scale_pct: u16,
+    /// Fit inside this many pixels on the longer side (0 = off). Never enlarges.
+    pub max_side: u32,
+    /// Clockwise: 0, 90, 180 or 270.
+    pub rotate: u16,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub gray: bool,
+    /// `Same` keeps each file's format.
+    pub format: OutputFormat,
+    pub quality: u8,
+}
+
+impl Default for EditParams {
+    fn default() -> Self { Self { scale_pct: 100, max_side: 0, rotate: 0, flip_h: false, flip_v: false, gray: false, format: OutputFormat::Same, quality: 90 } }
+}
+
+impl EditParams {
+    /// Rejects values the editor UI should never produce (EDIT_INVALID_PARAMS).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=400).contains(&self.scale_pct) { return Err("Scale must be 1–400 %"); }
+        if self.max_side > 30_000 { return Err("Longest side must be at most 30000 px"); }
+        if ![0, 90, 180, 270].contains(&self.rotate) { return Err("Rotation must be 0, 90, 180 or 270"); }
+        if !(1..=100).contains(&self.quality) { return Err("Quality must be 1–100"); }
+        Ok(())
+    }
+    pub fn is_noop(&self) -> bool { *self == Self { quality: self.quality, ..Self::default() } }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +100,7 @@ pub fn all() -> Vec<Descriptor> {
     let flip = Some(("Flip", "Lật"));
     v.push(d("tool.image.flip.h", Mode::Tools, flip, ("Horizontal", "Ngang"), IMG, Batch::PerFile, Op::Flip(true)));
     v.push(d("tool.image.flip.v", Mode::Tools, flip, ("Vertical", "Dọc"), IMG, Batch::PerFile, Op::Flip(false)));
+    v.push(d("tool.image.edit", Mode::Tools, None, ("Edit…", "Chỉnh sửa…"), IMG, Batch::PerFile, Op::Edit(EditParams::default())));
     v.push(d("tool.image.grayscale", Mode::Tools, None, ("Grayscale", "Ảnh xám"), IMG, Batch::PerFile, Op::Grayscale));
     v.push(d("tool.image.strip_metadata", Mode::Tools, None, ("Remove metadata", "Xoá metadata"), IMG, Batch::PerFile, Op::StripMetadata));
     let comp = Some(("Compress", "Nén"));
@@ -124,6 +160,7 @@ pub fn suffix(op: Op) -> (&'static str, &'static str) {
         Op::Grayscale => ("gray", "xám"),
         Op::Compress(_) => ("compressed", "nén"),
         Op::StripMetadata => ("clean", "sạch"),
+        Op::Edit(_) => ("edited", "sửa"),
         _ => ("", ""),
     }
 }

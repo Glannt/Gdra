@@ -152,3 +152,20 @@ Test mới:
 - **Hướng dẫn lần đầu** (SPEC S16): 4 bước. Mở lại được từ khay → "Cách dùng".
 - **Gom nhóm** Copy đường dẫn và Copy tên vào nhóm "Copy" cho vòng Actions đỡ chật.
 - **Chưa làm của P2:** S04 trình sửa ảnh, S14 tuỳ biến wheel, S18 clipboard (dán ảnh thành file).
+
+## Trạng thái (đợt 6: phím tắt kiểu PowerToys, P2 còn lại)
+
+- **Menu khay** luôn nằm lệch sang trái icon, cách 20 px, và cách taskbar 12 px, nên thấy được trọn icon. Nếu bên trái không đủ chỗ thì menu nằm bên phải icon. Test kiểm điều này với taskbar ở cả 4 cạnh và chế độ tự ẩn.
+- **Shift đổi chế độ:** vòng mới hiện ra lệch 15° rồi xoay về đúng chỗ, kèm hiện dần. Nhóm con vẫn dùng kiểu mọc từ tâm ra.
+- **Phím tắt** (Cài đặt › Phím tắt):
+  - Phím mở vòng khi đang kéo: chọn Shift, Ctrl, Alt hoặc Caps Lock.
+  - 4 phím tắt toàn cục: vòng cho file đang chọn (Ctrl+Alt+Space), lưu clipboard thành file (Ctrl+Alt+V), tạm dừng/bật lại vòng (tắt), mở cài đặt (tắt).
+  - Mỗi phím tắt hiện thành các ô phím kèm nút sửa. Nút sửa mở hộp "Phím tắt kích hoạt" có các nút Lưu / Mặc định / Tắt / Huỷ.
+  - Bắt buộc có Ctrl hoặc Alt. Báo khi trùng phím tắt khác của Gdra hoặc khi app khác đang giữ tổ hợp đó.
+  - Trong lúc ghi phím tắt, mọi phím tắt của Gdra tạm ngắt, giống PowerToys.
+- **S18 clipboard:** ảnh trong clipboard được lưu thành `Clipboard image.png`, chữ thành `Clipboard text.txt` (UTF-8 có BOM). File nằm trong thư mục Explorer đang mở phía trước, nếu không có thì lưu ra Desktop. Ảnh đọc từ CF_DIBV5/CF_DIB, 24 hoặc 32 bit, có kiểm biên.
+- **S14 tuỳ biến wheel:** bật/tắt từng mục của từng vòng (Cài đặt › Vòng thao tác), có nút "Hiện tất cả". Chưa đổi được thứ tự các mục.
+- **S04 chỉnh sửa ảnh** (Tools › Chỉnh sửa…):
+  - Các thao tác: đổi kích thước theo % hoặc theo cạnh dài nhất (không phóng to), xoay, lật, ảnh xám, định dạng, chất lượng.
+  - Áp dụng cho mọi ảnh đã chọn, mỗi ảnh ra file mới `-sửa` / `-edited`.
+  - Kiểm tham số trước khi ghi file. Chưa có ảnh xem trước.

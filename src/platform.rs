@@ -17,6 +17,8 @@ pub enum Signal {
     Exit,
     /// Show the Workspace on this sidebar page (tray "Settings", "Job history").
     ShowPage(usize),
+    /// Clipboard shortcut (S18): save the clipboard image or text as a file in the Explorer folder in front.
+    PasteClipboard(Option<PathBuf>),
     /// Tray icon right-clicked at this physical point: show the menu.
     Menu { x: i32, y: i32 },
 }
@@ -27,10 +29,20 @@ struct Shared { tx: Mutex<Sender<Signal>>, notify: Notify, paused: Arc<AtomicBoo
 static SHARED: OnceLock<Shared> = OnceLock::new();
 /// True while a wheel is on screen; the sampler keeps watching Escape/Shift until it closes.
 pub static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
-/// Wheel hotkey as Win32 modifier flags (MOD_*) and virtual-key code. Default Ctrl+Alt+Space.
-pub static HOTKEY: (AtomicU32, AtomicU32) = (AtomicU32::new(0x0001 | 0x0002), AtomicU32::new(0x20));
-/// False when the last hotkey could not be registered (another app owns it).
-pub static HOTKEY_OK: AtomicBool = AtomicBool::new(true);
+/// Global shortcuts, in `Shortcut` order: Win32 MOD_* flags and virtual-key code; vk 0 = turned off.
+pub static HOTKEYS: [(AtomicU32, AtomicU32); SHORTCUTS] = [const { (AtomicU32::new(0), AtomicU32::new(0)) }; SHORTCUTS];
+/// False when that shortcut could not be registered (another app owns it).
+pub static HOTKEY_OK: [AtomicBool; SHORTCUTS] = [const { AtomicBool::new(true) }; SHORTCUTS];
+/// Key that opens the wheel (and switches its mode) while files are dragged. Default Shift.
+pub static TRIGGER_VK: AtomicU32 = AtomicU32::new(0x10);
+
+pub const SHORTCUTS: usize = 4;
+/// What each global shortcut does; the index is its RegisterHotKey id - 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut { WheelForSelection = 0, PasteClipboard = 1, TogglePause = 2, OpenSettings = 3 }
+impl Shortcut {
+    pub const ALL: [Shortcut; SHORTCUTS] = [Self::WheelForSelection, Self::PasteClipboard, Self::TogglePause, Self::OpenSettings];
+}
 static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn send(s: Signal) {
@@ -47,13 +59,12 @@ mod win {
         Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         System::{Threading::GetCurrentThreadId, DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, LibraryLoader::GetModuleHandleW, Ole::CF_HDROP, Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE}},
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON, VK_SHIFT},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
             Shell::{DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
         },
     };
 
-    const HOTKEY_ID: i32 = 1;
 
     /// SPEC FR-GEN-002. The named mutex lives until the process exits.
     /// A second launch signals the first one to show its window, then exits.
@@ -87,13 +98,15 @@ mod win {
         std::thread::Builder::new().name("gdra-input".into()).spawn(|| unsafe {
             let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), GetModuleHandleW(std::ptr::null()), 0);
             INPUT_THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
-            // Hotkey: click-mode wheel for the files selected in Explorer.
-            register_hotkey();
+            register_hotkeys();
             let _tray = tray(); // must live on a thread with a message loop
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                if msg.message == WM_APP_HOTKEY { register_hotkey(); continue; }
-                if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_ID && !paused_now() {
+                if msg.message == WM_APP_HOTKEY { register_hotkeys(); continue; }
+                if msg.message == WM_HOTKEY && msg.wParam == 2 { send(Signal::PasteClipboard(explorer_folder())); }
+                if msg.message == WM_HOTKEY && msg.wParam == 3 { send(Signal::TogglePause); }
+                if msg.message == WM_HOTKEY && msg.wParam == 4 { send(Signal::ShowPage(4)); }
+                if msg.message == WM_HOTKEY && msg.wParam == 1 && !paused_now() {
                     let (x, y) = cursor();
                     let files = explorer_selection().unwrap_or_else(clipboard_files);
                     WHEEL_OPEN.store(true, Ordering::Relaxed);
@@ -109,20 +122,21 @@ mod win {
 
     const WM_APP_HOTKEY: u32 = WM_APP + 1;
 
-    fn register_hotkey() {
-        unsafe {
-            UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
-            let mods = HOTKEY.0.load(Ordering::Relaxed) as HOT_KEY_MODIFIERS | MOD_NOREPEAT;
-            let ok = RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, mods, HOTKEY.1.load(Ordering::Relaxed)) != 0;
-            HOTKEY_OK.store(ok, Ordering::Relaxed);
-            if !ok { log("wheel hotkey is taken by another app"); }
+    fn register_hotkeys() {
+        for (i, (m, k)) in HOTKEYS.iter().enumerate() {
+            let id = i as i32 + 1;
+            let (mods, vk) = (m.load(Ordering::Relaxed), k.load(Ordering::Relaxed));
+            unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
+            let ok = vk == 0 || unsafe { RegisterHotKey(std::ptr::null_mut(), id, mods as HOT_KEY_MODIFIERS | MOD_NOREPEAT, vk) } != 0;
+            HOTKEY_OK[i].store(ok, Ordering::Relaxed);
+            if !ok { log("a shortcut is taken by another app"); }
         }
     }
 
-    /// Changes the wheel hotkey (MOD_* flags, virtual-key). `HOTKEY_OK` tells shortly after whether it was free.
-    pub fn set_hotkey(mods: u32, vk: u32) {
-        HOTKEY.0.store(mods, Ordering::Relaxed);
-        HOTKEY.1.store(vk, Ordering::Relaxed);
+    /// Sets every shortcut (MOD_* flags, virtual-key; vk 0 = off) and re-registers them. `HOTKEY_OK` tells shortly
+    /// after whether each one was free.
+    pub fn set_hotkeys(keys: &[(u32, u32); SHORTCUTS]) {
+        for (s, (m, k)) in HOTKEYS.iter().zip(keys) { s.0.store(*m, Ordering::Relaxed); s.1.store(*k, Ordering::Relaxed); }
         let t = INPUT_THREAD.load(Ordering::Relaxed);
         if t != 0 { unsafe { PostThreadMessageW(t, WM_APP_HOTKEY, 0, 0) }; }
     }
@@ -165,7 +179,8 @@ mod win {
         std::thread::spawn(move || {
             let Some(sh) = SHARED.get() else { return };
             let (dx, dy) = (sh.down.0.load(Ordering::Relaxed), sh.down.1.load(Ordering::Relaxed));
-            let (mut shift, mut opened, mut moved) = (down(VK_SHIFT), !drag, false);
+            let trigger = || down(TRIGGER_VK.load(Ordering::Relaxed) as u16);
+            let (mut shift, mut opened, mut moved) = (trigger(), !drag, false);
             loop {
                 std::thread::sleep(Duration::from_millis(15));
                 if drag && !down(VK_LBUTTON) { break; }
@@ -173,7 +188,7 @@ mod win {
                 let (x, y) = cursor();
                 // A drag starts after the pointer moves a few pixels with the button held (SM_CXDRAG is 4 by default).
                 moved |= (x - dx).abs() > 4 || (y - dy).abs() > 4;
-                let now = down(VK_SHIFT);
+                let now = trigger();
                 if !shift && now && (moved || !drag) {
                     // React on the press, not the release: the wheel appears as soon as Shift goes down.
                     if opened { send(Signal::Cycle) } else { opened = true; WHEEL_OPEN.store(true, Ordering::Relaxed); send(Signal::Open { x, y, drag: true, files: Vec::new() }) }
@@ -327,10 +342,42 @@ mod other {
     pub fn cursor_in(_: &str) -> Option<(f32, f32)> { None }
     pub fn place_menu(_: &str, _: i32, _: i32, _: f32) -> Option<f32> { None }
     pub fn clicked_outside(_: &str) -> bool { false }
-    pub fn set_hotkey(_: u32, _: u32) {}
+    pub fn set_hotkeys(_: &[(u32, u32); SHORTCUTS]) {}
 }
 #[cfg(not(windows))]
 pub use other::*;
+
+/// Folder shown in the foreground Explorer window, or the desktop folder when Explorer is not in front.
+#[cfg(windows)]
+fn explorer_folder() -> Option<PathBuf> {
+    use windows::{core::Interface, Win32::{System::{Com::*, Variant::VARIANT}, UI::Shell::*}};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let fg = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize;
+        let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let folder = |disp: IDispatch| -> Option<PathBuf> {
+            let sp: IServiceProvider = disp.cast().ok()?;
+            let browser: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser).ok()?;
+            let view: IFolderView = browser.QueryActiveShellView().ok()?.cast().ok()?;
+            let item: IShellItem = view.GetFolder().ok()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = PathBuf::from(name.to_string().unwrap_or_default());
+            CoTaskMemFree(Some(name.0 as *const _));
+            path.is_dir().then_some(path)
+        };
+        for i in 0..shell.Count().ok()? {
+            let Ok(disp) = shell.Item(&VARIANT::from(i)) else { continue };
+            let Ok(app) = disp.cast::<IWebBrowserApp>() else { continue };
+            if app.HWND().ok().map(|h| h.0 as isize) == Some(fg) { return folder(disp); }
+        }
+        let mut hwnd = 0i32;
+        let desk = shell.FindWindowSW(&VARIANT::from(CSIDL_DESKTOP as i32), &VARIANT::default(), SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH).ok()?;
+        folder(desk)
+    }
+}
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn explorer_folder() -> Option<PathBuf> { None }
 
 /// Paths selected in the foreground Explorer window or on the desktop (documented Shell automation:
 /// IShellWindows → IShellBrowser → IFolderView). None when the foreground is not Explorer.
@@ -380,20 +427,24 @@ impl Rect {
     }
 }
 
-/// Where a `size` menu opened from the tray at `cursor` goes: on the work-area side of the taskbar, whichever edge
-/// it is docked to, 8 px clear of it, so the icon stays visible. An auto-hidden taskbar leaves the work area equal
-/// to the monitor; then the menu goes above (or below, near the top) the pointer.
+/// Where a `size` menu opened from the tray at `cursor` goes. It never covers the tray icon: with a horizontal taskbar
+/// (top, bottom, or auto-hidden) the menu ends `CLEAR` px left of the pointer (right of it if there is no room), next
+/// to the bar; with a vertical bar it sits beside the bar, below the pointer (above if no room).
 pub fn menu_origin(monitor: Rect, work: Rect, cursor: (i32, i32), size: (i32, i32)) -> (i32, i32) {
-    const GAP: i32 = 8;
+    const GAP: i32 = 12;
+    /// Half a tray icon plus a margin: the whole icon stays visible.
+    const CLEAR: i32 = 20;
     let (cx, cy) = cursor;
     let (w, h) = size;
     let inner = Rect { l: work.l + GAP, t: work.t + GAP, r: work.r - GAP, b: work.b - GAP };
-    let (x, y) = if work.b < monitor.b { (cx - w / 2, work.b - GAP - h) }
-        else if work.t > monitor.t { (cx - w / 2, work.t + GAP) }
-        else if work.l > monitor.l { (work.l + GAP, cy - h / 2) }
-        else if work.r < monitor.r { (work.r - GAP - w, cy - h / 2) }
-        else if cy > (monitor.t + monitor.b) / 2 { (cx - w / 2, cy - GAP * 2 - h) }
-        else { (cx - w / 2, cy + GAP * 2) };
+    let beside_x = || if cx - CLEAR - w >= inner.l { cx - CLEAR - w } else { cx + CLEAR };
+    let beside_y = || if cy + CLEAR + h <= inner.b { cy + CLEAR } else { cy - CLEAR - h };
+    let (x, y) = if work.b < monitor.b { (beside_x(), inner.b - h) }
+        else if work.t > monitor.t { (beside_x(), inner.t) }
+        else if work.l > monitor.l { (inner.l, beside_y()) }
+        else if work.r < monitor.r { (inner.r - w, beside_y()) }
+        else if cy > (monitor.t + monitor.b) / 2 { (beside_x(), inner.b - h) }
+        else { (beside_x(), inner.t) };
     inner.fit(x, y, w, h)
 }
 
@@ -403,18 +454,23 @@ mod tests {
     const MON: Rect = Rect { l: 0, t: 0, r: 1920, b: 1080 };
 
     #[test]
-    fn menu_stays_off_the_taskbar_on_every_edge() {
+    fn menu_never_covers_the_tray_icon() {
         let size = (200, 120);
-        // Bottom taskbar 48 px, icon at (1800, 1056).
-        assert_eq!(menu_origin(MON, Rect { b: 1032, ..MON }, (1800, 1056), size), (1700, 1032 - 8 - 120));
-        // Top.
-        assert_eq!(menu_origin(MON, Rect { t: 48, ..MON }, (1800, 20), size), (1700, 56));
-        // Left: next to the bar, centred on the pointer.
-        assert_eq!(menu_origin(MON, Rect { l: 48, ..MON }, (20, 900), size), (56, 840));
-        // Right, icon near the bottom: kept inside the work area.
-        assert_eq!(menu_origin(MON, Rect { r: 1872, ..MON }, (1900, 1070), size), (1872 - 8 - 200, 1080 - 8 - 120));
-        // Auto-hide at the bottom: above the pointer.
-        assert_eq!(menu_origin(MON, MON, (1800, 1075), size), (1700, 1075 - 16 - 120));
+        let icon_free = |(x, y): (i32, i32), (cx, cy): (i32, i32)| x + 200 <= cx - 12 || x >= cx + 12 || y + 120 <= cy - 12 || y >= cy + 12;
+        let cases = [
+            (Rect { b: 1032, ..MON }, (1800, 1056)), // bottom
+            (Rect { t: 48, ..MON }, (1800, 20)),      // top
+            (Rect { l: 48, ..MON }, (20, 900)),       // left
+            (Rect { r: 1872, ..MON }, (1900, 1070)),  // right, icon low
+            (MON, (1800, 1075)),                      // auto-hide bottom
+            (Rect { t: 48, ..MON }, (100, 20)),       // top, icon at the far left: menu goes right of it
+        ];
+        for (work, c) in cases {
+            let o = menu_origin(MON, work, c, size);
+            assert!(icon_free(o, c), "{work:?} {c:?} -> {o:?}");
+            assert!(o.0 >= work.l && o.1 >= work.t && o.0 + 200 <= work.r && o.1 + 120 <= work.b, "on the work area: {o:?}");
+        }
+        assert_eq!(menu_origin(MON, Rect { t: 48, ..MON }, (1800, 20), size), (1580, 60));
     }
 
     #[test]
@@ -456,3 +512,88 @@ pub fn set_autostart(on: bool) {
 pub fn autostart() -> bool { false }
 #[cfg(not(windows))]
 pub fn set_autostart(_: bool) {}
+
+/// What the clipboard holds that can become a file (S18).
+pub enum Clip { Image(image::RgbaImage), Text(String) }
+
+/// Bitmap (CF_DIBV5 / CF_DIB) or Unicode text on the clipboard. Read only on the explicit shortcut.
+#[cfg(windows)]
+pub fn clipboard_content() -> Option<Clip> {
+    use windows_sys::Win32::System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, Memory::{GlobalLock, GlobalSize, GlobalUnlock}};
+    const CF_DIB: u32 = 8;
+    const CF_DIBV5: u32 = 17;
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 { return None; }
+        let read = |fmt: u32| -> Option<Vec<u8>> {
+            let h = GetClipboardData(fmt);
+            if h.is_null() { return None; }
+            let p = GlobalLock(h) as *const u8;
+            if p.is_null() { return None; }
+            let bytes = std::slice::from_raw_parts(p, GlobalSize(h)).to_vec();
+            GlobalUnlock(h);
+            Some(bytes)
+        };
+        let out = read(CF_DIBV5).or_else(|| read(CF_DIB)).and_then(|b| dib_to_rgba(&b)).map(Clip::Image).or_else(|| {
+            let b = read(CF_UNICODETEXT)?;
+            let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+            let s = String::from_utf16_lossy(&w);
+            (!s.trim().is_empty()).then_some(Clip::Text(s))
+        });
+        CloseClipboard();
+        out
+    }
+}
+#[cfg(not(windows))]
+pub fn clipboard_content() -> Option<Clip> { None }
+
+/// Device-independent bitmap (header + pixels, as on the clipboard) to RGBA. 24- and 32-bit only; bounds-checked.
+pub fn dib_to_rgba(b: &[u8]) -> Option<image::RgbaImage> {
+    let u32_at = |o: usize| b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    let header = u32_at(0)? as usize;
+    let width = u32_at(4)? as i32;
+    let height = u32_at(8)? as i32;
+    let bits = u16::from_le_bytes([*b.get(14)?, *b.get(15)?]);
+    let compression = u32_at(16)?;
+    if width <= 0 || height == 0 || !(bits == 24 || bits == 32) || !(compression == 0 || compression == 3) { return None; }
+    let (w, h) = (width as usize, height.unsigned_abs() as usize);
+    if w > 30_000 || h > 30_000 { return None; }
+    // BI_BITFIELDS with the 40-byte header puts three masks after it; bigger headers hold them inside.
+    let start = header + if compression == 3 && header == 40 { 12 } else { 0 };
+    let stride = (w * bits as usize / 8).div_ceil(4) * 4;
+    let px = b.get(start..start.checked_add(stride.checked_mul(h)?)?)?;
+    let bpp = bits as usize / 8;
+    let mut img = image::RgbaImage::new(w as u32, h as u32);
+    let mut any_alpha = false;
+    for y in 0..h {
+        let row = &px[y * stride..];
+        let ty = if height > 0 { h - 1 - y } else { y }; // positive height = bottom-up
+        for x in 0..w {
+            let p = &row[x * bpp..x * bpp + bpp];
+            let a = if bpp == 4 { p[3] } else { 255 };
+            any_alpha |= bpp == 4 && a != 0;
+            img.put_pixel(x as u32, ty as u32, image::Rgba([p[2], p[1], p[0], a]));
+        }
+    }
+    // Many apps leave the alpha byte at 0 for opaque 32-bit bitmaps.
+    if bpp == 4 && !any_alpha { for p in img.pixels_mut() { p.0[3] = 255; } }
+    Some(img)
+}
+
+#[cfg(test)]
+mod clip_tests {
+    #[test]
+    fn dib_bottom_up_24bit() {
+        // 2×2, 24-bit, bottom-up: rows padded to 8 bytes. Bottom row first: blue, green; top row: red, white.
+        let mut b = vec![0u8; 40];
+        b[0] = 40; b[4] = 2; b[8] = 2; b[12] = 1; b[14] = 24;
+        b.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0]);
+        b.extend_from_slice(&[0, 0, 255, 255, 255, 255, 0, 0]);
+        let img = super::dib_to_rgba(&b).unwrap();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 255]);
+        assert_eq!(img.get_pixel(0, 1).0, [0, 0, 255, 255]);
+        assert_eq!(img.get_pixel(1, 1).0, [0, 255, 0, 255]);
+        for cut in 0..b.len() { assert!(super::dib_to_rgba(&b[..cut]).is_none()); }
+    }
+}
