@@ -1,47 +1,58 @@
-# PixelForge — Image Converter (Phase 02–07)
+# Gdra
 
-Offline Windows desktop app to batch convert JPG/JPEG/PNG into WebP or AVIF.
+Gdra is an offline Windows desktop tool for working with files. Everything runs on your PC; nothing is uploaded.
 
-## Included
-- Phase 02: JPG/JPEG/PNG decoder, validation, dimensions and file metadata.
-- Phase 03: lossy WebP encoding using `webp` (libwebp wrapper).
-- Phase 04: AVIF encoding using `image`'s `AvifEncoder`.
-- Phase 05: batch queue, recursive folder scan, duplicate input filtering, output folder and overwrite guard.
-- Phase 06: bounded Rayon worker pool, progress events and cancellation request.
-- Phase 07: conversion progress, status table, file details, settings, optional resize, summary and errors.
+- Convert and compress images. Formats: JPG, PNG, WebP, AVIF, BMP, TIFF, GIF, ICO, TGA, QOI, SVG input. Presets and size estimates.
+- Image threat scanner: checks images for hidden payloads, scripts in SVG, and malformed headers. It can also call Microsoft Defender or ClamAV if they are installed.
+- Radial wheel and global shortcuts for file actions: zip/extract, copy or move to, copy name/path, file info, clipboard to file, image editor.
+- Jobs page: one job at a time, retry failed items.
 
-## Requirements
-- Current stable Rust toolchain (edition 2024).
-- On Windows, install the Rust MSVC toolchain and Visual Studio Build Tools if your environment requests a linker.
+## Download
 
-## Run
+Get `Gdra-vX.Y.Z-windows-x64.exe` from [Releases](https://github.com/Glannt/Gdra/releases) and run it. No installer is needed. Windows 10/11 x64.
+
+Each release lists the SHA-256 of the exe. Check it with:
+
 ```powershell
-rustup update stable
-cargo fetch
-cargo check
-cargo test
-cargo run
+Get-FileHash .\Gdra-vX.Y.Z-windows-x64.exe -Algorithm SHA256
 ```
 
-Release build:
+See the [Code signing policy](#code-signing-policy) for how release builds are made and signed.
+
+## Uninstall
+
+1. Turn off "Start with Windows" in Settings, if you turned it on.
+2. Quit Gdra from the tray icon.
+3. Delete the exe.
+4. Delete the folder `%APPDATA%\Gdra`. It holds settings, history and the quarantine.
+
+## Build from source
+
 ```powershell
+cargo test
 cargo build --release
 ```
 
-## Output behavior
-- If no output folder is selected, files are written into a `converted` folder beside each input file.
-- If an output folder is selected, all converted files are written directly into it.
-- Existing output files are skipped with an error status unless `Overwrite existing files` is enabled.
-- Current pipeline decodes and re-encodes pixels; EXIF/ICC metadata is not preserved. Treat this as metadata stripping, not metadata-copy support.
-- Resize fields are maximum dimensions; aspect ratio is preserved.
-- AVIF speed is 1 (slowest) to 10 (fastest). Quality is 1–100.
+Needs current stable Rust (edition 2024) with the MSVC toolchain. The release steps are in [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md).
 
-## Notes / limitations
-- Cancellation is cooperative: tasks not yet started are skipped; in-flight encoding finishes before the worker exits.
-- Progress is reported per image, not per encoder stage.
-- The UI renders a cached thumbnail preview for the selected input image, or the converted output after successful completion.
-- Recursive scan is enabled by default. Only JPG/JPEG/PNG are accepted.
-- Output filename collisions from different source folders can occur when a single output directory is used; keep distinct names or separate output folders.
+## Code signing policy
 
-## Checks
-The source bundle was generated and statically reviewed, but this execution environment has no Rust toolchain. Run `cargo check` and `cargo test` on the target Windows machine before relying on the binary.
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Release executables are built only by the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners, from the tagged source in this repository.
+- Every signing request is approved by hand.
+- Only Gdra's own binaries are signed.
+
+Team roles:
+- Committers and reviewers: [Glannt](https://github.com/Glannt)
+- Approvers: [Glannt](https://github.com/Glannt)
+
+## Privacy policy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Gdra has no telemetry and no update check. Settings and history are stored only in `%APPDATA%\Gdra`.
+
+## License
+
+[MIT](LICENSE). Third-party notices: [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), also shown in Settings › Advanced.

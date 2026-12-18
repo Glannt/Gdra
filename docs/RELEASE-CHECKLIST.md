@@ -17,3 +17,14 @@ Every step must pass before a tag becomes a GitHub Release. Patch tags without a
 | 11 | Publish | `git tag -a vX.Y.Z`, push, `gh release create vX.Y.Z <exe> <sha256> THIRD-PARTY-LICENSES.txt --notes-file <notes>` | Release page lists both files |
 
 Not done yet (planned for v0.7.0): code signing, installer, auto-update.
+
+## How a release is published (from v0.3.3)
+
+1. Run steps 1–8 locally.
+2. Bump the version, commit, push `main`.
+3. Push the tag `vX.Y.Z`.
+4. `.github/workflows/release.yml` builds the exe on GitHub-hosted Windows, runs the tests, checks that the exe version matches the tag, then creates the Release with the exe, `.sha256` and `THIRD-PARTY-LICENSES.txt`. The notes come from the version's `CHANGELOG.md` section.
+5. Signing: once SignPath Foundation approves the project, add these in GitHub › Settings › Secrets and variables › Actions:
+   - Secret `SIGNPATH_API_TOKEN`.
+   - Variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`.
+   From then on, each tag waits for the signing request to be approved in SignPath (up to 1 hour), and the Release gets the signed exe.
