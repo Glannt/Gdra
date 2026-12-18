@@ -26,6 +26,11 @@ pub struct ImageConverterApp {
     view: PreviewView,
     details: Option<usize>,
     placed: bool,
+    /// When to hand unused memory back to Windows (`platform::trim_memory`); see `schedule_trim`.
+    trim_at: Option<std::time::Instant>,
+    /// Last frame's "something is busy or shown" state, to trim once it goes quiet.
+    busy: bool,
+    was_minimized: bool,
     nav: usize,
     theme_mode: theme::Mode,
     lang: i18n::Choice,
@@ -73,7 +78,7 @@ impl ImageConverterApp {
         let notify: crate::platform::Notify = std::sync::Arc::new(move || repaint.request_repaint());
         let (sig_tx, signals) = mpsc::channel();
         let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) { crate::platform::start(sig_tx, notify.clone(), paused.clone()); }
+        if !crate::platform::isolated() { crate::platform::start(sig_tx, notify.clone(), paused.clone()); }
         let mut state = AppState::default();
         let saved = get("convert_format");
         if let Some(f) = OutputFormat::ALL.into_iter().find(|f| f.extension() == saved) { state.convert_format = f; }
@@ -88,7 +93,7 @@ impl ImageConverterApp {
         let mut app = Self { state, preview: None, preview_error: None, requested: None, generation: 0, generation_done: 0,
             tx, rx, view: PreviewView::default(), details: None,
             // eframe restores a saved window itself (and clamps it to the monitors); only centre on first launch.
-            placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0,
+            placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0, trim_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(3)), busy: false, was_minimized: false,
             theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0,
             jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None,
             // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
@@ -96,9 +101,9 @@ impl ImageConverterApp {
             tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get),
             general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false, info: None, editor: None, backdrop: None, backdrop_ok: true, guide: get("onboarded") != "1" };
         // Debug demo runs read the real settings; they must still show their window.
-        app.hide_on_start = (app.general.start_minimized || std::env::args().any(|a| a == "--minimized")) && !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some());
+        app.hide_on_start = (app.general.start_minimized || std::env::args().any(|a| a == "--minimized")) && !crate::platform::isolated();
         // Debug demo runs keep their jobs out of the real history file.
-        if !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) { app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64); }
+        if !crate::platform::isolated() { app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64); }
         app.apply_nav(get("tab").parse().unwrap_or(0));
         // Debug builds: open the click-mode wheel at (600, 400) on these files, to look at it without a drag.
         #[cfg(debug_assertions)]
@@ -193,6 +198,7 @@ impl eframe::App for ImageConverterApp {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0; 4] }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if crate::platform::isolated() { return; } // never overwrite the real instance's settings
         storage.set_string("theme_mode", self.theme_mode.key().into());
         storage.set_string("lang", self.lang.key().into());
         storage.set_string("tab", self.nav.to_string());
@@ -213,6 +219,7 @@ impl eframe::App for ImageConverterApp {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.hide_on_start) { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); }
         if !self.placed { self.place_window(&ctx); }
+        self.trim(&ctx);
         self.update_theme(&ctx);
         self.update_backdrop(&ctx, frame);
         self.state.poll();
@@ -302,6 +309,26 @@ impl ImageConverterApp {
     /// Follows the chosen mode (or the OS theme) and fades between charcoal and ice-cream.
     /// Windows 11 Acrylic behind the main window while it is active; solid colour when inactive, so the effect
     /// costs nothing while Gdra sits in the background. Only calls DWM when something changed.
+    /// Trims memory `ms` from now (a later request moves it; the earliest pending one wins).
+    fn schedule_trim(&mut self, ms: u64) {
+        let at = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        self.trim_at = Some(self.trim_at.map_or(at, |t| t.min(at)));
+    }
+
+    /// Start-up, hiding and finished work leave pages that are never touched again: give them back once things are quiet.
+    fn trim(&mut self, ctx: &egui::Context) {
+        let busy = self.state.is_running || self.wheel.open || self.jobs.list.iter().any(|j| j.status.active());
+        if self.busy && !busy { self.schedule_trim(1500); } // work done or wheel closed
+        self.busy = busy;
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        if minimized && !self.was_minimized { self.schedule_trim(500); }
+        self.was_minimized = minimized;
+        if let Some(at) = self.trim_at {
+            let now = std::time::Instant::now();
+            if now >= at { crate::platform::trim_memory(); self.trim_at = None; } else { ctx.request_repaint_after(at - now); }
+        }
+    }
+
     fn update_backdrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         crate::platform::snap_layouts(frame, ctx);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
@@ -367,6 +394,7 @@ impl ImageConverterApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.schedule_trim(500);
         }
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
         if let Some(id) = self.jobs.poll().pop() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }

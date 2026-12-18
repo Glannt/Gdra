@@ -48,6 +48,13 @@ pub fn take_recorded() -> Option<(u32, u32)> {
     (v != 0).then(|| ((v - 1) >> 16, (v - 1) & 0xFFFF))
 }
 
+/// A run beside the real instance: debug demos (`GDRA_DEMO_WHEEL`) or `--isolated` (used to measure memory on a
+/// release build). No single-instance check, no input hooks, no job history, nothing saved.
+pub fn isolated() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| (cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) || std::env::args().any(|a| a == "--isolated"))
+}
+
 pub const SHORTCUTS: usize = 4;
 static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 
@@ -666,6 +673,16 @@ pub fn set_backdrop(frame: &eframe::Frame, on: bool, dark: bool) -> bool {
 #[cfg(not(windows))]
 pub fn set_backdrop(_: &eframe::Frame, _: bool, _: bool) -> bool { false }
 
+/// Hands pages the app touched once (driver start-up, font parsing, decoded images) back to Windows. They come back
+/// on demand, so this only lowers the "Memory" figure in Task Manager; called after start-up, on hide and after work.
+#[cfg(windows)]
+pub fn trim_memory() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+#[cfg(not(windows))]
+pub fn trim_memory() {}
+
 /// Maximize button of the drawn title bar, in client pixels (left, top, right, bottom); set by the title bar every frame.
 pub static MAX_BUTTON: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
 /// True while the pointer rests on that button. Windows owns the mouse there (see `snap_layouts`), so egui sees no hover.
@@ -677,15 +694,18 @@ pub static MAX_HOVER: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 pub fn snap_layouts(frame: &eframe::Frame, ctx: &eframe::egui::Context) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC};
     static INSTALLED: OnceLock<()> = OnceLock::new();
     if INSTALLED.get().is_some() { return; }
     let Ok(h) = frame.window_handle() else { return };
     let RawWindowHandle::Win32(w) = h.as_raw() else { return };
     let hwnd = w.hwnd.get() as windows_sys::Win32::Foundation::HWND;
     let _ = snap::CTX.set(ctx.clone());
-    let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, snap::proc as *const () as usize as isize) };
-    if old != 0 { snap::ORIGINAL.store(old, Ordering::Relaxed); let _ = INSTALLED.set(()); }
+    // Store the original first: the new procedure may get a message the moment it is installed.
+    let old = unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) };
+    if old == 0 { return; }
+    snap::ORIGINAL.store(old, Ordering::Relaxed);
+    if unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, snap::proc as *const () as usize as isize) } != 0 { let _ = INSTALLED.set(()); }
 }
 #[cfg(not(windows))]
 pub fn snap_layouts(_: &eframe::Frame, _: &eframe::egui::Context) {}

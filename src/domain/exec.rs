@@ -226,7 +226,7 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         // Zip-slip: names with "..", drive letters or absolute paths are refused, not cleaned up.
-        let Some(rel) = entry.enclosed_name() else { return Err(format!("Unsafe path in archive: {}", entry.name())); };
+        let Some(rel) = entry.enclosed_name() else { return Err(format!("Unsafe path in archive: {}", entry.name().unwrap_or_default())); };
         if entry.is_symlink() { continue; } // a link could point outside the folder
         let out = to.join(rel);
         if entry.is_dir() { std::fs::create_dir_all(&out).map_err(|e| e.to_string())?; continue; }
