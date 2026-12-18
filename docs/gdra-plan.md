@@ -230,7 +230,7 @@ Test mới:
 
 ## Việc tiếp theo
 
-1. Icon cho file .exe trong Explorer: tạo `app.ico` và nhúng resource lúc build. Cần rc.exe hoặc llvm-rc.
+1. ~~Icon cho file .exe~~: xong. `build.rs` tự ghi file `.res` từ `assets/app.ico` và đưa cho link.exe, không cần rc.exe. Tạo lại .ico: `cargo test -- --ignored write_app_ico`.
 2. Wheel S14: đổi thứ tự các mục bằng kéo thả.
 3. Trình sửa ảnh S04: có ảnh xem trước trước khi áp dụng.
 4. S18: thử với clipboard thật (ảnh 16-bit, ảnh nén, HTML). Thêm lựa chọn định dạng (PNG/JPG/WebP).
