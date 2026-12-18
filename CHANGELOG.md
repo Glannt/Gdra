@@ -4,6 +4,15 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## v0.3.1
+
+### Changed
+- Releases ship `Gdra.exe` itself, not a zip. Download and run it.
+
+### Added
+- Explorer › Properties › Details shows the product name, version and copyright.
+- Settings › Advanced › "Third-party licences" opens the notices of the open-source parts. They are built into the exe.
+
 ## v0.3.0 (first public release)
 
 ### Added

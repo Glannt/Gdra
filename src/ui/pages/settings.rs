@@ -349,6 +349,27 @@ fn advanced(ui: &mut egui::Ui) {
         let _ = std::fs::create_dir_all(&dir);
         crate::utils::os::open(&dir);
     }
+    if widgets::secondary_button(ui, crate::ui::icons::info(), tr("Third-party licences", "Giấy phép bên thứ ba"), egui::vec2(200.0, 32.0), true).clicked() {
+        open_licences();
+    }
     ui.add_space(8.0);
     ui.label(theme::muted(concat!("Gdra v", env!("CARGO_PKG_VERSION")), 12.0));
+}
+
+/// The notices built into the exe (build.rs), written to a temp file and opened in the text editor.
+fn open_licences() {
+    static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licenses.deflate"));
+    let Ok(text) = miniz_oxide::inflate::decompress_to_vec(PACKED) else { return };
+    let path = std::env::temp_dir().join("Gdra-THIRD-PARTY-LICENSES.txt");
+    if std::fs::write(&path, text).is_ok() { crate::utils::os::open(&path); }
+}
+
+#[cfg(test)]
+mod licence_tests {
+    #[test]
+    fn licences_are_built_in() {
+        static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licenses.deflate"));
+        let text = String::from_utf8(miniz_oxide::inflate::decompress_to_vec(PACKED).unwrap()).unwrap();
+        assert!(text.contains("libwebp-sys") && text.contains("rav1e") && text.contains("Permission is hereby granted"));
+    }
 }
