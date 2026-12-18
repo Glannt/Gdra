@@ -68,7 +68,7 @@ fn settings(ui: &mut egui::Ui, state: &mut AppState) {
         ui.label(theme::muted(tr("Dangerous files are moved to quarantine right away; you can restore them.", "File nguy hiểm được chuyển ngay vào khu cách ly; bạn có thể khôi phục."), 11.0));
         ui.add_space(8.0);
         let busy = state.is_running || state.is_scanning();
-        if widgets::primary_button(ui, icons::shield(), tr("Scan queue now", "Quét hàng chờ ngay"), egui::vec2(ui.available_width(), 40.0), !busy && !state.files.is_empty()).clicked() {
+        if widgets::primary_button(ui, icons::shield(), tr("Scan queue now", "Quét hàng chờ ngay"), egui::vec2(180.0, 30.0), !busy && !state.files.is_empty()).clicked() {
             state.rescan();
         }
     });
@@ -191,7 +191,7 @@ pub fn prompt(ctx: &egui::Context, state: &mut AppState, list: &mut Vec<quaranti
             }
         });
         ui.add_space(8.0);
-        if widgets::primary_button(ui, icons::shield(), tr("Keep in quarantine", "Giữ trong khu cách ly"), egui::vec2(ui.available_width(), 40.0), true).clicked() { close = true; }
+        if widgets::primary_button(ui, icons::shield(), tr("Keep in quarantine", "Giữ trong khu cách ly"), egui::vec2(200.0, 30.0), true).clicked() { close = true; }
     });
     if let Some(i) = restore_at {
         let e = state.quarantine_prompt.remove(i);

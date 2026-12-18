@@ -89,7 +89,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
             });
 
         ui.add_space(10.0);
-        let size = egui::vec2(ui.available_width(), 44.0);
+        let size = egui::vec2(180.0, 30.0); // fixed width, not stretched across the panel
         if state.is_running {
             ui.add(egui::ProgressBar::new(state.progress()).fill(theme::accent())
                 .text(format!("{} / {}", state.completed + state.failed + state.skipped, state.job_total)));

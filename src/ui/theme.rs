@@ -41,6 +41,12 @@ fn glass(c: Color32) -> Color32 { Color32::from_rgba_unmultiplied(c.r(), c.g(), 
 /// Main window background: one tinted layer over the backdrop (no extra layers, no noise texture).
 pub fn window_bg() -> Color32 { glass(bg()) }
 pub fn sidebar_bg() -> Color32 { glass(sidebar()) }
+/// Cards over the Acrylic: a little more opaque than the window so text stays sharp, still see-through.
+pub fn card_bg() -> Color32 {
+    let a = GLASS.load(std::sync::atomic::Ordering::Relaxed) as u32;
+    let c = surface();
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a + (255 - a) / 3) as u8)
+}
 /// psh `glass-fill-opaque`.
 pub fn surface() -> Color32 { mix(0x26272C, 0xFFFDF8) }
 pub fn surface_alt() -> Color32 { mix(0x303137, 0xF7EDE3) }

@@ -48,9 +48,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, data: Option<&PreviewData>,
         ui.add_space(4.0);
         info_row(ui, state, data);
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 20.0) / 3.0;
-            let size = egui::vec2(w, 38.0);
+        // Fixed-width buttons that wrap onto a second line when the panel is narrow.
+        ui.horizontal_wrapped(|ui| {
+            let size = egui::vec2(124.0, 30.0);
             let idle = !state.is_running;
             if widgets::secondary_button(ui, icons::download(), tr("Save this", "Lưu ảnh này"), size, idle && state.selected_index.is_some()).clicked() { state.start_selected(); }
             if widgets::primary_button(ui, icons::download(), tr("Save All", "Lưu tất cả"), size, idle && !state.files.is_empty()).clicked() { state.start(); }

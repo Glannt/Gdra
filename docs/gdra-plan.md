@@ -189,3 +189,32 @@ Test mới:
   - Không tự làm mờ trong app và không dùng lớp nhiễu.
   - Windows từ chối thì giữ nền đặc.
   - Chưa chỉnh được độ mờ: cần DirectComposition.
+
+## Trạng thái (đợt 8: title bar, tabs, mùa cho wheel)
+
+- **Title bar tự vẽ** (`components/title_bar.rs`):
+  - Không còn thanh tiêu đề của Windows.
+  - Dải trên cùng dùng để kéo cửa sổ; nhấp đúp để phóng to/thu lại.
+  - Nút thu nhỏ/phóng to/đóng kiểu Windows 11. Nút đóng hover chuyển đỏ.
+  - Kéo các cạnh 5 pt để đổi kích thước, giao cho Windows qua `BeginResize`.
+  - Phóng to được winit giới hạn trong vùng làm việc, không che taskbar.
+  - Vẫn giữ bóng đổ và bo góc của DWM.
+  - PSH không có title bar tự vẽ nên không có gì để dùng lại.
+- **Cài đặt:**
+  - Tabs kiểu gạch chân.
+  - Chip chủ đề có icon (màn hình / mặt trời / mặt trăng).
+- **Nút:**
+  - Rộng cố định thay vì giãn hết panel: Nén ngay/Chuyển đổi 180, Quét 180.
+  - Hàng nút ở panel xem trước rộng 124 mỗi nút, tự xuống dòng khi panel hẹp.
+- **Acrylic:**
+  - Độ đục 20–95 %, mặc định 55 %.
+  - Card và vùng thả file cũng trong suốt (`theme::card_bg`).
+  - Độ mờ (blur) do Windows quyết định và không chỉnh được.
+- **Wheel 4 mùa** (Cài đặt › Vòng thao tác › Chủ đề mùa: Tắt / Theo tháng / Xuân / Hạ / Thu / Đông):
+  - Xuân: cánh mai rơi, chồi lá và hoa mai mọc quanh vành, cánh mai nằm trên mặt vòng.
+  - Hạ: vòng ngả đỏ, quầng nóng phập phồng, đốm lửa bay lên.
+  - Thu: lá phong cam/đỏ/nâu xoay khi rơi, ba lá nằm trên mặt vòng, vòng ngả hổ phách.
+  - Đông: tuyết phủ dày mặt trên (dày nhất ở đỉnh, mỏng dần tới ±80°), bông tuyết rơi, vòng ngả xanh lạnh.
+  - Hạt không lưu trạng thái: vị trí tính theo chỉ số và thời gian.
+  - Khi bật giảm chuyển động thì chỉ giữ trang trí tĩnh.
+  - "Theo tháng": tháng 2–4 xuân, 5–7 hạ, 8–10 thu, 11–1 đông.
