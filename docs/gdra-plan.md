@@ -98,3 +98,21 @@ Test mới:
 - `malicious_input_is_never_processed`
 - `history_survives_restart`
 - `sector_mesh_indices_are_valid`
+
+## Trạng thái (đợt 3: phản hồi lần 2)
+
+- **Hiệu ứng không thấy.** Nguyên nhân: tùy chọn "Giảm hiệu ứng" mặc định lấy theo "Show animations" của Windows; máy tắt mục đó thì wheel không còn hiệu ứng nào. Giờ hiệu ứng luôn bật mặc định (khóa lưu mới là `wheel_motion_off`). Hiệu ứng mở chạy từ khung hình đầu tiên được vẽ, không tính từ lúc nhận tín hiệu.
+- **Chuyển cảnh.**
+  - Shift (đổi chế độ): vòng phóng to từ 85 % và hiện dần.
+  - Vào/ra nhóm con: các mục mọc từ hình tròn giữa ra ngoài và hiện dần, nhãn trôi lên vào chỗ.
+- **Chấm dưới tâm kiểu slider:** chấm đang chọn kéo dài thành viên thuốc, các chấm khác dịch theo; có ở mọi chế độ và trong nhóm con.
+- **Viền và hình học.**
+  - Bỏ viền 1 px và góc bo mà Windows 11 tự vẽ quanh cửa sổ wheel và menu (DWM).
+  - Đường phân cách nằm đúng mép từng ô.
+  - Icon và nhãn căn giữa như một khối trong dải vòng.
+- **Độ trễ khi giữ chuột** trên nhóm hoặc tâm: mặc định 1 s, chỉnh 200–2000 ms trong Cài đặt.
+- **Phím tắt cho file đang chọn** đổi được trong Cài đặt: bấm nút rồi nhấn tổ hợp mới (bắt buộc có Ctrl hoặc Alt). App báo nếu ứng dụng khác đang dùng tổ hợp đó.
+- **Menu khay do app tự vẽ** theo theme:
+  - Các mục: Mở Gdra, Tạm dừng vòng hoặc Bật lại vòng (chỉ hiện mục đúng trạng thái), Thoát.
+  - Không có separator.
+  - Click trái icon khay mở Workspace.

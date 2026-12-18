@@ -3,7 +3,7 @@
 //! Drag detection (FZ-01) without touching other processes: a low-level mouse hook runs in *our* process and
 //! only notes "left button went down on Explorer/Desktop". A sampler thread then reads Shift/Escape state
 //! while that button stays down (active-session-only sampling, SPEC R-02). Nothing is polled when idle.
-use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicI32, Ordering}, mpsc::Sender, Arc, Mutex, OnceLock}, time::Duration};
+use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering}, mpsc::Sender, Arc, Mutex, OnceLock}, time::Duration};
 
 #[derive(Debug)]
 pub enum Signal {
@@ -15,6 +15,8 @@ pub enum Signal {
     ShowWorkspace,
     TogglePause,
     Exit,
+    /// Tray icon right-clicked at this physical point: show the menu.
+    Menu { x: i32, y: i32 },
 }
 
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -23,6 +25,11 @@ struct Shared { tx: Mutex<Sender<Signal>>, notify: Notify, paused: Arc<AtomicBoo
 static SHARED: OnceLock<Shared> = OnceLock::new();
 /// True while a wheel is on screen; the sampler keeps watching Escape/Shift until it closes.
 pub static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
+/// Wheel hotkey as Win32 modifier flags (MOD_*) and virtual-key code. Default Ctrl+Alt+Space.
+pub static HOTKEY: (AtomicU32, AtomicU32) = (AtomicU32::new(0x0001 | 0x0002), AtomicU32::new(0x20));
+/// False when the last hotkey could not be registered (another app owns it).
+pub static HOTKEY_OK: AtomicBool = AtomicBool::new(true);
+static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn send(s: Signal) {
     if let Some(sh) = SHARED.get() { let _ = sh.tx.lock().map(|t| t.send(s)); (sh.notify)(); }
@@ -36,9 +43,9 @@ mod win {
     use super::*;
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, LibraryLoader::GetModuleHandleW, Ole::CF_HDROP, Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE}},
+        System::{Threading::GetCurrentThreadId, DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, LibraryLoader::GetModuleHandleW, Ole::CF_HDROP, Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE}},
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_ESCAPE, VK_LBUTTON, VK_SHIFT, VK_SPACE},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON, VK_SHIFT},
             Shell::{DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
         },
@@ -77,12 +84,13 @@ mod win {
         listen_for_second_launch();
         std::thread::Builder::new().name("gdra-input".into()).spawn(|| unsafe {
             let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), GetModuleHandleW(std::ptr::null()), 0);
-            // Ctrl+Alt+Space: click-mode wheel with the files copied in Explorer (Ctrl+C).
-            let hotkey = RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32);
-            if hotkey == 0 { log("Ctrl+Alt+Space is taken by another app"); }
+            INPUT_THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
+            // Hotkey: click-mode wheel for the files selected in Explorer.
+            register_hotkey();
             let _tray = tray(); // must live on a thread with a message loop
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                if msg.message == WM_APP_HOTKEY { register_hotkey(); continue; }
                 if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_ID && !paused_now() {
                     let (x, y) = cursor();
                     let files = explorer_selection().unwrap_or_else(clipboard_files);
@@ -95,6 +103,26 @@ mod win {
             }
             if !hook.is_null() { UnhookWindowsHookEx(hook); }
         }).expect("input thread");
+    }
+
+    const WM_APP_HOTKEY: u32 = WM_APP + 1;
+
+    fn register_hotkey() {
+        unsafe {
+            UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
+            let mods = HOTKEY.0.load(Ordering::Relaxed) as HOT_KEY_MODIFIERS | MOD_NOREPEAT;
+            let ok = RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID, mods, HOTKEY.1.load(Ordering::Relaxed)) != 0;
+            HOTKEY_OK.store(ok, Ordering::Relaxed);
+            if !ok { log("wheel hotkey is taken by another app"); }
+        }
+    }
+
+    /// Changes the wheel hotkey (MOD_* flags, virtual-key). `HOTKEY_OK` tells shortly after whether it was free.
+    pub fn set_hotkey(mods: u32, vk: u32) {
+        HOTKEY.0.store(mods, Ordering::Relaxed);
+        HOTKEY.1.store(vk, Ordering::Relaxed);
+        let t = INPUT_THREAD.load(Ordering::Relaxed);
+        if t != 0 { unsafe { PostThreadMessageW(t, WM_APP_HOTKEY, 0, 0) }; }
     }
 
     fn paused_now() -> bool { SHARED.get().is_some_and(|s| s.paused.load(Ordering::Relaxed)) }
@@ -193,9 +221,47 @@ mod win {
         let w = r.right - r.left;
         let (x, y) = (cx - w / 2, cy - (r.bottom - r.top) / 2);
         if (r.left, r.top) != (x, y) {
+            frameless(hwnd);
             unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
         }
         Some(w as f32 / size_points)
+    }
+
+    /// Windows 11 draws a 1 px border and rounds the corners of every top-level window; the wheel and the menu
+    /// paint their own shape, so turn both off.
+    fn frameless(hwnd: HWND) {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND};
+        const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+        unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, (&DWMWA_COLOR_NONE as *const u32).cast(), 4);
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&DWMWCP_DONOTROUND as *const i32).cast(), 4);
+        }
+    }
+
+    /// Puts the window titled `title` with its bottom-right corner at a physical point (a tray menu opens up and
+    /// to the left of the pointer), kept on screen. Returns pixels per point like `place`.
+    pub fn place_menu(title: &str, x: i32, y: i32, width_points: f32) -> Option<f32> {
+        let hwnd = find(title);
+        if hwnd.is_null() { return None; }
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetWindowRect(hwnd, &mut r) };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let (nx, ny) = ((x - w).max(0), (y - h).max(0));
+        if (r.left, r.top) != (nx, ny) {
+            frameless(hwnd);
+            unsafe { SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW) };
+        }
+        Some(w as f32 / width_points)
+    }
+
+    /// A mouse button is down outside the window titled `title` (closes popups when the user clicks away).
+    pub fn clicked_outside(title: &str) -> bool {
+        let hwnd = find(title);
+        if hwnd.is_null() || !(down(VK_LBUTTON) || down(VK_RBUTTON)) { return false; }
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetWindowRect(hwnd, &mut r) };
+        let (x, y) = cursor();
+        x < r.left || x >= r.right || y < r.top || y >= r.bottom
     }
 
     /// Cursor position inside the window titled `title`, in physical pixels from its top-left.
@@ -208,21 +274,19 @@ mod win {
         Some(((x - r.left) as f32, (y - r.top) as f32))
     }
 
+    /// No native menu: a right-click opens the app's own themed menu (see `ui::tray_menu`). Left click shows the Workspace.
     fn tray() -> Option<tray_icon::TrayIcon> {
-        use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-        let open = MenuItem::new("Open Gdra", true, None);
-        let pause = MenuItem::new("Pause / resume wheel", true, None);
-        let exit = MenuItem::new("Exit", true, None);
-        let menu = Menu::new();
-        menu.append_items(&[&open, &pause, &PredefinedMenuItem::separator(), &exit]).ok()?;
-        let ids = (open.id().clone(), pause.id().clone(), exit.id().clone());
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            if e.id == ids.0 { send(Signal::ShowWorkspace) } else if e.id == ids.1 { send(Signal::TogglePause) } else if e.id == ids.2 { send(Signal::Exit) }
+        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+        TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| {
+            if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, .. } = e {
+                match button {
+                    MouseButton::Left => send(Signal::ShowWorkspace),
+                    MouseButton::Right => { let (x, y) = cursor(); send(Signal::Menu { x, y }) }
+                    _ => {}
+                }
+            }
         }));
-        tray_icon::TrayIconEvent::set_event_handler(Some(|e: tray_icon::TrayIconEvent| {
-            if matches!(e, tray_icon::TrayIconEvent::DoubleClick { .. }) { send(Signal::ShowWorkspace) }
-        }));
-        tray_icon::TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Gdra").with_icon(icon()?).build().ok()
+        tray_icon::TrayIconBuilder::new().with_tooltip("Gdra").with_icon(icon()?).build().ok()
     }
 
     /// A neutral ring (works on light and dark taskbars), drawn here so no artwork ships.
@@ -245,6 +309,9 @@ mod other {
     pub fn start(_: Sender<Signal>, _: Notify, _: Arc<AtomicBool>) {}
     pub fn place(_: &str, _: i32, _: i32, _: f32) -> Option<f32> { None }
     pub fn cursor_in(_: &str) -> Option<(f32, f32)> { None }
+    pub fn place_menu(_: &str, _: i32, _: i32, _: f32) -> Option<f32> { None }
+    pub fn clicked_outside(_: &str) -> bool { false }
+    pub fn set_hotkey(_: u32, _: u32) {}
 }
 #[cfg(not(windows))]
 pub use other::*;
@@ -253,7 +320,7 @@ pub use other::*;
 /// IShellWindows → IShellBrowser → IFolderView). None when the foreground is not Explorer.
 #[cfg(windows)]
 fn explorer_selection() -> Option<Vec<PathBuf>> {
-    use windows::{core::Interface, Win32::{Foundation::HWND, System::{Com::*, Variant::VARIANT}, UI::Shell::*}};
+    use windows::{core::Interface, Win32::{System::{Com::*, Variant::VARIANT}, UI::Shell::*}};
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // once per thread; repeat calls are harmless
         let fg = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize;
@@ -279,21 +346,9 @@ fn explorer_selection() -> Option<Vec<PathBuf>> {
         // Desktop icons: the desktop is a shell window of its own.
         let mut hwnd = 0i32;
         let desk = shell.FindWindowSW(&VARIANT::from(CSIDL_DESKTOP as i32), &VARIANT::default(), SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH).ok()?;
-        let _ = HWND::default();
         from(desk)
     }
 }
 #[cfg(not(windows))]
 #[allow(dead_code)]
 fn explorer_selection() -> Option<Vec<PathBuf>> { None }
-
-/// Windows "Show animations in Windows" (Accessibility › Visual effects). Default for the app's reduced motion.
-#[cfg(windows)]
-pub fn system_animations() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
-    let mut on = 1i32;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
-    on != 0
-}
-#[cfg(not(windows))]
-pub fn system_animations() -> bool { true }
