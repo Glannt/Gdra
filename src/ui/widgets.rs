@@ -2,8 +2,8 @@ use eframe::egui::{self, Color32, ImageSource, Response, RichText, Sense, Stroke
 use super::theme;
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new().fill(theme::surface()).stroke(Stroke::new(1.0, theme::border()))
-        .corner_radius(14).inner_margin(18).show(ui, add).inner
+    // Flat panel: a slightly lighter fill, no border, so pages stay light.
+    egui::Frame::new().fill(theme::surface()).corner_radius(10).inner_margin(14).show(ui, add).inner
 }
 
 pub fn icon(ui: &mut Ui, src: ImageSource<'static>, size: f32, color: Color32) -> Response {
@@ -16,18 +16,20 @@ pub fn icon_tile(ui: &mut Ui, src: ImageSource<'static>, color: Color32, fill: C
 }
 
 fn icon_button(src: ImageSource<'static>, text: &str, fg: Color32) -> egui::Button<'static> {
-    egui::Button::image_and_text(egui::Image::new(src).fit_to_exact_size(Vec2::splat(16.0)).tint(fg),
-        RichText::new(text.to_owned()).size(14.0).color(fg))
+    egui::Button::image_and_text(egui::Image::new(src).fit_to_exact_size(Vec2::splat(14.0)).tint(fg),
+        RichText::new(text.to_owned()).size(13.0).color(fg))
 }
 
 pub fn primary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
-    let b = icon_button(src, text, Color32::WHITE).fill(theme::accent()).corner_radius(10).min_size(size);
+    let size = compact(size);
+    let b = icon_button(src, text, Color32::WHITE).fill(theme::accent()).corner_radius(7).min_size(size);
     sized(ui, size, enabled, b)
 }
 
 pub fn secondary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
+    let size = compact(size);
     let b = icon_button(src, text, theme::fg()).fill(theme::surface_alt())
-        .stroke(Stroke::new(1.0, theme::border())).corner_radius(10).min_size(size);
+        .stroke(Stroke::new(1.0, theme::border())).corner_radius(7).min_size(size);
     sized(ui, size, enabled, b)
 }
 
@@ -42,8 +44,8 @@ pub fn ghost_icon(ui: &mut Ui, src: ImageSource<'static>, tip: &str) -> Response
 pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
     let (fill, stroke, color) = if selected { (theme::accent_soft(), theme::accent(), theme::accent_text()) }
         else { (theme::surface_alt(), theme::border(), theme::fg()) };
-    ui.add(egui::Button::new(theme::bold(text, 13.0).color(color)).fill(fill)
-        .stroke(Stroke::new(1.0, stroke)).corner_radius(8).min_size(egui::vec2(76.0, 34.0)))
+    ui.add(egui::Button::new(theme::bold(text, 12.5).color(color)).fill(fill)
+        .stroke(Stroke::new(1.0, stroke)).corner_radius(6).min_size(egui::vec2(56.0, 28.0)))
 }
 
 /// iOS-style switch.
@@ -89,6 +91,9 @@ mod tests {
 }
 
 /// Button filling exactly `size` with its content centred.
+/// Compact desktop UI: no button taller than 30 px, whatever the caller asked for.
+fn compact(size: Vec2) -> Vec2 { egui::vec2(size.x, size.y.min(30.0)) }
+
 fn sized(ui: &mut Ui, size: Vec2, enabled: bool, b: egui::Button<'_>) -> Response {
     ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| ui.add_enabled(enabled, b)).inner
 }

@@ -169,3 +169,8 @@ Test mới:
   - Các thao tác: đổi kích thước theo % hoặc theo cạnh dài nhất (không phóng to), xoay, lật, ảnh xám, định dạng, chất lượng.
   - Áp dụng cho mọi ảnh đã chọn, mỗi ảnh ra file mới `-sửa` / `-edited`.
   - Kiểm tham số trước khi ghi file. Chưa có ảnh xem trước.
+- **UI gọn:**
+  - Khoảng cách và nút nhỏ lại (nút tối đa 30 px), card phẳng không viền.
+  - Vùng thả file chỉ còn một dòng (64 px).
+  - Sidebar rộng 196 px, gồm các dòng phẳng: hover thì nền đậm lên, trang đang mở có nền accent nhạt và một vạch bên trái. Mô tả của từng mục chuyển thành tooltip.
+  - Cửa sổ mặc định 1120×700, nhỏ nhất 860×540.

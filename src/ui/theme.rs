@@ -83,12 +83,12 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, mix(0x5A5B62, 0xD8C8BA));
     v.widgets.active.bg_fill = accent();
-    v.window_corner_radius = CornerRadius::same(14);
+    v.window_corner_radius = CornerRadius::same(10);
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(10.0, 10.0);
-        s.spacing.button_padding = egui::vec2(12.0, 8.0);
-        s.spacing.interact_size.y = 30.0;
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        s.spacing.interact_size.y = 26.0;
     });
 }
 

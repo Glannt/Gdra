@@ -16,7 +16,7 @@ fn status(s: Status) -> (&'static str, Color32) {
 }
 
 pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
-    ui.label(theme::bold(tr("Jobs", "Tác vụ"), 22.0));
+    ui.label(theme::bold(tr("Jobs", "Tác vụ"), 17.0));
     ui.label(theme::muted(tr("Work started from the wheel. Originals are never changed; results are new files next to them.",
         "Các việc chạy từ vòng thao tác. File gốc không bao giờ bị sửa; kết quả là file mới nằm cạnh file gốc."), 13.0));
     ui.add_space(12.0);

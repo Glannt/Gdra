@@ -209,10 +209,10 @@ impl eframe::App for ImageConverterApp {
 
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, theme::bg());
-        let side = egui::Rect::from_min_size(full.min, egui::vec2(250.0, full.height()));
+        let side = egui::Rect::from_min_size(full.min, egui::vec2(196.0, full.height()));
         ui.painter().rect_filled(side, 0, theme::sidebar());
         ui.painter().vline(side.right(), side.y_range(), egui::Stroke::new(1.0, theme::border()));
-        let nav = ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink(16.0)), |ui| sidebar::show(ui, self.nav, &mut self.theme_mode, &mut self.lang)).inner;
+        let nav = ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink2(egui::vec2(10.0, 12.0))), |ui| sidebar::show(ui, self.nav, &mut self.theme_mode, &mut self.lang)).inner;
         i18n::set(self.lang.resolve());
         if let Some(i) = nav { self.apply_nav(i); }
 
@@ -220,7 +220,7 @@ impl eframe::App for ImageConverterApp {
         let mut action = file_table::Action::None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 18)).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 12)).show(ui, |ui| {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
                     if self.nav == 4 {
                         pages::settings::show(ui, pages::settings::Args { tab: &mut self.settings_tab, general: &mut self.general, theme_mode: &mut self.theme_mode,
