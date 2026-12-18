@@ -44,7 +44,7 @@ pub struct Args<'a> {
 }
 
 pub fn show(ui: &mut egui::Ui, a: Args) {
-    ui.label(theme::bold(tr("Settings", "Cài đặt"), 22.0));
+    ui.label(theme::bold(tr("Settings", "Cài đặt"), 17.0));
     ui.label(theme::muted(tr("Changes apply at once.", "Thay đổi có hiệu lực ngay."), 13.0));
     ui.add_space(12.0);
     let tabs = [tr("General", "Chung"), tr("Appearance", "Giao diện"), tr("Keys", "Phím tắt"), tr("Wheel", "Vòng thao tác"),
@@ -132,11 +132,14 @@ const SHORTCUT_TEXT: [((&str, &str), (&str, &str)); platform::SHORTCUTS] = [
 /// Keys drawn as separate key caps, like PowerToys.
 fn key_caps(ui: &mut egui::Ui, combo: (u32, u32), strong: bool) {
     if combo.1 == 0 { ui.label(theme::muted(tr("Off", "Tắt"), 13.0)); return; }
-    for part in wheel::hotkey_label(combo).split('+') {
+    let mut parts: Vec<String> = wheel::hotkey_label(combo).split('+').map(String::from).collect();
+    // In a right-to-left row the first key would land rightmost; keep the reading order Ctrl, Alt, key.
+    if ui.layout().prefer_right_to_left() { parts.reverse(); }
+    for part in &parts {
         let fill = if strong { theme::accent() } else { theme::surface_alt() };
         let ink = if strong { theme::on_accent() } else { theme::fg() };
         egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 4))
-            .stroke(egui::Stroke::new(1.0, theme::border())).show(ui, |ui| { ui.label(theme::bold(part, 13.0).color(ink)); });
+            .stroke(egui::Stroke::new(1.0, theme::border())).show(ui, |ui| { ui.label(theme::bold(part.as_str(), 12.5).color(ink)); });
     }
 }
 

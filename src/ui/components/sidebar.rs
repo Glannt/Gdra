@@ -1,23 +1,19 @@
 use crate::ui::{i18n::Choice, theme::Mode};
 use crate::ui::i18n::tr;
-use eframe::egui::{self, Color32, ImageSource, Stroke};
+use eframe::egui::{self, ImageSource};
 use crate::ui::{icons, theme, widgets};
 
 /// Returns the index of the nav item clicked this frame.
 pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice) -> Option<usize> {
     let mut clicked = None;
     ui.style_mut().interaction.selectable_labels = false;
-    ui.add_space(6.0);
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
-        egui::Frame::new().stroke(Stroke::new(1.5, theme::accent())).corner_radius(10).inner_margin(8)
-            .show(ui, |ui| { widgets::icon(ui, icons::image(), 24.0, theme::accent_text()); });
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(2.0);
-            ui.label(theme::bold("Gdra", 18.0));
-        });
+        ui.add_space(6.0);
+        widgets::icon(ui, icons::image(), 18.0, theme::accent_text());
+        ui.label(theme::bold("Gdra", 15.0));
     });
-    ui.add_space(24.0);
+    ui.add_space(14.0);
     let items: [(fn() -> ImageSource<'static>, &str, &str); 5] = [
         (icons::compress, tr("Compress", "Nén ảnh"), tr("One image or whole folders", "Một ảnh hoặc cả thư mục")),
         (icons::convert, tr("Convert", "Chuyển đổi"), tr("Any format to any format", "Định dạng bất kỳ sang bất kỳ")),
@@ -25,8 +21,9 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
         (icons::layers, tr("Jobs", "Tác vụ"), tr("Wheel work, undo", "Việc từ vòng thao tác, hoàn tác")),
         (icons::settings, tr("Settings", "Cài đặt"), tr("Wheel, keys, privacy", "Vòng, phím tắt, riêng tư")),
     ];
+    ui.spacing_mut().item_spacing.y = 2.0;
     for (i, (icon, title, sub)) in items.into_iter().enumerate() {
-        if nav(ui, icon(), title, sub, i, i == active) { clicked = Some(i); }
+        if nav(ui, icon(), title, sub, i == active) { clicked = Some(i); }
     }
 
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -37,23 +34,19 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
     clicked
 }
 
-fn nav(ui: &mut egui::Ui, icon: ImageSource<'static>, title: &str, sub: &str, index: usize, active: bool) -> bool {
-    let (fill, stroke) = if active { (theme::accent_active(), Stroke::new(1.0, theme::accent())) } else { (Color32::TRANSPARENT, Stroke::NONE) };
-    let resp = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            widgets::icon_tile(ui, icon, if active { Color32::WHITE } else { theme::on_tile() },
-                if active { Color32::from_rgba_unmultiplied(255, 255, 255, 30) } else { theme::tile(index) });
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(theme::bold(title, 14.0).color(if active { Color32::WHITE } else { theme::fg() }));
-                ui.label(theme::muted(sub, 11.0).color(if active { Color32::from_rgb(200, 235, 210) } else { theme::fg_muted() }));
-            });
-        });
-    });
-    ui.add_space(4.0);
-    let resp = resp.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.hovered() && !active { ui.painter().rect_stroke(resp.rect, 10, Stroke::new(1.0, theme::border()), egui::StrokeKind::Inside); }
+/// One flat row: icon and name. Hover darkens the background; the current page gets a soft accent fill and a
+/// short bar on the left. The old description is the tooltip.
+fn nav(ui: &mut egui::Ui, icon: ImageSource<'static>, title: &str, sub: &str, active: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+    let resp = resp.on_hover_text(sub).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.1);
+    let p = ui.painter();
+    if active { p.rect_filled(rect, 6.0, theme::accent_soft()); }
+    else if hover > 0.0 { p.rect_filled(rect, 6.0, theme::surface_alt().gamma_multiply(hover)); }
+    if active { p.rect_filled(egui::Rect::from_min_size(rect.left_center() - egui::vec2(0.0, 8.0), egui::vec2(3.0, 16.0)), 2.0, theme::accent()); }
+    let ink = if active { theme::accent_text() } else if resp.hovered() { theme::fg() } else { theme::fg_muted() };
+    egui::Image::new(icon).tint(ink).paint_at(ui, egui::Rect::from_center_size(rect.left_center() + egui::vec2(20.0, 0.0), egui::Vec2::splat(16.0)));
+    p.text(rect.left_center() + egui::vec2(38.0, 0.0), egui::Align2::LEFT_CENTER, title, theme::bold_font(13.0), if active { theme::accent_text() } else { theme::fg() });
     resp.clicked()
 }
 
@@ -65,8 +58,7 @@ fn prefs(ui: &mut egui::Ui, mode: &mut Mode, lang: &mut Choice) {
             Mode::Light => (icons::sun(), tr("Theme: light", "Giao diện: sáng")),
             Mode::Dark => (icons::moon(), tr("Theme: dark", "Giao diện: tối")),
         };
-        if widgets::secondary_button(ui, icon, "", egui::vec2(40.0, 34.0), true).on_hover_text(tip).clicked() { *mode = mode.next(); }
-        widgets::icon(ui, icons::globe(), 16.0, theme::fg_muted());
+        if widgets::ghost_icon(ui, icon, tip).clicked() { *mode = mode.next(); }
         egui::ComboBox::from_id_salt("language").selected_text(lang.label()).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
             for c in [Choice::System, Choice::En, Choice::Vi] { ui.selectable_value(lang, c, c.label()); }
         });

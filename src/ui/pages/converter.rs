@@ -13,7 +13,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, args: PageArgs) -> file_tab
     let width = ui.available_width();
     let gap = 18.0;
 
-    dropzone::show(ui, state, args.dragging, 196.0);
+    dropzone::show(ui, state, args.dragging, 64.0);
     ui.add_space(gap - 8.0);
 
     let row_h = 520.0;
