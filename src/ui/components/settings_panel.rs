@@ -62,6 +62,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
         let manual = !matches!(state.settings.compression, Compression::TargetKb(_)) && (f == OutputFormat::Same || f.lossy());
         ui.add_enabled(manual, egui::Slider::new(&mut state.settings.quality, 1..=100).show_value(false));
         if !(f == OutputFormat::Same || f.lossy()) { ui.label(theme::muted(tr("Lossless format: quality has no effect.", "Định dạng lossless: chất lượng không có tác dụng."), 11.0)); }
+        if f == OutputFormat::Jpeg { ui.label(theme::muted(tr("JPG has no transparency: transparent areas become white.", "JPG không có nền trong suốt: vùng trong suốt sẽ thành màu trắng."), 11.0)); }
         ui.horizontal(|ui| {
             ui.label(theme::muted(tr("Smaller file", "File nhỏ hơn"), 11.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(theme::muted(tr("Best quality", "Chất lượng tốt nhất"), 11.0)));

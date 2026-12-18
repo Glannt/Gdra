@@ -239,3 +239,9 @@ Test mới:
 7. Acrylic: thử độ mờ trên máy thật, chỉnh độ đục cho chế độ sáng/tối. Cân nhắc Mica (`DWMSBT_MAINWINDOW`) làm lựa chọn nhẹ hơn.
 8. Gói phát hành: bản release, trình cài đặt (MSIX hoặc Inno Setup), ký số, tự cập nhật.
 9. ~~Dọn cảnh báo dead code~~: xong. App dùng lại crate thư viện thay vì biên dịch các module lõi hai lần.
+
+## v0.2.3 (patch: image correctness)
+
+- Phone photos are no longer sideways: the EXIF orientation is applied on decode and in `dimensions`.
+- The decoder is picked from the file's first bytes, so a WebP saved as `.jpg` (or a PNG as `.webp`) still opens.
+- JPG output lays transparent areas on white instead of black. The settings panel says so when JPG is chosen.

@@ -57,7 +57,7 @@ pub fn encode_bytes(image: &DynamicImage, settings: &ConversionSettings, quality
         OutputFormat::Jpeg => {
             let mut out = Vec::new();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
-                .encode_image(&image.to_rgb8()).context("JPEG encoding failed")?; // JPEG has no alpha
+                .encode_image(&on_white(image)).context("JPEG encoding failed")?;
             Ok(out)
         }
         OutputFormat::Png => {
@@ -76,5 +76,30 @@ pub fn encode_bytes(image: &DynamicImage, settings: &ConversionSettings, quality
             rgba.write_to(&mut out, fmt).with_context(|| format!("{} encoding failed", other.label()))?;
             Ok(out.into_inner())
         }
+    }
+}
+
+/// JPEG has no alpha. Dropping it would show whatever colour hides under transparent pixels (often black), so
+/// transparent areas are laid on white, like a page.
+fn on_white(image: &DynamicImage) -> image::RgbImage {
+    if !image.color().has_alpha() { return image.to_rgb8(); }
+    let rgba = image.to_rgba8();
+    image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y);
+        let a = p[3] as u32;
+        image::Rgb(std::array::from_fn(|i| ((p[i] as u32 * a + 255 * (255 - a) + 127) / 255) as u8))
+    })
+}
+
+#[cfg(test)]
+mod jpeg_tests {
+    use super::*;
+
+    #[test]
+    fn transparent_becomes_white_in_jpeg() {
+        let img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 0])));
+        assert_eq!(on_white(&img).get_pixel(0, 0).0, [255, 255, 255]);
+        let half = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 128])));
+        assert_eq!(on_white(&half).get_pixel(0, 0).0, [127, 127, 127]);
     }
 }
