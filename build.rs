@@ -2,7 +2,7 @@
 //!
 //! Writes a compiled resource file (.res) holding assets/app.ico straight from the bytes and passes it to the MSVC
 //! linker, so no resource compiler (rc.exe, Windows SDK) and no extra crate is needed to build.
-//! Regenerate the .ico after changing assets/app.svg: `cargo test -- --ignored write_app_ico`.
+//! Regenerate the .ico after changing assets/logo-source.png: `cargo test -- --ignored write_app_ico`.
 
 use std::{env, fs, path::PathBuf};
 

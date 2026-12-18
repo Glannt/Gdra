@@ -380,7 +380,7 @@ mod win {
         tray_icon::TrayIconBuilder::new().with_tooltip("Gdra").with_icon(icon()?).build().ok()
     }
 
-    /// The app icon (logo on the accent tile), 32 px.
+    /// The app icon (the Gdra mark on a white tile), 32 px.
     fn icon() -> Option<tray_icon::Icon> {
         tray_icon::Icon::from_rgba(crate::ui::icons::app_icon_rgba(32)?, 32, 32).ok()
     }
