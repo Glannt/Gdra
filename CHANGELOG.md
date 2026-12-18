@@ -4,6 +4,17 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## v0.3.2
+
+### Fixed
+- No console window opens behind Gdra when it starts.
+
+### Added
+- Application manifest: runs as the current user (never asks for administrator rights), Windows 10/11, sharp on high-DPI screens, long paths.
+
+### Known limitations
+- The exe is not code-signed yet. On first run Windows SmartScreen may say "Windows protected your PC": choose More info, then Run anyway. Microsoft Defender finds no threat in it.
+
 ## v0.3.1
 
 ### Changed

@@ -9,12 +9,14 @@ use std::{env, fs, path::PathBuf};
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
+const RT_MANIFEST: u16 = 24;
 /// Resource id of the icon group; the lowest id is the one Explorer shows.
 const GROUP_ID: u16 = 1;
 const LANG_EN_US: u16 = 0x0409;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.ico");
+    println!("cargo:rerun-if-changed=assets/app.manifest");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=THIRD-PARTY-LICENSES.txt");
     licences();
@@ -23,6 +25,8 @@ fn main() {
     let ico = fs::read("assets/app.ico").expect("assets/app.ico");
     let mut res = icon_res(&ico).expect("assets/app.ico is not a valid icon file");
     entry(&mut res, RT_VERSION, 1, &version_info(&env::var("CARGO_PKG_VERSION").unwrap()), 0x0030); // MOVEABLE | PURE
+    // Application manifest (id 1): asInvoker, Windows 10/11, per-monitor DPI, long paths, common controls v6.
+    entry(&mut res, RT_MANIFEST, 1, &fs::read("assets/app.manifest").expect("assets/app.manifest"), 0x0030);
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("app.res");
     fs::write(&out, res).unwrap();
     // link.exe takes .res files as inputs. Only the binaries get it (test and lib links do not need an icon).

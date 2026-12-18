@@ -1,3 +1,5 @@
+// Release builds are GUI apps: no console window. Debug builds keep one for eprintln! output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod platform;
 mod state;
