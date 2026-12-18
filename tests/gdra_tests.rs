@@ -42,7 +42,7 @@ fn t011_one_corrupt_file_does_not_stop_the_batch() {
     std::fs::write(d.join("bad.png"), b"not an image").unwrap();
     let ctx = FileContext::new([d.join("good.png"), d.join("bad.png")]);
     let mut jobs = Jobs::new(Arc::new(|| {}));
-    let id = jobs.submit(op("convert.image.jpg"), &ctx, None);
+    let id = jobs.submit(op("convert.image.jpg"), &ctx, None, String::new());
     assert_eq!(wait(&mut jobs, id), Status::Partial);
     assert!(d.join("good.jpg").exists() && !d.join("bad.jpg").exists());
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 3, "no temp files left");
@@ -55,13 +55,13 @@ fn t017_undo_refuses_modified_output_and_runs_once() {
     png(&d.join("b.png"));
     let mut jobs = Jobs::new(Arc::new(|| {}));
     let ctx = FileContext::new([d.join("a.png")]);
-    let id = jobs.submit(op("tool.image.grayscale"), &ctx, None);
+    let id = jobs.submit(op("tool.image.grayscale"), &ctx, None, "gray".into());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
     let out = d.join("a-gray.png");
     std::fs::write(&out, b"user edited this").unwrap();
     assert!(jobs.undo(id).is_err());
     assert!(out.exists(), "modified output is left alone");
-    let id2 = jobs.submit(op("tool.image.flip.h"), &FileContext::new([d.join("b.png")]), None);
+    let id2 = jobs.submit(op("tool.image.flip.h"), &FileContext::new([d.join("b.png")]), None, "flipped".into());
     assert_eq!(wait(&mut jobs, id2), Status::Succeeded);
     assert_eq!(jobs.undo(id2), Ok(1));
     assert!(!d.join("b-flipped.png").exists(), "sent to the Recycle Bin");
@@ -74,7 +74,7 @@ fn t015_move_never_overwrites_and_undo_moves_back() {
     std::fs::write(src.join("r.txt"), "mine").unwrap();
     std::fs::write(dst.join("r.txt"), "theirs").unwrap();
     let mut jobs = Jobs::new(Arc::new(|| {}));
-    let id = jobs.submit(op("action.move_to"), &FileContext::new([src.join("r.txt")]), Some(dst.clone()));
+    let id = jobs.submit(op("action.move_to"), &FileContext::new([src.join("r.txt")]), Some(dst.clone()), String::new());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
     assert_eq!(std::fs::read_to_string(dst.join("r.txt")).unwrap(), "theirs");
     assert_eq!(std::fs::read_to_string(dst.join("r (2).txt")).unwrap(), "mine");
@@ -89,14 +89,45 @@ fn zip_and_copy_folder() {
     std::fs::write(d.join("f").join("x.txt"), "x").unwrap();
     png(&d.join("p.png"));
     let mut jobs = Jobs::new(Arc::new(|| {}));
-    let id = jobs.submit(op("action.zip"), &FileContext::new([d.join("f"), d.join("p.png")]), None);
+    let id = jobs.submit(op("action.zip"), &FileContext::new([d.join("f"), d.join("p.png")]), None, String::new());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
     let z = zip::ZipArchive::new(std::fs::File::open(d.join("Archive.zip")).unwrap()).unwrap();
     let names: Vec<_> = z.file_names().collect();
     assert!(names.contains(&"f/x.txt") && names.contains(&"p.png"), "{names:?}");
     let out = dir("copy-dst");
-    let id = jobs.submit(op("action.copy_to"), &FileContext::new([d.join("f")]), Some(out.clone()));
+    let id = jobs.submit(op("action.copy_to"), &FileContext::new([d.join("f")]), Some(out.clone()), String::new());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
     assert_eq!(std::fs::read_to_string(out.join("f").join("x.txt")).unwrap(), "x");
     assert!(d.join("f").join("x.txt").exists(), "copy keeps the source");
+}
+
+#[test]
+fn malicious_input_is_never_processed() {
+    // Harmless marker payload (SPEC §11 of the threat doc): a PNG with a ZIP appended (polyglot).
+    let d = dir("evil");
+    let p = d.join("cat.png");
+    png(&p);
+    let mut bytes = std::fs::read(&p).unwrap();
+    bytes.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x05\0\0\0a.txtPIXELFORGE-TEST");
+    std::fs::write(&p, bytes).unwrap();
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    let id = jobs.submit(op("convert.image.jpg"), &FileContext::new([p.clone()]), None, String::new());
+    assert_eq!(wait(&mut jobs, id), Status::Failed);
+    assert!(!d.join("cat.jpg").exists());
+}
+
+#[test]
+fn history_survives_restart() {
+    let d = dir("hist");
+    png(&d.join("h.png"));
+    let file = d.join("jobs.tsv");
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    jobs.load_history(file.clone(), 30);
+    let id = jobs.submit(op("convert.image.bmp"), &FileContext::new([d.join("h.png")]), None, String::new());
+    assert_eq!(wait(&mut jobs, id), Status::Succeeded);
+    let mut again = Jobs::new(Arc::new(|| {}));
+    again.load_history(file, 30);
+    assert_eq!(again.list.len(), 1);
+    assert_eq!(again.list[0].status, Status::Succeeded);
+    assert_eq!(again.list[0].items[0].output.as_ref().unwrap(), &d.join("h.bmp"));
 }

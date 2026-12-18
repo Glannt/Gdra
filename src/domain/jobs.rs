@@ -40,16 +40,18 @@ pub struct Jobs {
     rx: mpsc::Receiver<Event>,
     /// Wakes the UI (egui repaint) when something changed; the domain does not know about egui.
     notify: Arc<dyn Fn() + Send + Sync>,
+    /// Finished jobs are appended here (one line each); see `load_history`.
+    history: Option<PathBuf>,
 }
 
 impl Jobs {
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { list: Vec::new(), next: 1, tx, rx, notify }
+        Self { list: Vec::new(), next: 1, tx, rx, notify, history: None }
     }
 
     /// Starts the operation on a background thread; returns the job id.
-    pub fn submit(&mut self, d: Descriptor, ctx: &FileContext, dest: Option<PathBuf>) -> u64 {
+    pub fn submit(&mut self, d: Descriptor, ctx: &FileContext, dest: Option<PathBuf>, suffix: String) -> u64 {
         let id = self.next;
         self.next += 1;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -67,7 +69,7 @@ impl Jobs {
                 // Image work is CPU-bound; rayon caps it at the core count. One bad file never stops the others.
                 items.par_iter().for_each(|item| {
                     if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err("Cancelled".into()) }, None); }
-                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref())).unwrap_or_else(|_| Err("Processing crashed".into()));
+                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix)).unwrap_or_else(|_| Err("Processing crashed".into()));
                     match r {
                         Ok((out, u)) => send(ItemResult { input: item.path.clone(), output: Ok(out) }, Some(u)),
                         Err(e) => send(ItemResult { input: item.path.clone(), output: Err(e) }, None),
@@ -86,12 +88,13 @@ impl Jobs {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 Event::Item(id, r, u) => if let Some(j) = self.get_mut(id) { j.items.push(r); j.undo.extend(u); },
-                Event::Done(id) => if let Some(j) = self.get_mut(id) {
+                Event::Done(id) => if let Some(j) = self.list.iter_mut().find(|j| j.id == id) {
                     let ok = j.items.iter().filter(|i| i.output.is_ok()).count();
                     j.status = if j.cancel.load(Ordering::Relaxed) && ok < j.total { Status::Cancelled }
                         else if ok == j.total { Status::Succeeded } else if ok == 0 { Status::Failed } else { Status::Partial };
                     j.finished = Some(SystemTime::now());
                     ended.push(id);
+                    if let Some(file) = &self.history { append(file, j); }
                 },
             }
         }
@@ -111,5 +114,51 @@ impl Jobs {
             match super::undo::apply(u) { Ok(()) => done += 1, Err(e) => refused.push(e) }
         }
         if refused.is_empty() { Ok(done) } else { Err(refused.join("; ")) }
+    }
+}
+
+// History file: one finished job per line, tab-separated:
+// finished (unix seconds) \t operation id \t status \t total \t items
+// items are "input\x1foutput" or "input\x1f!error", joined by \x1e. Windows paths cannot contain these control characters.
+fn append(file: &std::path::Path, j: &Job) {
+    use std::io::Write;
+    let secs = j.finished.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let items: Vec<String> = j.items.iter().map(|i| match &i.output {
+        Ok(p) => format!("{}\x1f{}", i.input.display(), p.display()),
+        Err(e) => format!("{}\x1f!{}", i.input.display(), e.replace(['\t', '\n', '\r', '\x1e', '\x1f'], " ")),
+    }).collect();
+    let line = format!("{secs}\t{}\t{:?}\t{}\t{}\n", j.descriptor.id, j.status, j.total, items.join("\x1e"));
+    if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
+impl Jobs {
+    /// Loads finished jobs younger than `days` from `file`, drops older lines (SPEC §12.4 retention), and
+    /// appends new jobs there from now on. Loaded jobs have no undo (it only lasts seconds).
+    pub fn load_history(&mut self, file: PathBuf, days: u64) {
+        let now = SystemTime::now();
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let ops = super::registry::all();
+        let mut kept = String::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [secs, id, status, total, items] = f[..] else { continue };
+            let Ok(secs) = secs.parse::<u64>() else { continue };
+            let finished = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+            if now.duration_since(finished).is_ok_and(|age| age > Duration::from_secs(days * 86_400)) { continue; }
+            let Some(d) = ops.iter().find(|d| d.id == id) else { continue };
+            let status = match status { "Succeeded" => Status::Succeeded, "Partial" => Status::Partial, "Failed" => Status::Failed, _ => Status::Cancelled };
+            let items = items.split('\x1e').filter(|s| !s.is_empty()).filter_map(|s| {
+                let (input, out) = s.split_once('\x1f')?;
+                Some(ItemResult { input: input.into(), output: match out.strip_prefix('!') { Some(e) => Err(e.to_string()), None => Ok(out.into()) } })
+            }).collect();
+            kept.push_str(line);
+            kept.push('\n');
+            self.list.push(Job { id: self.next, descriptor: *d, status, total: total.parse().unwrap_or(0), items, undo: Vec::new(),
+                finished: Some(finished), undone: false, cancel: Arc::new(AtomicBool::new(false)) });
+            self.next += 1;
+        }
+        if kept.len() != text.len() { let _ = std::fs::write(&file, kept); }
+        self.history = Some(file);
     }
 }

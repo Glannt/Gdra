@@ -9,8 +9,8 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
     ui.style_mut().interaction.selectable_labels = false;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        egui::Frame::new().stroke(Stroke::new(1.5, theme::green())).corner_radius(10).inner_margin(8)
-            .show(ui, |ui| { widgets::icon(ui, icons::image(), 24.0, theme::green_text()); });
+        egui::Frame::new().stroke(Stroke::new(1.5, theme::accent())).corner_radius(10).inner_margin(8)
+            .show(ui, |ui| { widgets::icon(ui, icons::image(), 24.0, theme::accent_text()); });
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(2.0);
@@ -37,7 +37,7 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
 }
 
 fn nav(ui: &mut egui::Ui, icon: ImageSource<'static>, title: &str, sub: &str, index: usize, active: bool) -> bool {
-    let (fill, stroke) = if active { (theme::green_active(), Stroke::new(1.0, theme::green())) } else { (Color32::TRANSPARENT, Stroke::NONE) };
+    let (fill, stroke) = if active { (theme::accent_active(), Stroke::new(1.0, theme::accent())) } else { (Color32::TRANSPARENT, Stroke::NONE) };
     let resp = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {

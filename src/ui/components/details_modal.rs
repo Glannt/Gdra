@@ -17,7 +17,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, index: usize) -> bool {
     let resp = egui::Modal::new(egui::Id::unique("image-details")).frame(frame).show(ctx, |ui| {
         ui.set_width(540.0);
         ui.horizontal(|ui| {
-            widgets::icon_tile(ui, icons::image(), theme::green_text(), theme::green_soft());
+            widgets::icon_tile(ui, icons::image(), theme::accent_text(), theme::accent_soft());
             ui.label(theme::bold(tr("Image details", "Chi tiết ảnh"), 17.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::ghost_icon(ui, icons::close(), tr("Close", "Đóng")).clicked() { keep = false; }
@@ -41,13 +41,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, index: usize) -> bool {
             field(ui, tr("Status", "Trạng thái"), RichText::new(status).size(13.0).color(color));
             if let FileStatus::Failed(e) | FileStatus::Skipped(e) = &file.status { field(ui, tr("Reason", "Lý do"), RichText::new(e).size(12.0).color(theme::danger())); }
             if let Some(s) = &file.scan {
-                let (label, color) = match s.verdict { Verdict::Clean => (tr("Clean", "Sạch"), theme::green_text()), Verdict::Suspicious => (tr("Suspicious", "Đáng ngờ"), theme::warning()), Verdict::Malicious => (tr("Malicious", "Độc hại"), theme::danger()) };
+                let (label, color) = match s.verdict { Verdict::Clean => (tr("Clean", "Sạch"), theme::accent_text()), Verdict::Suspicious => (tr("Suspicious", "Đáng ngờ"), theme::warning()), Verdict::Malicious => (tr("Malicious", "Độc hại"), theme::danger()) };
                 field(ui, tr("Security", "Bảo mật"), RichText::new(format!("{label} ({} {})", s.score, tr("points", "điểm"))).size(13.0).color(color));
                 for x in s.findings.iter() { field(ui, "", RichText::new(format!("{}  —  {}", pick(x.en, x.vi), x.detail)).size(11.0).color(theme::fg_muted())); }
             }
             if let Some(p) = &file.output_path { field(ui, tr("Output file", "File đầu ra"), RichText::new(p.display().to_string()).size(12.0)); }
             if let Some(o) = file.output_size {
-                field(ui, tr("Output size", "Dung lượng đầu ra"), RichText::new(format!("{}  ({})", format::bytes(o), widgets::savings(file.size_bytes, o).0)).size(13.0).color(theme::green_text()));
+                field(ui, tr("Output size", "Dung lượng đầu ra"), RichText::new(format!("{}  ({})", format::bytes(o), widgets::savings(file.size_bytes, o).0)).size(13.0).color(theme::accent_text()));
             }
         });
         ui.add_space(10.0);

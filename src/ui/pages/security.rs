@@ -87,7 +87,7 @@ fn queue(ui: &mut egui::Ui, state: &AppState) {
         let count = |v: Verdict| state.files.iter().filter(|f| f.scan.as_ref().is_some_and(|s| s.verdict == v)).count();
         let unscanned = state.files.iter().filter(|f| f.scan.is_none()).count();
         ui.horizontal(|ui| {
-            widgets::pill(ui, &format!("{} {}", tr("Clean", "Sạch"), count(Verdict::Clean)), theme::green_text(), theme::green_soft());
+            widgets::pill(ui, &format!("{} {}", tr("Clean", "Sạch"), count(Verdict::Clean)), theme::accent_text(), theme::accent_soft());
             widgets::pill(ui, &format!("{} {}", tr("Suspicious", "Đáng ngờ"), count(Verdict::Suspicious)), theme::warning(), theme::surface_alt());
             widgets::pill(ui, &format!("{} {}", tr("Not scanned", "Chưa quét"), unscanned), theme::fg_muted(), theme::surface_alt());
         });

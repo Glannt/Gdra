@@ -76,9 +76,9 @@ fn row(ui: &mut egui::Ui, state: &AppState, i: usize, cols: &[f32; 5]) -> RowAct
     // Interact with the row first so the buttons added on top keep their own clicks.
     let resp = ui.interact(rect, ui.scope_id().with(("row", i)), Sense::click());
     let selected = state.selected_index == Some(i);
-    let fill = if selected { theme::green_soft() } else if resp.hovered() { theme::surface_alt() } else { Color32::TRANSPARENT };
+    let fill = if selected { theme::accent_soft() } else if resp.hovered() { theme::surface_alt() } else { Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, 8, fill);
-    if selected { ui.painter().rect_stroke(rect, 8, egui::Stroke::new(1.0, theme::green()), egui::StrokeKind::Inside); }
+    if selected { ui.painter().rect_stroke(rect, 8, egui::Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside); }
 
     let mut out = if resp.double_clicked() { RowAction::Details } else if resp.clicked() { RowAction::Select } else { RowAction::None };
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
@@ -86,7 +86,7 @@ fn row(ui: &mut egui::Ui, state: &AppState, i: usize, cols: &[f32; 5]) -> RowAct
         ui.add_space(8.0);
         match f.scan.as_ref().map(|s| s.verdict) {
             Some(v) if v > Verdict::Clean => { widgets::icon(ui, icons::shield(), 16.0, theme::warning()).on_hover_text(tr("Suspicious: see details", "Đáng ngờ: xem chi tiết")); }
-            _ => { widgets::icon(ui, icons::image(), 16.0, if selected { theme::green_text() } else { theme::fg_muted() }); }
+            _ => { widgets::icon(ui, icons::image(), 16.0, if selected { theme::accent_text() } else { theme::fg_muted() }); }
         }
         ui.add_space(LEAD - 24.0);
         let h = rect.height();
@@ -94,7 +94,7 @@ fn row(ui: &mut egui::Ui, state: &AppState, i: usize, cols: &[f32; 5]) -> RowAct
         cell(ui, cols[1], h, RichText::new(&f.format).size(12.0).color(theme::fg_muted()));
         cell(ui, cols[2], h, RichText::new(format::bytes(f.size_bytes)).size(12.0).color(theme::fg_muted()));
         let output = f.output_size.map(|o| format!("{} ({})", format::bytes(o), widgets::savings(f.size_bytes, o).0)).unwrap_or_else(|| "—".into());
-        cell(ui, cols[3], h, RichText::new(output).size(12.0).color(if f.output_size.is_some() { theme::green_text() } else { theme::fg_muted() }));
+        cell(ui, cols[3], h, RichText::new(output).size(12.0).color(if f.output_size.is_some() { theme::accent_text() } else { theme::fg_muted() }));
         let (label, color) = status(&f.status);
         cell(ui, cols[4], h, RichText::new(label).size(12.0).color(color));
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -118,7 +118,7 @@ pub fn status(s: &FileStatus) -> (&'static str, Color32) {
     match s {
         FileStatus::Queued => (tr("Queued", "Đang chờ"), theme::fg_muted()),
         FileStatus::Processing => (tr("Processing", "Đang xử lý"), theme::warning()),
-        FileStatus::Completed => (tr("Done", "Xong"), theme::green_text()),
+        FileStatus::Completed => (tr("Done", "Xong"), theme::accent_text()),
         FileStatus::Failed(_) => (tr("Failed", "Lỗi"), theme::danger()),
         FileStatus::Skipped(_) => (tr("Skipped", "Bỏ qua"), theme::warning()),
     }

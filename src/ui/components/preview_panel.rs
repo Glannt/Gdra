@@ -145,7 +145,7 @@ fn info_row(ui: &mut egui::Ui, state: &AppState, data: Option<&PreviewData>) {
                 Some(d) => {
                     ui.label(theme::muted(format!("{} · {} · {}", format::bytes(d.output_bytes), dims(d.output_size), d.format.label().to_uppercase()), 11.0));
                     let (pct, c) = widgets::savings(d.input_bytes, d.output_bytes);
-                    widgets::pill(ui, &pct, c, theme::green_soft());
+                    widgets::pill(ui, &pct, c, theme::accent_soft());
                 }
                 None => { ui.label(theme::muted("—", 11.0)); }
             }

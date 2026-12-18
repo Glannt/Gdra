@@ -16,7 +16,9 @@ fn main() -> eframe::Result {
         std::process::exit(security::sandbox::worker_main(&file));
     }
     // SPEC FR-GEN-002: one resident instance; a second launch just exits (the first one is in the tray).
-    if !platform::first_instance() { return Ok(()); }
+    // Debug demo runs (GDRA_DEMO_*) sit beside a real instance and install no hooks.
+    let demo = cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some();
+    if !demo && !platform::first_instance() { return Ok(()); }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Gdra")

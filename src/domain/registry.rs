@@ -101,3 +101,14 @@ mod tests {
         assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
     }
 }
+
+/// Name suffix for tool outputs (en, vi); conversions keep the name and change the extension.
+pub fn suffix(op: Op) -> (&'static str, &'static str) {
+    match op {
+        Op::Rotate(_) => ("rotated", "xoay"),
+        Op::Flip(_) => ("flipped", "lật"),
+        Op::Grayscale => ("gray", "xám"),
+        Op::Compress(_) => ("compressed", "nén"),
+        _ => ("", ""),
+    }
+}
