@@ -11,24 +11,26 @@ pub enum Season { Spring, Summer, Autumn, Winter }
 /// 0 = off, 1–4 = spring…winter, 5 = follow the month.
 pub static CHOICE: AtomicU8 = AtomicU8::new(5);
 /// Settings chips, in display order: (value, (en, vi)).
-pub const CHOICES: [(u8, (&str, &str)); 6] = [(0, ("Off", "Tắt")), (5, ("By month", "Theo tháng")), (1, ("Spring", "Xuân")),
+pub const CHOICES: [(u8, (&str, &str)); 6] = [(0, ("Off", "Tắt")), (5, ("Auto", "Tự động")), (1, ("Spring", "Xuân")),
     (2, ("Summer", "Hạ")), (3, ("Autumn", "Thu")), (4, ("Winter", "Đông"))];
 
 pub fn current() -> Option<Season> {
     match CHOICE.load(Ordering::Relaxed) {
         1 => Some(Season::Spring), 2 => Some(Season::Summer), 3 => Some(Season::Autumn), 4 => Some(Season::Winter),
-        5 => Some(of_month(month_now())),
+        5 => Some(of_month(month_now(), crate::platform::southern_hemisphere())),
         _ => None,
     }
 }
 
-/// Vietnamese calendar feel: Tết spring Feb–Apr, summer May–Jul, autumn Aug–Oct, winter Nov–Jan.
-pub fn of_month(m: u32) -> Season {
-    match m { 2..=4 => Season::Spring, 5..=7 => Season::Summer, 8..=10 => Season::Autumn, _ => Season::Winter }
+/// Months 1–3 spring, 4–6 summer, 7–9 autumn, 10–12 winter; six months on south of the equator.
+pub fn of_month(m: u32, southern: bool) -> Season {
+    let m = if southern { (m + 5) % 12 + 1 } else { m };
+    match m { 1..=3 => Season::Spring, 4..=6 => Season::Summer, 7..=9 => Season::Autumn, _ => Season::Winter }
 }
 
-/// Month (1–12) of today in UTC; a few hours off at the turn of a month does not matter here.
+/// Month (1–12) on the PC's clock; UTC where the OS cannot tell.
 fn month_now() -> u32 {
+    if let Some(m) = crate::platform::local_month() { return m; }
     let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
     month_of_days(days)
 }
@@ -251,11 +253,13 @@ mod tests {
         assert_eq!(month_of_days(20_454 + 31 + 28), 3); // 2026-03-01
         assert_eq!(month_of_days(20_818), 12); // 2026-12-31
         assert_eq!(month_of_days(20_819), 1); // 2027-01-01
-        assert_eq!(of_month(2), Season::Spring);
-        assert_eq!(of_month(7), Season::Summer);
-        assert_eq!(of_month(10), Season::Autumn);
-        assert_eq!(of_month(12), Season::Winter);
-        assert_eq!(of_month(1), Season::Winter);
+        assert_eq!(of_month(1, false), Season::Spring);
+        assert_eq!(of_month(3, false), Season::Spring);
+        assert_eq!(of_month(4, false), Season::Summer);
+        assert_eq!(of_month(9, false), Season::Autumn);
+        assert_eq!(of_month(12, false), Season::Winter);
+        assert_eq!(of_month(1, true), Season::Autumn, "south of the equator the year is six months on");
+        assert_eq!(of_month(7, true), Season::Spring);
     }
 
     #[test]

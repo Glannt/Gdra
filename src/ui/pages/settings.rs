@@ -103,8 +103,9 @@ fn general(ui: &mut egui::Ui, g: &mut General) {
     }
     switch(ui, &mut g.start_minimized, tr("Start minimized to the tray", "Mở app thì ẩn xuống khay"),
         tr("The window stays hidden until you open it from the tray.", "Cửa sổ ẩn cho tới khi bạn mở từ khay."));
-    switch(ui, &mut g.notifications, tr("Notify when a job finishes", "Báo khi tác vụ xong"),
-        tr("Small card at the bottom right with Undo and Show.", "Thẻ nhỏ góc phải dưới có Hoàn tác và Mở."));
+    switch(ui, &mut g.notifications, tr("Notifications", "Thông báo"),
+        tr("Small card at the bottom right: job results (with Undo and Show), copied paths, saved clipboard, wheel paused. Off: none at all.",
+            "Thẻ nhỏ góc phải dưới: kết quả tác vụ (có Hoàn tác và Mở), đã copy đường dẫn, đã lưu clipboard, tạm dừng vòng. Tắt: không hiện thông báo nào."));
     ui.label(theme::muted(tr("The wheel only reacts to drags that start in Explorer or on the desktop.",
         "Vòng thao tác chỉ phản ứng với thao tác kéo bắt đầu trong Explorer hoặc trên Desktop."), 12.0));
 }
@@ -257,6 +258,8 @@ fn wheel_page(ui: &mut egui::Ui, paused: &AtomicBool, p: &mut wheel::Prefs) {
             if widgets::chip(ui, crate::ui::i18n::pick(en, vi), p.season == v).clicked() { p.season = v; p.apply(); }
         }
     });
+    ui.label(theme::muted(tr("Auto follows the month on this PC: Jan–Mar spring, Apr–Jun summer, Jul–Sep autumn, Oct–Dec winter (turned round for a southern-hemisphere region).",
+        "Tự động theo tháng trên máy: tháng 1–3 xuân, 4–6 hạ, 7–9 thu, 10–12 đông (đảo lại nếu vùng trong Windows ở Nam bán cầu)."), 12.0));
     ui.add_space(6.0);
     wheel_items(ui);
 }

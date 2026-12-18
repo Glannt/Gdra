@@ -24,6 +24,7 @@ fn main() -> eframe::Result {
             .with_title("Gdra")
             .with_inner_size([1120.0, 700.0])
             .with_min_inner_size([860.0, 540.0])
+            .with_icon(std::sync::Arc::new(eframe::egui::IconData { rgba: ui::icons::app_icon_rgba(64).unwrap_or_default(), width: 64, height: 64 }))
             .with_decorations(false) // Gdra draws its own title bar (components/title_bar.rs)
             .with_transparent(true), // lets the Acrylic backdrop show through (Settings › Appearance)
         persist_window: true,

@@ -380,15 +380,9 @@ mod win {
         tray_icon::TrayIconBuilder::new().with_tooltip("Gdra").with_icon(icon()?).build().ok()
     }
 
-    /// A neutral ring (works on light and dark taskbars), drawn here so no artwork ships.
+    /// The app icon (logo on the accent tile), 32 px.
     fn icon() -> Option<tray_icon::Icon> {
-        let n = 32u32;
-        let rgba = (0..n * n).flat_map(|i| {
-            let (x, y) = ((i % n) as f32 - 15.5, (i / n) as f32 - 15.5);
-            let d = (x * x + y * y).sqrt();
-            if d < 15.0 && d > 8.0 || d < 4.0 { [235, 235, 235, 255] } else { [0, 0, 0, 0] }
-        }).collect();
-        tray_icon::Icon::from_rgba(rgba, n, n).ok()
+        tray_icon::Icon::from_rgba(crate::ui::icons::app_icon_rgba(32)?, 32, 32).ok()
     }
 }
 
@@ -678,3 +672,29 @@ pub fn set_backdrop(frame: &eframe::Frame, on: bool, dark: bool) -> bool {
 }
 #[cfg(not(windows))]
 pub fn set_backdrop(_: &eframe::Frame, _: bool, _: bool) -> bool { false }
+
+/// Month (1–12) on the PC's clock, in its own time zone.
+#[cfg(windows)]
+pub fn local_month() -> Option<u32> {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    (1..=12).contains(&t.wMonth).then_some(t.wMonth as u32)
+}
+#[cfg(not(windows))]
+pub fn local_month() -> Option<u32> { None }
+
+/// True when the Windows region (Settings › Time & language › Region) lies south of the equator, where the
+/// seasons are the other way round.
+#[cfg(windows)]
+pub fn southern_hemisphere() -> bool {
+    static SOUTH: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); // asked once: the wheel repaints every frame
+    *SOUTH.get_or_init(|| {
+        use windows_sys::Win32::Globalization::{GetGeoInfoW, GetUserGeoID, GEOCLASS_NATION, GEO_LATITUDE};
+        let mut buf = [0u16; 32];
+        let n = unsafe { GetGeoInfoW(GetUserGeoID(GEOCLASS_NATION), GEO_LATITUDE, buf.as_mut_ptr(), buf.len() as i32, 0) };
+        if n <= 1 { return false; }
+        String::from_utf16_lossy(&buf[..n as usize - 1]).trim().parse::<f32>().is_ok_and(|lat| lat < 0.0)
+    })
+}
+#[cfg(not(windows))]
+pub fn southern_hemisphere() -> bool { false }

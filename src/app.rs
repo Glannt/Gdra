@@ -363,6 +363,7 @@ impl ImageConverterApp {
         }
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
         if let Some(id) = self.jobs.poll().pop() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
+        if !self.general.notifications { self.toast = None; } // Settings › General › Notifications turns every toast off
         pages::jobs::toast(ctx, &mut self.jobs, &mut self.toast);
         let edit = self.editor.as_mut().map(|w| w.show(ctx));
         match edit {
