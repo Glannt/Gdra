@@ -41,10 +41,13 @@ pub fn fg() -> Color32 { mix(0xECEAE6, 0x3A2E2A) }
 pub fn fg_muted() -> Color32 { mix(0xA3A09A, 0x7A6A62) }
 pub fn danger() -> Color32 { mix(0xF59E7B, 0xC2410C) }
 pub fn warning() -> Color32 { mix(0xEBB24B, 0xB45309) }
-pub fn green() -> Color32 { Color32::from_rgb(34, 163, 79) }
-pub fn green_active() -> Color32 { mix(0x1E693A, 0x1F9447) }
-pub fn green_soft() -> Color32 { mix(0x1C3A27, 0xDCF3E2) }
-pub fn green_text() -> Color32 { mix(0x4ADE80, 0x15803D) }
+// Brand accent. Every accent colour in the app comes from these four tokens: change the brand here only.
+pub fn accent() -> Color32 { Color32::from_rgb(34, 163, 79) }
+pub fn accent_active() -> Color32 { mix(0x1E693A, 0x1F9447) }
+pub fn accent_soft() -> Color32 { mix(0x1C3A27, 0xDCF3E2) }
+pub fn accent_text() -> Color32 { mix(0x4ADE80, 0x15803D) }
+/// Text and icons drawn on an `accent` fill.
+pub fn on_accent() -> Color32 { Color32::WHITE }
 /// psh `tile-hues`; 20% fainter on dark like psh.
 pub fn tile(i: usize) -> Color32 {
     const HUES: [u32; 6] = [0xF8C8DC, 0xBDE7D6, 0xD9CCF5, 0xFFE1A8, 0xBFD8F7, 0xF6D1C1];
@@ -63,10 +66,10 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = surface_alt();
     v.faint_bg_color = surface_alt();
     v.override_text_color = Some(fg());
-    v.selection.bg_fill = green();
-    v.selection.stroke = Stroke::new(1.0, green_text());
+    v.selection.bg_fill = accent();
+    v.selection.stroke = Stroke::new(1.0, accent_text());
     v.slider_trailing_fill = true;
-    v.hyperlink_color = green_text();
+    v.hyperlink_color = accent_text();
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = CornerRadius::same(8);
         w.fg_stroke.color = fg();
@@ -79,7 +82,7 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.hovered.bg_fill = hover;
     v.widgets.hovered.weak_bg_fill = hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, mix(0x5A5B62, 0xD8C8BA));
-    v.widgets.active.bg_fill = green();
+    v.widgets.active.bg_fill = accent();
     v.window_corner_radius = CornerRadius::same(14);
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {

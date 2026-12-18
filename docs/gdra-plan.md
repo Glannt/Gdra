@@ -41,9 +41,11 @@ P5: OCR, custom action, sync, Input Lock (§13.2: hoãn tới khi chứng minh �
 
 ## Thử tay (cần người dùng)
 1. Chạy app. Cửa sổ Workspace mở; bấm X → app xuống khay, không thoát.
-2. Trong Explorer, kéo 1 ảnh, giữ chuột, bấm nhả Shift → wheel hiện tại con trỏ.
-3. Bấm Shift tiếp → đổi Convert → Tools → Actions.
-4. Thả lên "PNG" → file mới cạnh file gốc, file gốc không đổi. Toast có nút Hoàn tác.
+2. Trong Explorer, kéo 1 ảnh, giữ chuột, nhấn Shift → wheel hiện ngay lúc nhấn (không cần nhả), có hiệu ứng nở ra.
+3. Bấm Shift tiếp → đổi Convert → Tools → Actions, vòng xoay nhẹ và hiện dần.
+4. Thả lên "JPG" → file mới cạnh file gốc, file gốc không đổi. Toast góc phải dưới có đủ 3 nút Đóng / Hoàn tác / Mở.
+6. Chọn file trong Explorer, bấm Ctrl+Alt+Space → wheel cho đúng các file đang chọn (không cần Ctrl+C).
+7. Mở Gdra lần 2 → cửa sổ của bản đang chạy hiện lên.
 5. Thả vào giữa wheel hoặc bấm Escape → không có gì xảy ra.
 
 ## Trạng thái (đợt 1)
@@ -64,3 +66,35 @@ Chưa kiểm (cần thử tay, xem mục "Thử tay"):
 - Kéo thật từ Explorer: Shift mở wheel, thả để chạy.
 - Góc ngoài vòng tròn có trong suốt trên màn hình thật không (PrintWindow không chụp được độ trong suốt).
 - Hai màn hình khác DPI.
+
+## Trạng thái (đợt 2: sửa theo phản hồi)
+
+Đã sửa:
+- **Toast bị cắt nút.** Chiều cao cửa sổ toast theo nội dung đo được, nên nút không bao giờ bị cắt. Tiêu đề cửa sổ đổi thành "Gdra notice".
+- **Shift lần đầu không ăn.** Có hai nguyên nhân:
+  - Cửa sổ wheel được tạo mới mỗi lần mở. Giờ nó được tạo sẵn và ẩn, khi mở chỉ cần dời tới con trỏ rồi hiện.
+  - Wheel đợi nhả Shift mới mở. Giờ wheel mở ngay khi nhấn Shift.
+- **Wheel.**
+  - Các ô là hình quạt tô kín cả vòng, phân cách bằng đường mảnh.
+  - Mỗi ô có icon, nhãn tự xuống dòng theo bề rộng ô, và dấu 3 chấm cho nhóm con.
+  - Ô đang trỏ phóng ra và đổi sang màu accent.
+  - Tâm vòng hiện tên chế độ, số file, và vạch báo chế độ đang chọn (một trong ba).
+- **Hiệu ứng.**
+  - Mở wheel: nở ra và hiện dần, khoảng 180 ms.
+  - Đổi chế độ hoặc vào/ra nhóm con: vòng xoay nhẹ và hiện dần, khoảng 220 ms.
+  - Tùy chọn "Giảm hiệu ứng" tắt hết các hiệu ứng trên. Mặc định của tùy chọn này lấy theo thiết lập "Show animations" của Windows.
+- **Màu.** Mọi màu nhấn đi qua `theme::accent*()` và `on_accent()` trong `src/ui/theme.rs`; muốn đổi màu thương hiệu chỉ cần sửa ở đó. Icon khay dùng màu trung tính.
+
+Đã làm thêm:
+- **Ctrl+Alt+Space** đọc file đang chọn trong Explorer hoặc trên Desktop. Cách đọc là API Shell có tài liệu: IShellWindows → IShellBrowser → IFolderView. Nếu không đọc được thì dùng file trong clipboard.
+- **Mở app lần 2** thì cửa sổ của bản đang chạy hiện lên, qua named event `Gdra.Show`.
+- **File bị bộ quét tĩnh xếp loại Malicious** thì không được giải mã; job báo "Blocked".
+- **Hậu tố tên file đầu ra** theo ngôn ngữ giao diện: `-rotated` hoặc `-xoay`, ...
+- **Lịch sử job** lưu ở `jobs.tsv` trong thư mục dữ liệu `%APPDATA%\Gdra\data` (đường dẫn thật do `eframe::storage_dir("Gdra")` quyết định), giữ 30 ngày. Job nạp lại từ lịch sử không có Hoàn tác.
+- **Trang Tác vụ** có thẻ "Vòng thao tác" để bật/tắt wheel và bật "Giảm hiệu ứng".
+- **Chế độ demo chỉ có ở bản debug.** Đặt biến `GDRA_DEMO_WHEEL` (và `GDRA_DEMO_JOB` nếu cần) thì app chạy cạnh bản thật và không cài hook.
+
+Test mới:
+- `malicious_input_is_never_processed`
+- `history_survives_restart`
+- `sector_mesh_indices_are_valid`

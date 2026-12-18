@@ -8,17 +8,19 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(10);
 fn status(s: Status) -> (&'static str, Color32) {
     match s {
         Status::Running => (tr("Running", "Đang chạy"), theme::warning()),
-        Status::Succeeded => (tr("Done", "Xong"), theme::green_text()),
+        Status::Succeeded => (tr("Done", "Xong"), theme::accent_text()),
         Status::Partial => (tr("Partly done", "Xong một phần"), theme::warning()),
         Status::Failed => (tr("Failed", "Lỗi"), theme::danger()),
         Status::Cancelled => (tr("Cancelled", "Đã huỷ"), theme::fg_muted()),
     }
 }
 
-pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
+pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>, paused: &std::sync::atomic::AtomicBool, reduced: &mut bool) {
     ui.label(theme::bold(tr("Jobs", "Tác vụ"), 22.0));
     ui.label(theme::muted(tr("Work started from the wheel. Originals are never changed; results are new files next to them.",
         "Các việc chạy từ vòng thao tác. File gốc không bao giờ bị sửa; kết quả là file mới nằm cạnh file gốc."), 13.0));
+    ui.add_space(12.0);
+    settings(ui, paused, reduced);
     ui.add_space(12.0);
     if jobs.list.is_empty() {
         widgets::card(ui, |ui| { ui.label(theme::muted(tr("No jobs yet. In Explorer, drag a file and tap Shift.",
@@ -65,38 +67,82 @@ pub fn toast(root: &egui::Context, jobs: &mut Jobs, toast: &mut Option<Toast>) {
     let Some(t) = toast else { return };
     let started = match t { Toast::Job(_, s) | Toast::Text(_, s) => *s };
     if started.elapsed() > UNDO_WINDOW { *toast = None; return; }
-    let size = egui::vec2(380.0, 74.0);
+    // What to show, read before the window borrows `jobs`.
+    let (title, detail, color, job) = match t {
+        Toast::Text(s, _) => (s.clone(), String::new(), theme::fg(), None),
+        Toast::Job(id, _) => {
+            let Some(job) = jobs.list.iter().find(|j| j.id == *id) else { *toast = None; return };
+            let ok = job.items.iter().filter(|i| i.output.is_ok()).count();
+            let (text, color) = status(job.status);
+            let first = job.items.iter().find_map(|i| i.output.as_ref().ok()).cloned();
+            let err = job.items.iter().find_map(|i| i.output.as_ref().err()).cloned();
+            let detail = match (&first, err) {
+                (_, Some(e)) => e,
+                (Some(p), None) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                _ => String::new(),
+            };
+            (format!("{} · {text} · {ok}/{}", pick(job.descriptor.label.0, job.descriptor.label.1), job.total), detail, color,
+             Some((job.id, job.undo_open(UNDO_WINDOW), first)))
+        }
+    };
+    // The window takes the height its content measured last frame, so buttons are never cut.
+    let fit = egui::Id::new("gdra-toast-height");
+    let size = egui::vec2(400.0, root.data(|d| d.get_temp::<f32>(fit)).unwrap_or(if job.is_some() { 130.0 } else { 60.0 }));
     let pos = utils::os::work_area(root.pixels_per_point()).map_or(egui::pos2(40.0, 40.0), |a| a.max - size - egui::vec2(16.0, 16.0));
-    let builder = egui::ViewportBuilder::default().with_title("Gdra").with_inner_size(size).with_position(pos).with_decorations(false)
+    let builder = egui::ViewportBuilder::default().with_title("Gdra notice").with_inner_size(size).with_position(pos).with_decorations(false)
         .with_always_on_top().with_taskbar(false).with_active(false).with_resizable(false);
-    let mut close = false;
-    let mut note = None;
-    let mut undo = None;
-    root.show_viewport_immediate(egui::ViewportId::from_hash_of("gdra-toast"), builder, |ctx, _| {
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::surface()).stroke(egui::Stroke::new(1.0, theme::green())).inner_margin(12)).show(ctx, |ui| {
-            match t {
-                Toast::Text(s, _) => { ui.label(theme::bold(s.as_str(), 13.0)); }
-                Toast::Job(id, _) => {
-                    let Some(job) = jobs.list.iter().find(|j| j.id == *id) else { close = true; return };
-                    let ok = job.items.iter().filter(|i| i.output.is_ok()).count();
-                    let (text, color) = status(job.status);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{} · {}", pick(job.descriptor.label.0, job.descriptor.label.1), text)).color(color).strong());
-                        ui.label(theme::muted(format!("{ok}/{}", job.total), 12.0));
+    let (mut close, mut undo) = (false, None);
+    root.show_viewport_immediate(egui::ViewportId::from_hash_of("gdra-toast"), builder, |ui, _| {
+        let frame = egui::Frame::new().fill(theme::surface()).stroke(egui::Stroke::new(1.0, theme::border())).inner_margin(egui::Margin::symmetric(14, 10));
+        let shown = frame.show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, color);
+                ui.add(egui::Label::new(theme::bold(title.as_str(), 13.5)).truncate());
+            });
+            if !detail.is_empty() { ui.add(egui::Label::new(theme::muted(detail.as_str(), 12.0)).truncate()); }
+            if let Some((id, can_undo, first)) = &job {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let b = egui::vec2(96.0, 26.0);
+                    if widgets::secondary_button(ui, icons::close(), tr("Close", "Đóng"), b, true).clicked() { close = true; }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if let Some(out) = first && widgets::secondary_button(ui, icons::folder(), tr("Show", "Mở"), b, true).clicked() { utils::os::reveal(out); }
+                        if *can_undo && widgets::secondary_button(ui, icons::trash(), tr("Undo", "Hoàn tác"), egui::vec2(116.0, 26.0), true).clicked() { undo = Some(*id); }
                     });
-                    ui.horizontal(|ui| {
-                        let (id, can_undo) = (job.id, job.undo_open(UNDO_WINDOW));
-                        let first = job.items.iter().find_map(|i| i.output.as_ref().ok()).cloned();
-                        if can_undo && ui.button(tr("Undo", "Hoàn tác")).clicked() { undo = Some(id); }
-                        if let Some(out) = first && ui.button(tr("Show", "Mở")).clicked() { utils::os::reveal(&out); }
-                        if ui.button(tr("Close", "Đóng")).clicked() { close = true; }
-                    });
-                }
+                });
             }
         });
+        let h = shown.response.rect.height().ceil();
+        if (h - size.y).abs() > 0.5 { ui.ctx().data_mut(|d| d.insert_temp(fit, h)); root.data_mut(|d| d.insert_temp(fit, h)); root.request_repaint(); }
     });
-    if let Some(id) = undo { note = Some(undo_text(jobs.undo(id))); }
-    if let Some(n) = note { *toast = Some(Toast::Text(n, Instant::now())); }
+    if let Some(id) = undo { *toast = Some(Toast::Text(undo_text(jobs.undo(id)), Instant::now())); }
     else if close { *toast = None; }
     root.request_repaint_after(Duration::from_millis(250));
+}
+
+/// Wheel preferences (SPEC S15, the part that exists so far).
+fn settings(ui: &mut egui::Ui, paused: &std::sync::atomic::AtomicBool, reduced: &mut bool) {
+    use std::sync::atomic::Ordering;
+    widgets::card(ui, |ui| {
+        ui.label(theme::bold(tr("Wheel", "Vòng thao tác"), 15.0));
+        ui.add_space(6.0);
+        let row = |ui: &mut egui::Ui, on: &mut bool, title: &str, hint: &str| {
+            ui.horizontal(|ui| {
+                let changed = widgets::toggle(ui, on).changed();
+                ui.vertical(|ui| { ui.label(theme::bold(title, 13.0)); ui.label(theme::muted(hint, 12.0)); });
+                changed
+            }).inner
+        };
+        let mut on = !paused.load(Ordering::Relaxed);
+        if row(ui, &mut on, tr("Open with Shift while dragging", "Mở bằng Shift khi đang kéo file"),
+            tr("In Explorer or on the desktop: drag files, tap Shift. Ctrl+Alt+Space opens it for the selected files.",
+               "Trong Explorer hoặc Desktop: kéo file rồi bấm Shift. Ctrl+Alt+Space mở cho các file đang chọn.")) {
+            paused.store(!on, Ordering::Relaxed);
+        }
+        ui.add_space(4.0);
+        row(ui, reduced, tr("Reduce motion", "Giảm hiệu ứng chuyển động"),
+            tr("No grow, fade or turn animations on the wheel.", "Bỏ hiệu ứng phóng, mờ dần và xoay của vòng thao tác."));
+    });
 }

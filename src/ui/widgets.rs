@@ -21,7 +21,7 @@ fn icon_button(src: ImageSource<'static>, text: &str, fg: Color32) -> egui::Butt
 }
 
 pub fn primary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
-    let b = icon_button(src, text, Color32::WHITE).fill(theme::green()).corner_radius(10).min_size(size);
+    let b = icon_button(src, text, Color32::WHITE).fill(theme::accent()).corner_radius(10).min_size(size);
     sized(ui, size, enabled, b)
 }
 
@@ -40,7 +40,7 @@ pub fn ghost_icon(ui: &mut Ui, src: ImageSource<'static>, tip: &str) -> Response
 
 /// Option chip: selected = dark green fill with green border.
 pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let (fill, stroke, color) = if selected { (theme::green_soft(), theme::green(), theme::green_text()) }
+    let (fill, stroke, color) = if selected { (theme::accent_soft(), theme::accent(), theme::accent_text()) }
         else { (theme::surface_alt(), theme::border(), theme::fg()) };
     ui.add(egui::Button::new(theme::bold(text, 13.0).color(color)).fill(fill)
         .stroke(Stroke::new(1.0, stroke)).corner_radius(8).min_size(egui::vec2(76.0, 34.0)))
@@ -52,7 +52,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     if resp.clicked() { *on = !*on; resp.mark_changed(); }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
     let r = rect.height() / 2.0;
-    let fill = if *on { theme::green() } else { theme::border() };
+    let fill = if *on { theme::accent() } else { theme::border() };
     ui.painter().rect(rect, r, fill, Stroke::new(1.0, theme::border()), egui::StrokeKind::Inside);
     let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
     ui.painter().circle_filled(egui::pos2(x, rect.center().y), r - 3.5, Color32::WHITE);
@@ -69,7 +69,7 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 pub fn savings(input: u64, output: u64) -> (String, Color32) {
     if input == 0 { return ("—".into(), theme::fg_muted()); }
     let pct = (output as f64 / input as f64 - 1.0) * 100.0;
-    if pct <= 0.0 { (format!("{:.0}%", pct), theme::green_text()) } else { (format!("+{:.0}%", pct), theme::warning()) }
+    if pct <= 0.0 { (format!("{:.0}%", pct), theme::accent_text()) } else { (format!("+{:.0}%", pct), theme::warning()) }
 }
 
 /// Dashed rectangle outline.

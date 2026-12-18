@@ -54,7 +54,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
         ui.horizontal(|ui| {
             ui.label(theme::bold(format!("{}: {}%", tr("Quality", "Chất lượng"), state.settings.quality), 13.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(theme::bold(format!("{}%", state.settings.quality), 13.0).color(theme::green_text()));
+                ui.label(theme::bold(format!("{}%", state.settings.quality), 13.0).color(theme::accent_text()));
             });
         });
         ui.spacing_mut().slider_width = ui.available_width();
@@ -76,7 +76,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 40.0) / 2.0;
                 size_box(ui, tr("Max Width", "Rộng tối đa"), &mut state.resize_w, w);
-                widgets::icon(ui, icons::link(), 16.0, theme::green_text()).on_hover_text(tr("Aspect ratio is always kept", "Luôn giữ tỉ lệ khung hình"));
+                widgets::icon(ui, icons::link(), 16.0, theme::accent_text()).on_hover_text(tr("Aspect ratio is always kept", "Luôn giữ tỉ lệ khung hình"));
                 size_box(ui, tr("Max Height", "Cao tối đa"), &mut state.resize_h, w);
             });
         }
@@ -91,7 +91,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
         ui.add_space(10.0);
         let size = egui::vec2(ui.available_width(), 44.0);
         if state.is_running {
-            ui.add(egui::ProgressBar::new(state.progress()).fill(theme::green())
+            ui.add(egui::ProgressBar::new(state.progress()).fill(theme::accent())
                 .text(format!("{} / {}", state.completed + state.failed + state.skipped, state.job_total)));
             if widgets::secondary_button(ui, icons::close(), tr("Cancel", "Huỷ"), size, true).clicked() { state.cancel(); }
         } else if widgets::primary_button(ui, icons::zap(), if compress { tr("Compress Now", "Nén ngay") } else { tr("Convert Now", "Chuyển đổi ngay") }, size, !state.files.is_empty()).clicked() {

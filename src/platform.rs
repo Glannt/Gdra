@@ -35,8 +35,8 @@ pub use win::*;
 mod win {
     use super::*;
     use windows_sys::Win32::{
-        Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, LibraryLoader::GetModuleHandleW, Ole::CF_HDROP, Threading::CreateMutexW},
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, LibraryLoader::GetModuleHandleW, Ole::CF_HDROP, Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE}},
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_ESCAPE, VK_LBUTTON, VK_SHIFT, VK_SPACE},
             Shell::{DragQueryFileW, HDROP},
@@ -47,13 +47,34 @@ mod win {
     const HOTKEY_ID: i32 = 1;
 
     /// SPEC FR-GEN-002. The named mutex lives until the process exits.
+    /// A second launch signals the first one to show its window, then exits.
     pub fn first_instance() -> bool {
         let name: Vec<u16> = "Local\\Gdra.SingleInstance\0".encode_utf16().collect();
-        unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()); GetLastError() != ERROR_ALREADY_EXISTS }
+        let first = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()); GetLastError() != ERROR_ALREADY_EXISTS };
+        if !first {
+            unsafe {
+                AllowSetForegroundWindow(ASFW_ANY); // let the first instance bring its window to the front
+                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, SHOW_EVENT.as_ptr());
+                if !ev.is_null() { SetEvent(ev); CloseHandle(ev); }
+            }
+        }
+        first
+    }
+
+    const SHOW_EVENT: &[u16] = &[0x47, 0x64, 0x72, 0x61, 0x2E, 0x53, 0x68, 0x6F, 0x77, 0]; // "Gdra.Show"
+
+    /// Waits for a second launch (see `first_instance`).
+    fn listen_for_second_launch() {
+        std::thread::spawn(|| unsafe {
+            let ev = CreateEventW(std::ptr::null(), 0, 0, SHOW_EVENT.as_ptr());
+            if ev.is_null() { return; }
+            while WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 { send(Signal::ShowWorkspace); }
+        });
     }
 
     pub fn start(tx: Sender<Signal>, notify: Notify, paused: Arc<AtomicBool>) {
         let _ = SHARED.set(Shared { tx: Mutex::new(tx), notify, paused, armed: AtomicBool::new(false), down: (AtomicI32::new(0), AtomicI32::new(0)) });
+        listen_for_second_launch();
         std::thread::Builder::new().name("gdra-input".into()).spawn(|| unsafe {
             let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), GetModuleHandleW(std::ptr::null()), 0);
             // Ctrl+Alt+Space: click-mode wheel with the files copied in Explorer (Ctrl+C).
@@ -64,7 +85,9 @@ mod win {
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                 if msg.message == WM_HOTKEY && msg.wParam as i32 == HOTKEY_ID && !paused_now() {
                     let (x, y) = cursor();
-                    send(Signal::Open { x, y, drag: false, files: clipboard_files() });
+                    let files = explorer_selection().unwrap_or_else(clipboard_files);
+                    WHEEL_OPEN.store(true, Ordering::Relaxed);
+                    send(Signal::Open { x, y, drag: false, files });
                     watch_session(false);
                 }
                 TranslateMessage(&msg);
@@ -121,9 +144,9 @@ mod win {
                 // A drag starts after the pointer moves a few pixels with the button held (SM_CXDRAG is 4 by default).
                 moved |= (x - dx).abs() > 4 || (y - dy).abs() > 4;
                 let now = down(VK_SHIFT);
-                if shift && !now && (moved || !drag) {
-                    // A tap is press + release: the release opens the wheel or cycles the mode.
-                    if opened { send(Signal::Cycle) } else { opened = true; send(Signal::Open { x, y, drag: true, files: Vec::new() }) }
+                if !shift && now && (moved || !drag) {
+                    // React on the press, not the release: the wheel appears as soon as Shift goes down.
+                    if opened { send(Signal::Cycle) } else { opened = true; WHEEL_OPEN.store(true, Ordering::Relaxed); send(Signal::Open { x, y, drag: true, files: Vec::new() }) }
                 }
                 shift = now;
                 if opened && down(VK_ESCAPE) { send(Signal::Cancel); if !drag { break; } }
@@ -202,13 +225,13 @@ mod win {
         tray_icon::TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Gdra").with_icon(icon()?).build().ok()
     }
 
-    /// A green ring, drawn here so no artwork ships.
+    /// A neutral ring (works on light and dark taskbars), drawn here so no artwork ships.
     fn icon() -> Option<tray_icon::Icon> {
         let n = 32u32;
         let rgba = (0..n * n).flat_map(|i| {
             let (x, y) = ((i % n) as f32 - 15.5, (i / n) as f32 - 15.5);
             let d = (x * x + y * y).sqrt();
-            if d < 15.0 && d > 8.0 || d < 4.0 { [34, 197, 94, 255] } else { [0, 0, 0, 0] }
+            if d < 15.0 && d > 8.0 || d < 4.0 { [235, 235, 235, 255] } else { [0, 0, 0, 0] }
         }).collect();
         tray_icon::Icon::from_rgba(rgba, n, n).ok()
     }
@@ -225,3 +248,52 @@ mod other {
 }
 #[cfg(not(windows))]
 pub use other::*;
+
+/// Paths selected in the foreground Explorer window or on the desktop (documented Shell automation:
+/// IShellWindows → IShellBrowser → IFolderView). None when the foreground is not Explorer.
+#[cfg(windows)]
+fn explorer_selection() -> Option<Vec<PathBuf>> {
+    use windows::{core::Interface, Win32::{Foundation::HWND, System::{Com::*, Variant::VARIANT}, UI::Shell::*}};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // once per thread; repeat calls are harmless
+        let fg = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize;
+        let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let from = |disp: windows::Win32::System::Com::IDispatch| -> Option<Vec<PathBuf>> {
+            let sp: IServiceProvider = disp.cast().ok()?;
+            let browser: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser).ok()?;
+            let view: IFolderView = browser.QueryActiveShellView().ok()?.cast().ok()?;
+            let items: IShellItemArray = view.Items(SVGIO_SELECTION).ok()?;
+            let mut out = Vec::new();
+            for i in 0..items.GetCount().ok()? {
+                let name = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                out.push(PathBuf::from(name.to_string().unwrap_or_default()));
+                CoTaskMemFree(Some(name.0 as *const _));
+            }
+            (!out.is_empty()).then_some(out)
+        };
+        for i in 0..shell.Count().ok()? {
+            let Ok(disp) = shell.Item(&VARIANT::from(i)) else { continue };
+            let Ok(app) = disp.cast::<IWebBrowserApp>() else { continue };
+            if app.HWND().ok().map(|h| h.0 as isize) == Some(fg) { return from(disp); }
+        }
+        // Desktop icons: the desktop is a shell window of its own.
+        let mut hwnd = 0i32;
+        let desk = shell.FindWindowSW(&VARIANT::from(CSIDL_DESKTOP as i32), &VARIANT::default(), SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH).ok()?;
+        let _ = HWND::default();
+        from(desk)
+    }
+}
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn explorer_selection() -> Option<Vec<PathBuf>> { None }
+
+/// Windows "Show animations in Windows" (Accessibility › Visual effects). Default for the app's reduced motion.
+#[cfg(windows)]
+pub fn system_animations() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut on = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
+    on != 0
+}
+#[cfg(not(windows))]
+pub fn system_animations() -> bool { true }

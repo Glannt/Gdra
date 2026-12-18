@@ -23,16 +23,17 @@ impl Undo {
 
 pub type Outcome = Result<(PathBuf, Undo), String>;
 
-/// Per-file operations. `dest` is the folder picked for Copy to / Move to.
-pub fn run(op: Op, item: &Item, dest: Option<&Path>) -> Outcome {
+/// Per-file operations. `dest` is the folder picked for Copy to / Move to; `suffix` names tool outputs
+/// ("photo-rotated.png"), already in the UI language.
+pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str) -> Outcome {
     let dir = item.path.parent().ok_or("No parent folder")?;
     let stem = item.path.file_stem().map_or_else(|| item.name.clone(), |s| s.to_string_lossy().into_owned());
     match op {
         Op::Convert(f) => image_op(&item.path, dir, &stem, f, 90, |i| i),
-        Op::Rotate(deg) => same_format(item, dir, &format!("{stem}-rotated"), 90, move |i| match deg { 90 => i.rotate90(), 180 => i.rotate180(), _ => i.rotate270() }),
-        Op::Flip(h) => same_format(item, dir, &format!("{stem}-flipped"), 90, move |i| if h { i.fliph() } else { i.flipv() }),
-        Op::Grayscale => same_format(item, dir, &format!("{stem}-gray"), 90, |i| DynamicImage::ImageLuma8(i.to_luma8())),
-        Op::Compress(q) => same_format(item, dir, &format!("{stem}-compressed"), q, |i| i),
+        Op::Rotate(deg) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| match deg { 90 => i.rotate90(), 180 => i.rotate180(), _ => i.rotate270() }),
+        Op::Flip(h) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| if h { i.fliph() } else { i.flipv() }),
+        Op::Grayscale => same_format(item, dir, &format!("{stem}-{suffix}"), 90, |i| DynamicImage::ImageLuma8(i.to_luma8())),
+        Op::Compress(q) => same_format(item, dir, &format!("{stem}-{suffix}"), q, |i| i),
         Op::CopyTo => copy_to(item, dest.ok_or("No destination")?),
         Op::MoveTo => move_to(item, dest.ok_or("No destination")?),
         Op::Reveal | Op::CopyPath | Op::CopyName | Op::Terminal | Op::Zip => Err("Not a per-file job".into()),
@@ -44,6 +45,11 @@ fn same_format(item: &Item, dir: &Path, stem: &str, quality: u8, f: impl FnOnce(
 }
 
 fn image_op(input: &Path, dir: &Path, stem: &str, format: OutputFormat, quality: u8, f: impl FnOnce(DynamicImage) -> DynamicImage) -> Outcome {
+    // Same static scan as the Security tab: a file judged malicious is never handed to a decoder.
+    let report = crate::security::scan(input, &Default::default());
+    if report.verdict == crate::security::Verdict::Malicious {
+        return Err(format!("Blocked: {}", report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; ")));
+    }
     let img = f(decoder::decode(input).map_err(|e| format!("{e:#}"))?);
     let settings = ConversionSettings { format, quality, ..Default::default() };
     let bytes = encoder::encode_bytes(&img, &settings, quality).map_err(|e| format!("{e:#}"))?;
@@ -150,12 +156,12 @@ mod tests {
         std::fs::write(dir.join("pic.jpg"), b"someone else's file").unwrap();
         let before = std::fs::read(&src).unwrap();
         let ctx = FileContext::new([src.clone()]);
-        let (out, undo) = run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None).unwrap();
+        let (out, undo) = run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "").unwrap();
         assert_eq!(out, dir.join("pic (2).jpg"));
         assert_eq!(std::fs::read(&src).unwrap(), before, "source unchanged");
         assert_eq!(std::fs::read(dir.join("pic.jpg")).unwrap(), b"someone else's file");
         assert!(matches!(undo, Undo::Created { .. }));
-        let (rot, _) = run(Op::Rotate(90), &ctx.items[0], None).unwrap();
+        let (rot, _) = run(Op::Rotate(90), &ctx.items[0], None, "rotated").unwrap();
         assert_eq!(image::image_dimensions(&rot).unwrap(), (6, 8));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -166,7 +172,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("bad.png"), b"\x89PNG\r\n\x1a\nnope").unwrap();
         let ctx = FileContext::new([dir.join("bad.png")]);
-        assert!(run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None).is_err());
+        assert!(run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "").is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp or partial file left");
         let _ = std::fs::remove_dir_all(&dir);
     }

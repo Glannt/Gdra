@@ -40,6 +40,8 @@ pub struct ImageConverterApp {
     /// Set by tray "Exit"; otherwise closing the window only hides it (resident app, SPEC FR-GEN-001).
     exiting: bool,
     toast: Option<pages::jobs::Toast>,
+    /// SPEC FR-GEN-012: no wheel bloom/rotation.
+    reduced_motion: bool,
     prompt_seen: usize,
 }
 
@@ -56,7 +58,7 @@ impl ImageConverterApp {
         let notify: crate::platform::Notify = std::sync::Arc::new(move || repaint.request_repaint());
         let (sig_tx, signals) = mpsc::channel();
         let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        crate::platform::start(sig_tx, notify.clone(), paused.clone());
+        if !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) { crate::platform::start(sig_tx, notify.clone(), paused.clone()); }
         let mut state = AppState::default();
         let saved = get("convert_format");
         if let Some(f) = OutputFormat::ALL.into_iter().find(|f| f.extension() == saved) { state.convert_format = f; }
@@ -72,11 +74,17 @@ impl ImageConverterApp {
             // eframe restores a saved window itself (and clamps it to the monitors); only centre on first launch.
             placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0,
             theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0,
-            jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None };
+            jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None,
+            reduced_motion: match get("reduced_motion").as_str() { "1" => true, "0" => false, _ => !crate::platform::system_animations() } };
+        app.jobs.load_history(security::data_dir().join("jobs.tsv"), 30);
         app.apply_nav(get("tab").parse().unwrap_or(0));
         // Debug builds: open the click-mode wheel at (600, 400) on these files, to look at it without a drag.
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_WHEEL") { app.wheel.open(600, 400, false, std::env::split_paths(&p).collect()); }
+        #[cfg(debug_assertions)]
+        if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
+            app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
+        }
         app
     }
 
@@ -158,6 +166,7 @@ impl eframe::App for ImageConverterApp {
         storage.set_string("defender", flag(self.state.scan_opts.defender));
         storage.set_string("clamav", flag(self.state.scan_opts.clamav));
         storage.set_string("deep_scan", flag(self.state.scan_opts.deep));
+        storage.set_string("reduced_motion", flag(self.reduced_motion));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -165,6 +174,7 @@ impl eframe::App for ImageConverterApp {
         if !self.placed { self.place_window(&ctx); }
         self.update_theme(&ctx);
         self.state.poll();
+        crate::ui::wheel::REDUCED_MOTION.store(self.reduced_motion, std::sync::atomic::Ordering::Relaxed);
         self.resident(&ctx);
 
         let (dropped, dragging) = ctx.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
@@ -188,7 +198,7 @@ impl eframe::App for ImageConverterApp {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
                     if self.nav == 3 {
                         let mut notice = None;
-                        pages::jobs::show(ui, &mut self.jobs, &mut notice);
+                        pages::jobs::show(ui, &mut self.jobs, &mut notice, &self.paused, &mut self.reduced_motion);
                         if let Some(n) = notice { self.toast = Some(pages::jobs::Toast::Text(n, std::time::Instant::now())); }
                         return;
                     }
@@ -214,7 +224,7 @@ impl eframe::App for ImageConverterApp {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
             let screen = ctx.content_rect();
             painter.rect_filled(screen, 0, egui::Color32::from_rgba_unmultiplied(10, 10, 12, 170));
-            painter.rect_stroke(screen.shrink(12.0), 16, egui::Stroke::new(2.0, theme::green()), egui::StrokeKind::Inside);
+            painter.rect_stroke(screen.shrink(12.0), 16, egui::Stroke::new(2.0, theme::accent()), egui::StrokeKind::Inside);
             painter.text(screen.center(), egui::Align2::CENTER_CENTER, tr("Drop images or folders to add them", "Thả ảnh hoặc thư mục để thêm"),
                 theme::bold_font(24.0), theme::fg());
         }
@@ -313,9 +323,12 @@ impl ImageConverterApp {
                     let ok = rfd::MessageDialog::new().set_title("Gdra").set_description(text).set_buttons(rfd::MessageButtons::OkCancel).show();
                     if ok != rfd::MessageDialogResult::Ok { return; }
                 }
-                self.jobs.submit(pick.op, &pick.files, Some(dest));
+                self.jobs.submit(pick.op, &pick.files, Some(dest), String::new());
             }
-            _ => { self.jobs.submit(pick.op, &pick.files, None); }
+            _ => {
+                let s = crate::domain::registry::suffix(pick.op.op);
+                self.jobs.submit(pick.op, &pick.files, None, crate::ui::i18n::pick(s.0, s.1).to_string());
+            }
         }
     }
 }
