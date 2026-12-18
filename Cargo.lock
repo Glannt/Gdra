@@ -1631,6 +1631,7 @@ dependencies = [
  "image",
  "memchr",
  "miniz_oxide 0.8.9",
+ "raw-window-handle",
  "rayon",
  "rfd",
  "sha2",

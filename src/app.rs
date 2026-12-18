@@ -48,6 +48,10 @@ pub struct ImageConverterApp {
     general: pages::settings::General,
     info: Option<crate::ui::info_window::InfoWindow>,
     editor: Option<crate::ui::editor_window::EditorWindow>,
+    /// Last (acrylic on, light theme, tint) given to DWM.
+    backdrop: Option<(bool, bool, u8)>,
+    /// False once Windows refused the Acrylic backdrop.
+    backdrop_ok: bool,
     /// First-run guide (SPEC S16) still to show.
     guide: bool,
     settings_tab: usize,
@@ -89,8 +93,9 @@ impl ImageConverterApp {
             // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
             reduced_motion: get("wheel_motion_off") == "1",
             tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get),
-            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false, info: None, editor: None, guide: get("onboarded") != "1" };
-        app.hide_on_start = app.general.start_minimized || std::env::args().any(|a| a == "--minimized");
+            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false, info: None, editor: None, backdrop: None, backdrop_ok: true, guide: get("onboarded") != "1" };
+        // Debug demo runs read the real settings; they must still show their window.
+        app.hide_on_start = (app.general.start_minimized || std::env::args().any(|a| a == "--minimized")) && !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some());
         // Debug demo runs keep their jobs out of the real history file.
         if !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) { app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64); }
         app.apply_nav(get("tab").parse().unwrap_or(0));
@@ -103,6 +108,8 @@ impl ImageConverterApp {
         if let Ok(p) = std::env::var("GDRA_DEMO_INFO") { app.info = Some(crate::ui::info_window::InfoWindow::new(p.into())); }
         #[cfg(debug_assertions)]
         if let Ok(t) = std::env::var("GDRA_DEMO_TAB") { app.apply_nav(t.parse().unwrap_or(4)); app.settings_tab = std::env::var("GDRA_DEMO_SUB").ok().and_then(|s| s.parse().ok()).unwrap_or(0); }
+        #[cfg(debug_assertions)]
+        if let Some(s) = std::env::var("GDRA_DEMO_KEYEDIT").ok().and_then(|s| s.parse().ok()) { app.wheel_prefs.editing = Some((s, None)); }
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
@@ -194,11 +201,12 @@ impl eframe::App for ImageConverterApp {
         self.general.save(storage);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.hide_on_start) { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); }
         if !self.placed { self.place_window(&ctx); }
         self.update_theme(&ctx);
+        self.update_backdrop(&ctx, frame);
         self.state.poll();
         crate::ui::wheel::REDUCED_MOTION.store(self.reduced_motion, std::sync::atomic::Ordering::Relaxed);
         self.resident(&ctx);
@@ -208,9 +216,9 @@ impl eframe::App for ImageConverterApp {
         self.update_preview(&ctx);
 
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0, theme::bg());
+        ui.painter().rect_filled(full, 0, theme::window_bg());
         let side = egui::Rect::from_min_size(full.min, egui::vec2(196.0, full.height()));
-        ui.painter().rect_filled(side, 0, theme::sidebar());
+        ui.painter().rect_filled(side, 0, theme::sidebar_bg());
         ui.painter().vline(side.right(), side.y_range(), egui::Stroke::new(1.0, theme::border()));
         let nav = ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink2(egui::vec2(10.0, 12.0))), |ui| sidebar::show(ui, self.nav, &mut self.theme_mode, &mut self.lang)).inner;
         i18n::set(self.lang.resolve());
@@ -282,6 +290,19 @@ impl ImageConverterApp {
 
 impl ImageConverterApp {
     /// Follows the chosen mode (or the OS theme) and fades between charcoal and ice-cream.
+    /// Windows 11 Acrylic behind the main window while it is active; solid colour when inactive, so the effect
+    /// costs nothing while Gdra sits in the background. Only calls DWM when something changed.
+    fn update_backdrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        let want = self.general.acrylic && focused && self.backdrop_ok;
+        let key = (want, theme::is_light(), self.general.glass_tint);
+        if self.backdrop == Some(key) { return; }
+        self.backdrop = Some(key);
+        let ok = crate::platform::set_backdrop(frame, want, !theme::is_light());
+        if want && !ok { self.backdrop_ok = false; } // Windows 10 or an older Windows 11: keep the solid colour
+        theme::set_glass(if want && ok { (self.general.glass_tint as u32 * 255 / 100) as u8 } else { 255 });
+    }
+
     fn update_theme(&mut self, ctx: &egui::Context) {
         let light = match self.theme_mode {
             theme::Mode::Light => true,

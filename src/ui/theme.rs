@@ -32,6 +32,15 @@ fn mix(dark: u32, light: u32) -> Color32 {
 
 pub fn bg() -> Color32 { mix(0x1C1D21, 0xFFF6EC) }
 pub fn sidebar() -> Color32 { mix(0x212226, 0xFFF0E0) }
+
+/// Opacity of the main window background over the Windows 11 Acrylic backdrop; 255 = solid (backdrop off,
+/// unsupported, or window inactive).
+static GLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+pub fn set_glass(alpha: u8) { GLASS.store(alpha, std::sync::atomic::Ordering::Relaxed); }
+fn glass(c: Color32) -> Color32 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), GLASS.load(std::sync::atomic::Ordering::Relaxed)) }
+/// Main window background: one tinted layer over the backdrop (no extra layers, no noise texture).
+pub fn window_bg() -> Color32 { glass(bg()) }
+pub fn sidebar_bg() -> Color32 { glass(sidebar()) }
 /// psh `glass-fill-opaque`.
 pub fn surface() -> Color32 { mix(0x26272C, 0xFFFDF8) }
 pub fn surface_alt() -> Color32 { mix(0x303137, 0xF7EDE3) }

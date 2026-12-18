@@ -174,3 +174,18 @@ Test mới:
   - Vùng thả file chỉ còn một dòng (64 px).
   - Sidebar rộng 196 px, gồm các dòng phẳng: hover thì nền đậm lên, trang đang mở có nền accent nhạt và một vạch bên trái. Mô tả của từng mục chuyển thành tooltip.
   - Cửa sổ mặc định 1120×700, nhỏ nhất 860×540.
+
+## Trạng thái (đợt 7: hook bàn phím kiểu PowerToys, Acrylic)
+
+- **Phím tắt** dùng `WH_KEYBOARD_LL`, giống PowerToys Keyboard Manager, thay cho `RegisterHotKey`:
+  - Dùng được Win và cả tổ hợp mà app khác đã đăng ký.
+  - Tổ hợp khớp với phím tắt của Gdra thì bị chặn, không tới app đang mở.
+  - Sau khi chặn Win+phím hoặc Alt+phím, gửi phím 0xE8 bằng `SendInput` để thả Win không mở Start và thả Alt không chọn thanh menu.
+  - Hook chỉ so phím với các phím tắt của Gdra, không lưu hay ghi log phím nào.
+- **Ghi phím tắt:** hộp "Phím tắt kích hoạt" lấy phím từ hook. Phím mở vòng khi kéo giờ cũng ghi bằng cách nhấn phím (nhận mọi phím trừ Esc), không còn chọn từ danh sách. Ô hiển thị phím có chiều cao cố định.
+- **Nền kính mờ (Acrylic)** (Cài đặt › Giao diện):
+  - Dùng nền Acrylic sẵn có của Windows 11 (`DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`), phủ thêm một lớp màu có độ đục chỉnh được 60–95 %.
+  - Tự về nền đặc khi cửa sổ không được chọn.
+  - Không tự làm mờ trong app và không dùng lớp nhiễu.
+  - Windows từ chối thì giữ nền đặc.
+  - Chưa chỉnh được độ mờ: cần DirectComposition.

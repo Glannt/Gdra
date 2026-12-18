@@ -31,13 +31,25 @@ static SHARED: OnceLock<Shared> = OnceLock::new();
 pub static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// Global shortcuts, in `Shortcut` order: Win32 MOD_* flags and virtual-key code; vk 0 = turned off.
 pub static HOTKEYS: [(AtomicU32, AtomicU32); SHORTCUTS] = [const { (AtomicU32::new(0), AtomicU32::new(0)) }; SHORTCUTS];
-/// False when that shortcut could not be registered (another app owns it).
-pub static HOTKEY_OK: [AtomicBool; SHORTCUTS] = [const { AtomicBool::new(true) }; SHORTCUTS];
 /// Key that opens the wheel (and switches its mode) while files are dragged. Default Shift.
 pub static TRIGGER_VK: AtomicU32 = AtomicU32::new(0x10);
+/// What the keyboard hook records for the Settings dialog: 0 = nothing, 1 = a combination (modifiers + one key),
+/// 2 = any single key (the drag trigger).
+pub static RECORDING: AtomicU32 = AtomicU32::new(0);
+/// Last recorded key, packed as `(mods << 16 | vk) + 1`; 0 = none yet.
+static RECORDED: AtomicU32 = AtomicU32::new(0);
+
+/// Starts (mode 1 or 2) or stops (0) recording keys for the shortcut dialog. While recording, the keys pressed go to
+/// the dialog only, and no Gdra shortcut fires.
+pub fn record(mode: u32) { RECORDED.store(0, Ordering::Relaxed); RECORDING.store(mode, Ordering::Relaxed); }
+/// The key or combination pressed since the last call, as (MOD_* flags, virtual key).
+pub fn take_recorded() -> Option<(u32, u32)> {
+    let v = RECORDED.swap(0, Ordering::Relaxed);
+    (v != 0).then(|| ((v - 1) >> 16, (v - 1) & 0xFFFF))
+}
 
 pub const SHORTCUTS: usize = 4;
-/// What each global shortcut does; the index is its RegisterHotKey id - 1.
+/// What each global shortcut does, in the order of `HOTKEYS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortcut { WheelForSelection = 0, PasteClipboard = 1, TogglePause = 2, OpenSettings = 3 }
 impl Shortcut {
@@ -59,7 +71,7 @@ mod win {
         Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         System::{Threading::GetCurrentThreadId, DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, LibraryLoader::GetModuleHandleW, Ole::CF_HDROP, Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE}},
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON},
             Shell::{DragQueryFileW, HDROP},
             WindowsAndMessaging::*,
         },
@@ -97,16 +109,16 @@ mod win {
         listen_for_second_launch();
         std::thread::Builder::new().name("gdra-input".into()).spawn(|| unsafe {
             let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), GetModuleHandleW(std::ptr::null()), 0);
+            let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), GetModuleHandleW(std::ptr::null()), 0);
             INPUT_THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
-            register_hotkeys();
             let _tray = tray(); // must live on a thread with a message loop
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                if msg.message == WM_APP_HOTKEY { register_hotkeys(); continue; }
-                if msg.message == WM_HOTKEY && msg.wParam == 2 { send(Signal::PasteClipboard(explorer_folder())); }
-                if msg.message == WM_HOTKEY && msg.wParam == 3 { send(Signal::TogglePause); }
-                if msg.message == WM_HOTKEY && msg.wParam == 4 { send(Signal::ShowPage(4)); }
-                if msg.message == WM_HOTKEY && msg.wParam == 1 && !paused_now() {
+                // The keyboard hook only posts which shortcut fired; the slow work (COM, clipboard) runs here.
+                if msg.message == WM_APP_SHORTCUT && msg.wParam == 1 { send(Signal::PasteClipboard(explorer_folder())); }
+                if msg.message == WM_APP_SHORTCUT && msg.wParam == 2 { send(Signal::TogglePause); }
+                if msg.message == WM_APP_SHORTCUT && msg.wParam == 3 { send(Signal::ShowPage(4)); }
+                if msg.message == WM_APP_SHORTCUT && msg.wParam == 0 && !paused_now() {
                     let (x, y) = cursor();
                     let files = explorer_selection().unwrap_or_else(clipboard_files);
                     WHEEL_OPEN.store(true, Ordering::Relaxed);
@@ -117,28 +129,76 @@ mod win {
                 DispatchMessageW(&msg);
             }
             if !hook.is_null() { UnhookWindowsHookEx(hook); }
+            if !keys.is_null() { UnhookWindowsHookEx(keys); }
         }).expect("input thread");
     }
 
-    const WM_APP_HOTKEY: u32 = WM_APP + 1;
+    const WM_APP_SHORTCUT: u32 = WM_APP + 2;
+    /// Virtual key of the shortcut key being held, so auto-repeat fires nothing and its release is swallowed too.
+    static HELD: AtomicU32 = AtomicU32::new(0);
 
-    fn register_hotkeys() {
-        for (i, (m, k)) in HOTKEYS.iter().enumerate() {
-            let id = i as i32 + 1;
-            let (mods, vk) = (m.load(Ordering::Relaxed), k.load(Ordering::Relaxed));
-            unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
-            let ok = vk == 0 || unsafe { RegisterHotKey(std::ptr::null_mut(), id, mods as HOT_KEY_MODIFIERS | MOD_NOREPEAT, vk) } != 0;
-            HOTKEY_OK[i].store(ok, Ordering::Relaxed);
-            if !ok { log("a shortcut is taken by another app"); }
-        }
-    }
-
-    /// Sets every shortcut (MOD_* flags, virtual-key; vk 0 = off) and re-registers them. `HOTKEY_OK` tells shortly
-    /// after whether each one was free.
+    /// Stores the shortcuts (MOD_* flags, virtual key; vk 0 = off). The keyboard hook reads them on every key.
     pub fn set_hotkeys(keys: &[(u32, u32); SHORTCUTS]) {
         for (s, (m, k)) in HOTKEYS.iter().zip(keys) { s.0.store(*m, Ordering::Relaxed); s.1.store(*k, Ordering::Relaxed); }
-        let t = INPUT_THREAD.load(Ordering::Relaxed);
-        if t != 0 { unsafe { PostThreadMessageW(t, WM_APP_HOTKEY, 0, 0) }; }
+    }
+
+    /// Left/right variants as the generic key, so a shortcut recorded with either Ctrl matches both.
+    fn generic(vk: u32) -> u32 {
+        match vk { 0xA0 | 0xA1 => 0x10, 0xA2 | 0xA3 => 0x11, 0xA4 | 0xA5 => 0x12, 0x5C => 0x5B, v => v }
+    }
+    fn is_modifier(vk: u32) -> bool { matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B) }
+    /// MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8, from the keys held right now.
+    fn held_mods() -> u32 {
+        (down(0x12) as u32) | (down(0x11) as u32) << 1 | (down(0x10) as u32) << 2 | ((down(0x5B) || down(0x5C)) as u32) << 3
+    }
+
+    /// Like PowerToys: after swallowing Win+key or Alt+key, send an unassigned key (0xE8) so releasing Win does not
+    /// open Start and releasing Alt does not focus the menu bar.
+    fn mask_modifier_release(mods: u32) {
+        if mods & 0x9 == 0 { return; }
+        let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: 0xE8, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+        let inputs = [key(0), key(KEYEVENTF_KEYUP)];
+        unsafe { SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    }
+
+    /// WH_KEYBOARD_LL, as PowerToys Keyboard Manager: any combination works, even ones another app registered.
+    /// Only compares each key with Gdra's shortcuts; nothing is stored or logged. Must stay fast: Windows removes
+    /// a slow low-level hook.
+    unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            let k = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
+            let vk = generic(k.vkCode);
+            let pressed = matches!(wp as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if k.flags & LLKHF_INJECTED == 0 && vk != VK_ESCAPE as u32 {
+                if pressed {
+                    let mods = held_mods();
+                    match RECORDING.load(Ordering::Relaxed) {
+                        2 => { RECORDED.store(vk + 1, Ordering::Relaxed); return 1; }
+                        1 if !is_modifier(vk) => {
+                            RECORDED.store((mods << 16 | vk) + 1, Ordering::Relaxed);
+                            mask_modifier_release(mods);
+                            return 1;
+                        }
+                        0 if !is_modifier(vk) => {
+                            let hit = HOTKEYS.iter().position(|(m, v)| v.load(Ordering::Relaxed) == vk && m.load(Ordering::Relaxed) == mods);
+                            if let Some(i) = hit.filter(|&i| i != 0 || !paused_now()) {
+                                if HELD.swap(vk, Ordering::Relaxed) != vk {
+                                    let t = INPUT_THREAD.load(Ordering::Relaxed);
+                                    unsafe { PostThreadMessageW(t, WM_APP_SHORTCUT, i, 0) };
+                                    mask_modifier_release(mods);
+                                }
+                                return 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if vk == HELD.load(Ordering::Relaxed) {
+                    HELD.store(0, Ordering::Relaxed);
+                    return 1;
+                }
+            }
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wp, lp) }
     }
 
     fn paused_now() -> bool { SHARED.get().is_some_and(|s| s.paused.load(Ordering::Relaxed)) }
@@ -597,3 +657,24 @@ mod clip_tests {
         for cut in 0..b.len() { assert!(super::dib_to_rgba(&b[..cut]).is_none()); }
     }
 }
+
+/// Turns the Windows 11 Acrylic backdrop (DWMSBT_TRANSIENTWINDOW) of the main window on or off. DWM blurs what is
+/// behind the window itself, so the app keeps no copy of the screen. False when Windows refuses (Windows 10,
+/// Windows 11 before 22H2).
+#[cfg(windows)]
+pub fn set_backdrop(frame: &eframe::Frame, on: bool, dark: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let Ok(h) = frame.window_handle() else { return false };
+    let RawWindowHandle::Win32(w) = h.as_raw() else { return false };
+    let hwnd = w.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    let dark = dark as i32;
+    let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+    unsafe {
+        // Dark mode tints the Acrylic dark; without it the blur is light under a dark UI.
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&dark as *const i32).cast(), 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, (&kind as *const i32).cast(), 4) == 0
+    }
+}
+#[cfg(not(windows))]
+pub fn set_backdrop(_: &eframe::Frame, _: bool, _: bool) -> bool { false }
