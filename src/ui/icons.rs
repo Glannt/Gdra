@@ -12,8 +12,8 @@ icons! {
     zap => "zap.svg", shield => "shield.svg", settings => "settings.svg", archive => "archive.svg", edit => "edit.svg",
     upload => "upload.svg", logo => "logo.svg", sliders => "sliders.svg", eye => "eye.svg",
     download => "download.svg", folder => "folder.svg", info => "info.svg", close => "close.svg",
-    trash => "trash.svg", handle => "handle.svg", link => "link.svg",
-    moon => "moon.svg", sun => "sun.svg", monitor => "monitor.svg", globe => "globe.svg",
+    trash => "trash.svg", handle => "handle.svg", grip => "grip.svg", link => "link.svg",
+    moon => "moon.svg", sun => "sun.svg", monitor => "monitor.svg",
 }
 
 /// The app icon (window, taskbar, tray) as RGBA pixels, rendered from `assets/app.svg` at `size` × `size`.

@@ -17,6 +17,15 @@ const OUTER: f32 = 176.0;
 pub static DWELL_MS: AtomicU32 = AtomicU32::new(1000);
 /// Operation ids the user removed from the wheel (Settings › Wheel, SPEC S14).
 pub static HIDDEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Operation ids in the order the user dragged them to (Settings › Wheel); ids not listed keep the built-in order after.
+pub static ORDER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// `ops` in the user's order. Stable, so operations the user never moved keep their registry order.
+pub fn ordered(mut ops: Vec<Descriptor>) -> Vec<Descriptor> {
+    let order = ORDER.lock().map(|o| o.clone()).unwrap_or_default();
+    ops.sort_by_key(|d| order.iter().position(|o| o == d.id).unwrap_or(usize::MAX));
+    ops
+}
 const OPEN_ANIM: f32 = 0.18;
 const SWITCH_ANIM: f32 = 0.24;
 
@@ -94,7 +103,7 @@ impl Entry {
 pub fn entries(mode: Mode, ctx: Option<&FileContext>) -> Vec<Entry> {
     let ops: Vec<Descriptor> = match ctx { Some(c) => registry::available(mode, c), None => registry::all().into_iter().filter(|d| d.mode == mode).collect() };
     let hidden = HIDDEN.lock().map(|h| h.clone()).unwrap_or_default();
-    let ops: Vec<Descriptor> = ops.into_iter().filter(|d| !hidden.iter().any(|h| h == d.id)).collect();
+    let ops = ordered(ops.into_iter().filter(|d| !hidden.iter().any(|h| h == d.id)).collect());
     let mut out: Vec<Entry> = Vec::new();
     for d in ops {
         match d.group {
@@ -338,7 +347,7 @@ fn slider_dots(ui: &egui::Ui, center: Pos2, count: usize, current: usize, reduce
 }
 
 /// Wheel settings kept between runs: hotkey (Win32 MOD_* flags + virtual key) and the hover delay.
-/// Default shortcuts, in `platform::Shortcut` order: Ctrl+Alt+Space, Ctrl+Alt+V, off, off.
+/// Default shortcuts, in `platform::HOTKEYS` order: Ctrl+Alt+Space, Ctrl+Alt+V, off, off.
 pub const DEFAULT_KEYS: [(u32, u32); platform::SHORTCUTS] = [(0x3, 0x20), (0x3, 0x56), (0, 0), (0, 0)];
 
 /// Shortcut and wheel settings kept between runs.
@@ -361,6 +370,7 @@ impl Prefs {
         for (slot, s) in keys.iter_mut().zip(saved.split(';')) { if let Some(k) = pair(s) { *slot = k; } }
         let trigger = get("trigger").parse().ok().filter(|t| (1..=0xFE).contains(t) && *t != 0x1B).unwrap_or(0x10);
         if let Ok(mut h) = HIDDEN.lock() { *h = get("wheel_hidden").split(',').filter(|s| !s.is_empty()).map(String::from).collect(); }
+        if let Ok(mut o) = ORDER.lock() { *o = get("wheel_order").split(',').filter(|s| !s.is_empty()).map(String::from).collect(); }
         let season = get("wheel_season").parse().ok().filter(|s| *s <= 5).unwrap_or(5);
         let p = Self { keys, trigger, dwell_ms: get("dwell_ms").parse().unwrap_or(1000).clamp(200, 2000), season, editing: None };
         p.apply();
@@ -372,6 +382,7 @@ impl Prefs {
         s.set_string("dwell_ms", self.dwell_ms.to_string());
         s.set_string("wheel_season", self.season.to_string());
         s.set_string("wheel_hidden", HIDDEN.lock().map(|h| h.join(",")).unwrap_or_default());
+        s.set_string("wheel_order", ORDER.lock().map(|o| o.join(",")).unwrap_or_default());
     }
     pub fn apply(&self) {
         platform::set_hotkeys(&self.keys);
@@ -483,5 +494,22 @@ mod tests {
     fn sector_mesh_indices_are_valid() {
         let m = sector(pos2(0.0, 0.0), 10.0, 20.0, 0.0, 1.0, Color32::WHITE);
         assert!(m.indices.iter().all(|i| (*i as usize) < m.vertices.len()));
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn user_order_first_then_registry_order() {
+        let ops: Vec<Descriptor> = registry::all().into_iter().filter(|d| d.mode == Mode::Convert).collect();
+        let (a, b) = (ops[0].id, ops[2].id);
+        *ORDER.lock().unwrap() = vec![b.to_string(), "gone.op".into(), a.to_string()];
+        let out = ordered(ops.clone());
+        *ORDER.lock().unwrap() = Vec::new();
+        assert_eq!((out[0].id, out[1].id), (b, a));
+        assert_eq!(out.len(), ops.len(), "nothing dropped");
+        assert_eq!(out[2].id, ops[1].id, "the rest keep their order");
     }
 }
