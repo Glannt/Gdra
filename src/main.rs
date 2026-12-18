@@ -1,6 +1,8 @@
 mod app;
+mod domain;
 mod engine;
 mod models;
+mod platform;
 mod security;
 mod state;
 mod ui;
@@ -13,16 +15,18 @@ fn main() -> eframe::Result {
         let file = args.next().map(std::path::PathBuf::from).unwrap_or_default();
         std::process::exit(security::sandbox::worker_main(&file));
     }
+    // SPEC FR-GEN-002: one resident instance; a second launch just exits (the first one is in the tray).
+    if !platform::first_instance() { return Ok(()); }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("PixelForge — Image Converter")
+            .with_title("Gdra")
             .with_inner_size([1320.0, 760.0])
             .with_min_inner_size([1000.0, 600.0]),
         persist_window: true,
         ..Default::default()
     };
     eframe::run_native(
-        "PixelForge", // stable app id: window state lives in %APPDATA%/PixelForge
+        "Gdra", // stable app id: window state lives in %APPDATA%/Gdra
         options,
         Box::new(|cc| Ok(Box::new(app::ImageConverterApp::new(cc)))),
     )

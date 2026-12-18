@@ -67,7 +67,7 @@ Parser **chỉ đọc**, không decode pixel, mọi độ dài đều kiểm bi�
   `<script`, `javascript:`, `onerror=`, `powershell`, `-EncodedCommand`, `cmd.exe /c`, `#!/bin/sh`, `MZ` trong text.
 - Entropy Shannon của từng khối metadata. > 7.5 bit/byte và dài > 4 KB → nghi dữ liệu mã hoá/nén giấu.
 - **Giai đoạn 2**: thay danh sách mẫu bằng **YARA** qua crate `yara-x` (Rust thuần, của VirusTotal).
-  Rule để trong `%APPDATA%\PixelForge\rules\*.yar`. Cập nhật rule không cần build lại app.
+  Rule để trong `%APPDATA%\Gdra\rules\*.yar`. Cập nhật rule không cần build lại app.
 
 ### 3.5 Giới hạn tài nguyên (T5)
 Kiểm **trước khi decode**, chỉ từ header:
@@ -156,7 +156,7 @@ Bước 7 tốn thời gian. Nó chỉ chạy khi bước 1–6 có điểm > 0,
 
 ## 6. Hành động với file
 
-- **Cách ly**: chuyển file vào `%APPDATA%\PixelForge\quarantine\<sha256>.bin`, đổi đuôi để không chạy được.
+- **Cách ly**: chuyển file vào `%APPDATA%\Gdra\quarantine\<sha256>.bin`, đổi đuôi để không chạy được.
   Ghi kèm `.json` chứa đường dẫn gốc, thời gian và lý do. Có nút **Khôi phục**.
   **Không xoá vĩnh viễn** từ app.
 - **Làm sạch (CDR)**: dùng pipeline hiện có. Decode ra pixel rồi encode lại, không giữ metadata.
@@ -284,8 +284,8 @@ Các ca độc hại giả đã vá, mỗi ca có test hồi quy (`sweep_false_p
 - Icon Visual Studio: tài liệu OLE nguồn trong chunk riêng. Chữ ký OLE/CAB/LNK/RTF giờ không tính khi nằm giữa dữ liệu.
 
 ### 12.7 Vị trí lưu
-- Khu cách ly: `%APPDATA%\PixelForge\data\quarantine\`. Mỗi file có `<id>.quarantined` (nội dung gốc) và `<id>.txt` (đường dẫn gốc, thời gian, SHA-256, lý do).
-- Blocklist: `%APPDATA%\PixelForge\data\blocklist.txt`, mỗi dòng một SHA-256, `#` là chú thích.
+- Khu cách ly: `%APPDATA%\Gdra\data\quarantine\`. Mỗi file có `<id>.quarantined` (nội dung gốc) và `<id>.txt` (đường dẫn gốc, thời gian, SHA-256, lý do).
+- Blocklist: `%APPDATA%\Gdra\data\blocklist.txt`, mỗi dòng một SHA-256, `#` là chú thích.
 
 ### 12.8 Rủi ro còn lại
 - Quét theo mẫu: payload được mã hoá hoặc làm rối kỹ (không còn `<?php`, `eval(`) sẽ lọt. Lớp entropy chỉ gợi ý (+10).
