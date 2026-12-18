@@ -1,0 +1,52 @@
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat { Same, Jpeg, Png, WebP, Avif, Bmp, Tiff, Gif, Ico, Tga, Qoi }
+impl OutputFormat {
+    /// Every format the converter can write (`Same` excluded).
+    pub const ALL: [Self; 10] = [Self::Jpeg, Self::Png, Self::WebP, Self::Avif, Self::Bmp, Self::Tiff, Self::Gif, Self::Ico, Self::Tga, Self::Qoi];
+    pub fn extension(self) -> &'static str {
+        match self { Self::Same => "", Self::Jpeg => "jpg", Self::Png => "png", Self::WebP => "webp", Self::Avif => "avif", Self::Bmp => "bmp",
+            Self::Tiff => "tiff", Self::Gif => "gif", Self::Ico => "ico", Self::Tga => "tga", Self::Qoi => "qoi" }
+    }
+    pub fn label(self) -> &'static str {
+        match self { Self::Same => "=", Self::Jpeg => "JPG", Self::Png => "PNG", Self::WebP => "WebP", Self::Avif => "AVIF", Self::Bmp => "BMP",
+            Self::Tiff => "TIFF", Self::Gif => "GIF", Self::Ico => "ICO", Self::Tga => "TGA", Self::Qoi => "QOI" }
+    }
+    /// Formats where the quality setting changes the output.
+    pub fn lossy(self) -> bool { matches!(self, Self::Jpeg | Self::WebP | Self::Avif) }
+    /// Format of an input file by extension (what `Same` resolves to); unknown falls back to PNG.
+    pub fn of_path(path: &std::path::Path) -> Self {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        match ext.as_str() { "jpg" | "jpeg" => Self::Jpeg, "tif" => Self::Tiff, e => Self::ALL.into_iter().find(|f| f.extension() == e).unwrap_or(Self::Png) }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConversionSettings {
+    pub format: OutputFormat,
+    pub quality: u8,
+    pub avif_speed: u8,
+    pub output_dir: Option<PathBuf>,
+    pub overwrite: bool,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    pub compression: Compression,
+}
+
+impl Default for ConversionSettings {
+    fn default() -> Self {
+        Self { format: OutputFormat::Same, quality: 85, avif_speed: 6,
+            output_dir: None, overwrite: false, max_width: None, max_height: None, compression: Compression::Balanced }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    /// Encode once at the chosen quality (fast).
+    Balanced,
+    /// Slowest encoder effort; WebP also tries lossless and keeps the smaller file.
+    Smallest,
+    /// Highest quality whose output fits in this many KB (quality 1 if none fits).
+    TargetKb(u32),
+}

@@ -1,0 +1,217 @@
+use crate::ui::i18n::tr;
+use std::{path::{Path, PathBuf}, sync::mpsc::TryRecvError};
+use crate::{security::{self, quarantine, Verdict}, engine::worker::{self, ConversionTask, WorkerEvent}, models::{conversion::{ConversionSettings, OutputFormat}, image_file::{FileStatus, ImageFile}}};
+
+pub struct AppState {
+    pub files: Vec<ImageFile>, pub settings: ConversionSettings,
+    pub output_dir_text: String, pub is_running: bool, pub completed: usize,
+    pub failed: usize, pub skipped: usize, pub job_total: usize,
+    pub selected_index: Option<usize>, pub message: String,
+    pub recursive_scan: bool,
+    pub resize_enabled: bool, pub resize_w: u32, pub resize_h: u32, pub target_kb: u32,
+    /// Format picked on the Convert tab; restored when switching back to it.
+    pub convert_format: OutputFormat,
+    /// Scan every added image for hidden payloads before it reaches the queue.
+    pub auto_scan: bool,
+    pub scan_opts: security::Options,
+    pub quarantine_dir: PathBuf,
+    /// Files quarantined by the latest scans that the user has not decided about yet.
+    pub quarantine_prompt: Vec<quarantine::Entry>,
+    task: Option<ConversionTask>,
+    scans: Vec<std::sync::mpsc::Receiver<ScanResult>>,
+}
+impl Default for AppState {
+    fn default() -> Self { Self { files: vec![], settings: ConversionSettings::default(), output_dir_text: String::new(),
+        is_running: false, completed: 0, failed: 0, skipped: 0, job_total: 0, selected_index: None,
+        message: tr("Add images to begin", "Thêm ảnh để bắt đầu").into(), recursive_scan: true,
+        resize_enabled: false, resize_w: 1920, resize_h: 1080, target_kb: 200, convert_format: OutputFormat::WebP, task: None, scans: vec![],
+        auto_scan: true, scan_opts: security::Options { blocklist: std::sync::Arc::new(security::load_blocklist(&security::data_dir().join("blocklist.txt"))),
+            sandbox: std::env::current_exe().ok(), ..Default::default() },
+        quarantine_dir: security::data_dir().join("quarantine"), quarantine_prompt: vec![] } }
+}
+impl AppState {
+    /// Accepts any mix of files and folders; folders are scanned on a background thread, non-images are ignored.
+    /// Only file metadata is read (no decoding) so large folders import quickly.
+    pub fn add_paths(&mut self, paths: impl IntoIterator<Item=PathBuf>) {
+        let paths: Vec<PathBuf> = paths.into_iter().collect();
+        let recursive = self.recursive_scan;
+        let scan = self.auto_scan.then(|| (self.scan_opts.clone(), self.quarantine_dir.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut found, mut folders) = (Vec::new(), 0);
+            for path in paths {
+                if path.is_dir() { folders += 1; collect_dir(&path, recursive, &mut found); } else { found.push(path); }
+            }
+            let total = found.len();
+            let files: Vec<ImageFile> = found.into_iter().filter_map(ImageFile::from_path).collect();
+            let ignored = total - files.len();
+            let (files, quarantined) = match &scan { Some((opts, dir)) => security::triage(files, opts, dir), None => (files, vec![]) };
+            let _ = tx.send(ScanResult { ignored, files, folders, quarantined, reports: vec![] });
+        });
+        self.scans.push(rx);
+        self.message = tr("Scanning…", "Đang quét…").into();
+    }
+    pub fn is_scanning(&self) -> bool { !self.scans.is_empty() }
+    fn merge_scans(&mut self) {
+        let mut done = Vec::new();
+        self.scans.retain(|rx| match rx.try_recv() {
+            Ok(r) => { done.push(r); false }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
+        });
+        for r in done {
+            let rescan = !r.reports.is_empty();
+            for (path, report) in r.reports { if let Some(f) = self.files.iter_mut().find(|f| f.path == path) { f.scan = Some(report); } }
+            if !r.quarantined.is_empty() {
+                self.files.retain(|f| !r.quarantined.iter().any(|q| q.original == f.path));
+                self.selected_index = None; // indices shifted
+            }
+            let mut added = 0;
+            for file in r.files {
+                if !self.files.iter().any(|f| f.path == file.path) { self.files.push(file); added += 1; }
+            }
+            // A single dropped image is previewed right away; a batch waits for the user to pick one.
+            if added == 1 && r.folders == 0 && self.selected_index.is_none() { self.selected_index = Some(self.files.len() - 1); }
+            let mut msg = format!("{} {added} {}", tr("Added", "Đã thêm"), tr("image(s)", "ảnh"));
+            if r.folders > 0 { msg += &format!(" {} {} {}", tr("from", "từ"), r.folders, tr("folder(s)", "thư mục")); }
+            if r.ignored > 0 { msg += &format!(", {} {} {}", tr("ignored", "bỏ qua"), r.ignored, tr("non-image file(s)", "file không phải ảnh")); }
+            if !r.quarantined.is_empty() { msg += &format!(" · {} {} {}", tr("quarantined", "đã cách ly"), r.quarantined.len(), tr("dangerous file(s)", "file nguy hiểm")); }
+            if !rescan || !r.quarantined.is_empty() { self.message = msg; } else { self.message = tr("Scan finished", "Quét xong").into(); }
+            self.quarantine_prompt.extend(r.quarantined);
+        }
+    }
+    pub fn remove_file(&mut self, index: usize) {
+        if self.is_running || index >= self.files.len() { return; }
+        self.files.remove(index);
+        self.selected_index = match self.selected_index {
+            Some(s) if s == index => None,
+            Some(s) if s > index => Some(s - 1),
+            other => other,
+        };
+    }
+    pub fn clear(&mut self) { if !self.is_running { self.files.clear(); self.selected_index = None; self.message = tr("Queue cleared", "Đã xoá hàng chờ").into(); } }
+    pub fn selected(&self) -> Option<&ImageFile> { self.selected_index.and_then(|i| self.files.get(i)) }
+    pub fn total_input_bytes(&self) -> u64 { self.files.iter().map(|f| f.size_bytes).sum() }
+    pub fn total_output_bytes(&self) -> u64 { self.files.iter().filter_map(|f| f.output_size).sum() }
+    /// Settings exactly as a conversion job will use them (output folder and resize applied).
+    pub fn effective_settings(&self) -> ConversionSettings {
+        let mut s = self.settings.clone();
+        let dir = self.output_dir_text.trim();
+        s.output_dir = (!dir.is_empty()).then(|| PathBuf::from(dir));
+        (s.max_width, s.max_height) = if self.resize_enabled { (Some(self.resize_w), Some(self.resize_h)) } else { (None, None) };
+        s
+    }
+    pub fn start(&mut self) { let paths = self.files.iter().filter(|f| !is_blocked(f)).map(|f| f.path.clone()).collect(); self.start_paths(paths); }
+    pub fn start_selected(&mut self) { if let Some(f) = self.selected().filter(|f| !is_blocked(f)) { let p = vec![f.path.clone()]; self.start_paths(p); } }
+    fn start_paths(&mut self, paths: Vec<PathBuf>) {
+        if self.is_running || paths.is_empty() { return; }
+        self.completed=0; self.failed=0; self.skipped=0; self.job_total=paths.len();
+        for f in self.files.iter_mut().filter(|f| paths.contains(&f.path)) { f.status=FileStatus::Queued; f.output_size=None; f.output_path=None; }
+        let workers=std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+        self.task=Some(worker::start(paths,self.effective_settings(),workers));
+        self.is_running=true; self.message=tr("Compression started", "Bắt đầu nén").into();
+    }
+    pub fn progress(&self) -> f32 { (self.completed + self.failed + self.skipped) as f32 / self.job_total.max(1) as f32 }
+    /// Folder of the most relevant finished output: the selected file's, else any.
+    pub fn output_folder(&self) -> Option<PathBuf> {
+        self.selected().and_then(|f| f.output_path.as_ref())
+            .or_else(|| self.files.iter().find_map(|f| f.output_path.as_ref()))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+    }
+    pub fn cancel(&mut self) { if let Some(task)=&self.task { task.cancel.store(true,std::sync::atomic::Ordering::Relaxed); } self.message=tr("Cancellation requested", "Đang huỷ").into(); }
+    pub fn poll(&mut self) {
+        self.merge_scans();
+        let mut events = Vec::new();
+        if let Some(task) = &self.task {
+            loop {
+                match task.receiver.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        } else {
+            return;
+        }
+
+        let mut done = false;
+        for event in events {
+            match event {
+                WorkerEvent::Started(path) => {
+                    if let Some(file) = self.files.iter_mut().find(|f| f.path == path) {
+                        file.status = FileStatus::Processing;
+                    }
+                }
+                WorkerEvent::Skipped(path) => {
+                    if let Some(file) = self.files.iter_mut().find(|f| f.path == path) {
+                        file.status = FileStatus::Skipped(tr("Cancelled", "Đã huỷ").into());
+                        self.skipped += 1;
+                    }
+                }
+                WorkerEvent::Finished { input, result } => {
+                    if let Some(file) = self.files.iter_mut().find(|f| f.path == input) {
+                        match result {
+                            Ok(result) => {
+                                file.status = FileStatus::Completed;
+                                file.output_size = Some(result.output_bytes);
+                                file.output_path = Some(result.output_path);
+                                self.completed += 1;
+                            }
+                            Err(error) => {
+                                file.status = FileStatus::Failed(error);
+                                self.failed += 1;
+                            }
+                        }
+                    }
+                }
+                WorkerEvent::AllDone => done = true,
+            }
+        }
+
+        if done {
+            self.is_running = false;
+            self.task = None;
+            self.message = format!(
+                "{}: {} {}, {} {}, {} {}", tr("Finished", "Hoàn tất"), self.completed, tr("succeeded", "thành công"),
+                self.failed, tr("failed", "lỗi"), self.skipped, tr("skipped", "bỏ qua")
+            );
+        }
+    }
+    pub fn set_format(&mut self, format: OutputFormat) { self.settings.format=format; if format!=OutputFormat::Same { self.convert_format=format; } }
+}
+
+struct ScanResult { files: Vec<ImageFile>, folders: usize, ignored: usize, quarantined: Vec<quarantine::Entry>, reports: Vec<(PathBuf, security::ScanReport)> }
+
+fn collect_dir(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue; };
+        if kind.is_dir() && recursive { collect_dir(&path, recursive, out); }
+        else if kind.is_file() { out.push(path); }
+    }
+}
+
+fn is_blocked(f: &ImageFile) -> bool { f.scan.as_ref().is_some_and(|s| s.verdict == Verdict::Malicious) }
+
+impl AppState {
+    /// Re-scans the whole queue in the background (e.g. after turning auto-scan or an antivirus on).
+    pub fn rescan(&mut self) {
+        if self.is_running || self.files.is_empty() { return; }
+        let files: Vec<ImageFile> = self.files.clone();
+        let (opts, dir) = (self.scan_opts.clone(), self.quarantine_dir.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (kept, quarantined) = security::triage(files, &opts, &dir);
+            let reports = kept.into_iter().filter_map(|f| Some((f.path, f.scan?))).collect();
+            let _ = tx.send(ScanResult { files: vec![], folders: 0, ignored: 0, quarantined, reports });
+        });
+        self.scans.push(rx);
+        self.message = tr("Scanning…", "Đang quét…").into();
+    }
+    pub fn restore(&mut self, entry: &quarantine::Entry) -> anyhow::Result<()> {
+        quarantine::restore(entry)?;
+        self.message = format!("{} {}", tr("Restored", "Đã khôi phục"), entry.original.display());
+        Ok(())
+    }
+}
