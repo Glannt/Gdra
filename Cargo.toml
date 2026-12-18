@@ -1,6 +1,6 @@
 [package]
 name = "image-converter"
-version = "0.2.6"
+version = "0.3.0"
 edition = "2024"
 description = "Offline batch image compressor and converter"
 license = "MIT"
@@ -20,7 +20,7 @@ sha2 = "0.10"
 crc32fast = "1.5"
 miniz_oxide = "0.8"
 memchr = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tray-icon = "0.21"
 
 

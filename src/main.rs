@@ -13,8 +13,8 @@ fn main() -> eframe::Result {
         std::process::exit(security::sandbox::worker_main(&file));
     }
     // SPEC FR-GEN-002: one resident instance; a second launch just exits (the first one is in the tray).
-    // Debug demo runs (GDRA_DEMO_*) sit beside a real instance and install no hooks.
-    let demo = cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some();
+    // Isolated runs (debug demos, `--isolated` for measuring) sit beside a real instance: no hooks, no saving.
+    let demo = platform::isolated();
     if !demo && !platform::first_instance() { return Ok(()); }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -24,7 +24,7 @@ fn main() -> eframe::Result {
             .with_icon(std::sync::Arc::new(eframe::egui::IconData { rgba: ui::icons::app_icon_rgba(64).unwrap_or_default(), width: 64, height: 64 }))
             .with_decorations(false) // Gdra draws its own title bar (components/title_bar.rs)
             .with_transparent(true), // lets the Acrylic backdrop show through (Settings › Appearance)
-        persist_window: true,
+        persist_window: !demo,
         ..Default::default()
     };
     eframe::run_native(
@@ -33,3 +33,4 @@ fn main() -> eframe::Result {
         Box::new(|cc| Ok(Box::new(app::ImageConverterApp::new(cc)))),
     )
 }
+

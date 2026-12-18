@@ -1,0 +1,62 @@
+# Changelog
+
+Gdra uses semantic versioning while it is 0.x:
+- A patch release (0.0.1) has a few fixes or small features.
+- A minor release (0.1.0) has a large feature or a new or reworked module.
+
+## v0.3.0 (first public release)
+
+### Added
+- File kinds are detected from the file contents, not the name. For example, a PDF renamed `.jpg` is treated as a PDF, so image operations are not offered for it.
+- Jobs show Waiting → Checking files → Running.
+  - Jobs run one at a time.
+  - A file that was deleted or replaced after you picked it is reported and left untouched.
+- Jobs page: "Retry failed" runs only the items that failed.
+- Gdra gives unused memory back to Windows after start-up, when hidden or minimized, and after work. Typical use is under 30 MB.
+
+### Security
+- `zip` updated to 9.x. This clears RUSTSEC-2026-0367/0368/0369/0429/0545/0548. Gdra's own extraction never used the affected `extract` functions: it refuses unsafe paths, skips links, and caps size and entry count.
+- Snap Layouts window procedure is installed in a race-free order.
+
+### Known limitations
+- The executable is not code-signed. Windows SmartScreen may warn on first run.
+- Windows only (x64).
+- Multi-page TIFF: only the first page is converted.
+- Global keys are not seen while an elevated (administrator) app is in front.
+
+## v0.2.6
+- Image test corpus: transparency, broken files, size bombs, bad ICC profiles, animated GIF, 16-bit input.
+- Fixed: 16-bit and grayscale images failed to convert to WebP.
+
+## v0.2.5
+- SVG input, drawn with resvg. No external files are read.
+- The scanner checks SVG for scripts, event handlers and entities.
+
+## v0.2.4
+- Compression presets: Web, Email, Archive, and your own.
+- Estimated output size is shown before compressing.
+
+## v0.2.3
+- EXIF orientation is applied, so phone photos come out upright.
+- The decoder is chosen from file contents.
+- JPG output puts transparent areas on white.
+
+## v0.2.2
+- Reorder wheel items by drag.
+- Editor preview.
+- Windows 11 Snap Layouts on the maximize button.
+
+## v0.2.1
+- App and .exe icon.
+- Seasonal look follows the local month and region.
+- Notifications switch.
+
+## v0.2.0
+- Low-level keyboard hook with recorded keys.
+- Acrylic backdrop.
+- Own title bar.
+- Seasonal wheel.
+
+## v0.1.0 – v0.1.5
+- Offline image converter and compressor with an image threat scanner.
+- Resident radial wheel, file actions, global shortcuts, clipboard to file, image editor.

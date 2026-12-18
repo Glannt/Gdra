@@ -92,8 +92,8 @@ fn zip_and_copy_folder() {
     let id = jobs.submit(op("action.zip"), &FileContext::new([d.join("f"), d.join("p.png")]), None, String::new());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
     let z = zip::ZipArchive::new(std::fs::File::open(d.join("Archive.zip")).unwrap()).unwrap();
-    let names: Vec<_> = z.file_names().collect();
-    assert!(names.contains(&"f/x.txt") && names.contains(&"p.png"), "{names:?}");
+    let names: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
+    assert!(names.iter().any(|n| n == "f/x.txt") && names.iter().any(|n| n == "p.png"), "{names:?}");
     let out = dir("copy-dst");
     let id = jobs.submit(op("action.copy_to"), &FileContext::new([d.join("f")]), Some(out.clone()), String::new());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
