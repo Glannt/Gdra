@@ -7,6 +7,8 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(10);
 
 fn status(s: Status) -> (&'static str, Color32) {
     match s {
+        Status::Queued => (tr("Waiting", "Đang chờ"), theme::fg_muted()),
+        Status::Validating => (tr("Checking files", "Đang kiểm tra file"), theme::warning()),
         Status::Running => (tr("Running", "Đang chạy"), theme::warning()),
         Status::Succeeded => (tr("Done", "Xong"), theme::accent_text()),
         Status::Partial => (tr("Partly done", "Xong một phần"), theme::warning()),
@@ -25,8 +27,9 @@ pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
             "Chưa có tác vụ. Trong Explorer, kéo một file rồi bấm Shift."), 14.0)); });
         return;
     }
-    let mut undo = None;
+    let (mut undo, mut retry) = (None, None);
     for job in jobs.list.iter().rev() {
+        let failed = jobs.retryable(job.id).len();
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(theme::bold(pick(job.descriptor.label.0, job.descriptor.label.1), 15.0)).on_hover_text(job.descriptor.id);
@@ -35,14 +38,15 @@ pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
                 let ok = job.items.iter().filter(|i| i.output.is_ok()).count();
                 ui.label(theme::muted(format!("{ok}/{}", job.total), 13.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if job.status == Status::Running && widgets::secondary_button(ui, icons::close(), tr("Cancel", "Huỷ"), egui::vec2(90.0, 28.0), true).clicked() { job.cancel(); }
-                    if !job.undo.is_empty() && !job.undone && job.status != Status::Running
+                    if job.status.active() && widgets::secondary_button(ui, icons::close(), tr("Cancel", "Huỷ"), egui::vec2(90.0, 28.0), true).clicked() { job.cancel(); }
+                    if !job.undo.is_empty() && !job.undone && !job.status.active()
                         && widgets::secondary_button(ui, icons::trash(), tr("Undo", "Hoàn tác"), egui::vec2(110.0, 28.0), true).clicked() { undo = Some(job.id); }
+                    if failed > 0 && widgets::secondary_button(ui, icons::convert(), &format!("{} ({failed})", tr("Retry failed", "Thử lại lỗi")), egui::vec2(150.0, 28.0), true).clicked() { retry = Some(job.id); }
                     if let Some(out) = job.items.iter().find_map(|i| i.output.as_ref().ok())
                         && widgets::secondary_button(ui, icons::folder(), tr("Show", "Mở"), egui::vec2(80.0, 28.0), true).clicked() { utils::os::reveal(out); }
                 });
             });
-            if job.status == Status::Running { ui.add(egui::ProgressBar::new(job.progress()).desired_height(6.0)); }
+            if job.status.active() { ui.add(egui::ProgressBar::new(job.progress()).desired_height(6.0)); }
             if job.undone { ui.label(theme::muted(tr("Undone: results sent to the Recycle Bin", "Đã hoàn tác: kết quả đã vào Thùng rác"), 12.0)); }
             for item in job.items.iter().filter(|i| i.output.is_err()) {
                 let name = item.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -51,6 +55,7 @@ pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
         });
         ui.add_space(8.0);
     }
+    if let Some(id) = retry { jobs.retry(id); }
     if let Some(id) = undo { *notice = Some(undo_text(jobs.undo(id))); }
 }
 

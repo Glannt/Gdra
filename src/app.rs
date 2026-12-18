@@ -394,7 +394,7 @@ impl ImageConverterApp {
             }
             _ => {}
         }
-        if self.jobs.list.iter().any(|j| j.status == crate::domain::jobs::Status::Running) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        if self.jobs.list.iter().any(|j| j.status.active()) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
     }
 
     fn run_pick(&mut self, ctx: &egui::Context, pick: crate::ui::wheel::Pick) {
