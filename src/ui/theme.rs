@@ -44,6 +44,8 @@ pub fn warning() -> Color32 { mix(0xEBB24B, 0xB45309) }
 // Brand accent. Every accent colour in the app comes from these four tokens: change the brand here only.
 pub fn accent() -> Color32 { Color32::from_rgb(34, 163, 79) }
 pub fn accent_active() -> Color32 { mix(0x1E693A, 0x1F9447) }
+/// Background of a hovered neutral control.
+pub fn hover() -> Color32 { mix(0x3C3D44, 0xF0E3D6) }
 pub fn accent_soft() -> Color32 { mix(0x1C3A27, 0xDCF3E2) }
 pub fn accent_text() -> Color32 { mix(0x4ADE80, 0x15803D) }
 /// Text and icons drawn on an `accent` fill.
@@ -74,7 +76,7 @@ pub fn apply(ctx: &egui::Context) {
         w.corner_radius = CornerRadius::same(8);
         w.fg_stroke.color = fg();
     }
-    let hover = mix(0x3C3D44, 0xF0E3D6);
+    let hover = hover();
     v.widgets.noninteractive.bg_fill = surface();
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
     v.widgets.inactive.bg_fill = surface_alt();
@@ -83,6 +85,9 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.hovered.weak_bg_fill = hover;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, mix(0x5A5B62, 0xD8C8BA));
     v.widgets.active.bg_fill = accent();
+    // Hover and press change the background only; egui grows widgets by 1 px by default.
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.expansion = 0.0; }
+    v.widgets.hovered.bg_stroke = v.widgets.inactive.bg_stroke;
     v.window_corner_radius = CornerRadius::same(10);
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
