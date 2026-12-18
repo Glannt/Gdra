@@ -10,7 +10,7 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        widgets::icon(ui, icons::image(), 18.0, theme::accent_text());
+        widgets::icon(ui, icons::logo(), 18.0, theme::accent_text());
         ui.label(theme::bold("Gdra", 15.0));
     });
     ui.add_space(14.0);

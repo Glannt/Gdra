@@ -114,6 +114,8 @@ fn size_box(ui: &mut egui::Ui, label: &str, value: &mut u32, width: f32) {
 
 fn advanced(ui: &mut egui::Ui, state: &mut AppState) {
     ui.add_space(4.0);
+    // The quality slider above set slider_width to the full card; inside this indented box that would push the card wider.
+    ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(80.0);
     ui.label(theme::muted(tr("AVIF encode speed (lower = slower, smaller file)", "Tốc độ nén AVIF (thấp = chậm hơn, file nhỏ hơn)"), 11.0));
     ui.add(egui::Slider::new(&mut state.settings.avif_speed, 1..=10));
     ui.label(theme::muted(tr("Output folder", "Thư mục đầu ra"), 11.0));

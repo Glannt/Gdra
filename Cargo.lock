@@ -1633,6 +1633,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "raw-window-handle",
  "rayon",
+ "resvg",
  "rfd",
  "sha2",
  "sys-locale",

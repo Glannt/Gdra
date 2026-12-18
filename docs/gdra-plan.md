@@ -218,3 +218,24 @@ Test mới:
   - Hạt không lưu trạng thái: vị trí tính theo chỉ số và thời gian.
   - Khi bật giảm chuyển động thì chỉ giữ trang trí tĩnh.
   - "Theo tháng": tháng 2–4 xuân, 5–7 hạ, 8–10 thu, 11–1 đông.
+
+## Trạng thái (đợt 9: icon, mùa theo tháng, thông báo)
+
+- **Icon app:**
+  - `assets/app.svg`: logo mũi tên tải xuống màu trắng trên ô bo góc màu accent `#22A34F`.
+  - resvg vẽ icon này lúc chạy cho cửa sổ, taskbar và khay. Sidebar dùng `icons::logo`.
+- **Mùa "Tự động":** theo tháng trên đồng hồ máy (`GetLocalTime`): tháng 1–3 xuân, 4–6 hạ, 7–9 thu, 10–12 đông. Nếu vùng trong Windows ở Nam bán cầu (vĩ độ âm, theo `GetGeoInfoW`) thì đảo 6 tháng.
+- **Thông báo:** một công tắc ở Cài đặt › Chung bật/tắt mọi toast: kết quả tác vụ, copy, clipboard, tạm dừng.
+- **Panel "Tuỳ chọn nâng cao"** không còn làm cột Nén rộng ra.
+
+## Việc tiếp theo
+
+1. Icon cho file .exe trong Explorer: tạo `app.ico` và nhúng resource lúc build. Cần rc.exe hoặc llvm-rc.
+2. Wheel S14: đổi thứ tự các mục bằng kéo thả.
+3. Trình sửa ảnh S04: có ảnh xem trước trước khi áp dụng.
+4. S18: thử với clipboard thật (ảnh 16-bit, ảnh nén, HTML). Thêm lựa chọn định dạng (PNG/JPG/WebP).
+5. Hook bàn phím: kiểm với phím thật, gồm Win+phím, phím AltGr, bàn phím IME tiếng Việt (Unikey) và các app chạy quyền admin. Hook không thấy phím trong các app admin.
+6. Title bar: thêm Snap Layouts khi hover nút phóng to (trả `HTMAXBUTTON` trong `WM_NCHITTEST`, phải subclass cửa sổ).
+7. Acrylic: thử độ mờ trên máy thật, chỉnh độ đục cho chế độ sáng/tối. Cân nhắc Mica (`DWMSBT_MAINWINDOW`) làm lựa chọn nhẹ hơn.
+8. Gói phát hành: bản release, trình cài đặt (MSIX hoặc Inno Setup), ký số, tự cập nhật.
+9. Dọn cảnh báo dead code: `engine::decoder::inspect`, `ImageInfo`, `ConversionResult.width/height`, `Shortcut`.

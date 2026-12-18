@@ -1,0 +1,9 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Gdra app icon: the logo in white on a rounded accent tile (theme accent #22A34F), readable on light and dark taskbars. -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#22A34F"/>
+  <g transform="translate(128 128) scale(0.78) translate(-128 -128)">
+    <path d="M44 152V178C44 196.778 59.2223 212 78 212H178C196.778 212 212 196.778 212 178V152" stroke="#ffffff" stroke-width="24" stroke-linecap="round"/>
+    <path d="M128 42V132" stroke="#ffffff" stroke-width="24" stroke-linecap="round"/>
+    <path d="M88 96L128 136L168 96" stroke="#ffffff" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
