@@ -22,30 +22,30 @@ fn icon_button(src: ImageSource<'static>, text: &str, fg: Color32) -> egui::Butt
 
 pub fn primary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
     let size = compact(size);
-    let b = icon_button(src, text, Color32::WHITE).fill(theme::accent()).corner_radius(7).min_size(size);
-    sized(ui, size, enabled, b)
+    let b = icon_button(src, text, Color32::WHITE).corner_radius(7).min_size(size);
+    sized(ui, size, enabled, b, Fills { rest: theme::accent(), hover: theme::accent_active(), stroke: Stroke::NONE })
 }
 
 pub fn secondary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
     let size = compact(size);
-    let b = icon_button(src, text, theme::fg()).fill(theme::surface_alt())
-        .stroke(Stroke::new(1.0, theme::border())).corner_radius(7).min_size(size);
-    sized(ui, size, enabled, b)
+    let b = icon_button(src, text, theme::fg()).corner_radius(7).min_size(size);
+    sized(ui, size, enabled, b, Fills { rest: theme::surface_alt(), hover: theme::hover(), stroke: Stroke::new(1.0, theme::border()) })
 }
 
 /// Small square icon-only button.
 pub fn ghost_icon(ui: &mut Ui, src: ImageSource<'static>, tip: &str) -> Response {
     let b = egui::Button::image(egui::Image::new(src).fit_to_exact_size(Vec2::splat(14.0)).tint(theme::fg_muted()))
-        .fill(Color32::TRANSPARENT).corner_radius(6).min_size(Vec2::splat(26.0));
-    ui.add(b).on_hover_text(tip)
+        .corner_radius(6).min_size(Vec2::splat(26.0));
+    with_fills(ui, Fills { rest: Color32::TRANSPARENT, hover: theme::hover(), stroke: Stroke::NONE }, |ui| ui.add(b)).on_hover_text(tip)
 }
 
 /// Option chip: selected = dark green fill with green border.
 pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
     let (fill, stroke, color) = if selected { (theme::accent_soft(), theme::accent(), theme::accent_text()) }
         else { (theme::surface_alt(), theme::border(), theme::fg()) };
-    ui.add(egui::Button::new(theme::bold(text, 12.5).color(color)).fill(fill)
-        .stroke(Stroke::new(1.0, stroke)).corner_radius(6).min_size(egui::vec2(56.0, 28.0)))
+    let hover = if selected { fill } else { theme::hover() };
+    let b = egui::Button::new(theme::bold(text, 12.5).color(color)).corner_radius(6).min_size(egui::vec2(56.0, 28.0));
+    with_fills(ui, Fills { rest: fill, hover, stroke: Stroke::new(1.0, stroke) }, |ui| ui.add(b))
 }
 
 /// iOS-style switch.
@@ -94,6 +94,22 @@ mod tests {
 /// Compact desktop UI: no button taller than 30 px, whatever the caller asked for.
 fn compact(size: Vec2) -> Vec2 { egui::vec2(size.x, size.y.min(30.0)) }
 
-fn sized(ui: &mut Ui, size: Vec2, enabled: bool, b: egui::Button<'_>) -> Response {
-    ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| ui.add_enabled(enabled, b)).inner
+struct Fills { rest: Color32, hover: Color32, stroke: Stroke }
+
+/// Adds a button whose background is `rest`, and `hover` while hovered or pressed. Size and border never change.
+fn with_fills<R>(ui: &mut Ui, f: Fills, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (s, fill) in [(&mut w.inactive, f.rest), (&mut w.hovered, f.hover), (&mut w.active, f.hover)] {
+            s.weak_bg_fill = fill;
+            s.bg_fill = fill;
+            s.bg_stroke = f.stroke;
+            s.expansion = 0.0;
+        }
+        add(ui)
+    }).inner
+}
+
+fn sized(ui: &mut Ui, size: Vec2, enabled: bool, b: egui::Button<'_>, f: Fills) -> Response {
+    ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| with_fills(ui, f, |ui| ui.add_enabled(enabled, b))).inner
 }
