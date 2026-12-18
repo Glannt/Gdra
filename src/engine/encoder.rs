@@ -31,7 +31,13 @@ pub fn encode_bytes(image: &DynamicImage, settings: &ConversionSettings, quality
     let smallest = settings.compression == Compression::Smallest;
     match settings.format {
         OutputFormat::WebP => {
-            let encoder = webp::Encoder::from_image(image).map_err(|e| anyhow::anyhow!("{e}"))?;
+            // libwebp takes 8-bit RGB(A) only: 16-bit, grayscale and float images are flattened first.
+            let flat = match image {
+                DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => std::borrow::Cow::Borrowed(image),
+                _ if image.color().has_alpha() => std::borrow::Cow::Owned(DynamicImage::ImageRgba8(image.to_rgba8())),
+                _ => std::borrow::Cow::Owned(DynamicImage::ImageRgb8(image.to_rgb8())),
+            };
+            let encoder = webp::Encoder::from_image(&flat).map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut config = webp::WebPConfig::new().map_err(|_| anyhow::anyhow!("Cannot init WebP config"))?;
             config.quality = quality as f32;
             config.method = if smallest { 6 } else { 4 };
