@@ -10,7 +10,7 @@ const HEAD: f32 = 38.0;
 const PAD: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Choice { Open, Settings, Jobs, TogglePause, Exit }
+pub enum Choice { Open, Settings, Jobs, Guide, TogglePause, Exit }
 
 #[derive(Default)]
 pub struct TrayMenu { at: Option<(i32, i32)>, closed_at: Option<Instant> }
@@ -26,10 +26,11 @@ impl TrayMenu {
 
     pub fn show(&mut self, root: &egui::Context, paused: bool) -> Option<Choice> {
         let (x, y) = self.at?;
-        let rows: [(Choice, ImageSource<'static>, &str); 5] = [
+        let rows: [(Choice, ImageSource<'static>, &str); 6] = [
             (Choice::Open, icons::monitor(), tr("Open Gdra", "Mở Gdra")),
             (Choice::Settings, icons::settings(), tr("Settings", "Cài đặt")),
             (Choice::Jobs, icons::layers(), tr("Job history", "Lịch sử tác vụ")),
+            (Choice::Guide, icons::info(), tr("How to use", "Cách dùng")),
             // Only the action that applies now.
             (Choice::TogglePause, icons::zap(), if paused { tr("Resume wheel", "Bật lại vòng") } else { tr("Pause wheel", "Tạm dừng vòng") }),
             (Choice::Exit, icons::close(), tr("Exit", "Thoát")),

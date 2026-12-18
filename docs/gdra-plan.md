@@ -133,3 +133,22 @@ Test mới:
   - Riêng tư: chỉ xử lý cục bộ, thời gian giữ lịch sử, xoá lịch sử.
   - Nâng cao: thư mục dữ liệu, phiên bản.
 - **Chưa làm từ S15:** Input Lock, Focus Follows Mouse, Sleep in These Apps, đồng bộ cài đặt, kích thước wheel, độ tương phản cao, accent tuỳ chọn.
+
+## Trạng thái (đợt 5: P2 phần đầu)
+
+- **Giải nén .zip** (Actions → "Giải nén", chỉ hiện khi chọn file .zip; SPEC S09):
+  - Giải nén vào thư mục mới cạnh file, đặt tên theo file zip. Nếu tên đã có thì thêm (2), (3)…
+  - Giải nén vào thư mục tạm trước, xong mới đổi tên thành thư mục thật. Lỗi giữa chừng thì không để lại gì.
+  - Từ chối entry có `..`, ổ đĩa hoặc đường dẫn tuyệt đối (zip-slip). Bỏ qua symlink.
+  - Giới hạn 100 000 entry và 8 GB sau giải nén, đếm theo số byte ghi thật chứ không tin số ghi trong header.
+  - .7z, .rar, .tar chưa hỗ trợ.
+- **Thông tin file** (Actions → "Thông tin file", SPEC S11):
+  - Các mục: chung; hệ thống tệp (giờ UTC); ảnh (kích thước); metadata trong file (hãng máy, đời máy, ngày chụp, tác giả, có GPS hay không, cỡ khối EXIF).
+  - Mỗi dòng có nút copy giá trị.
+  - Giờ của hệ thống tệp và metadata trong file nằm ở hai mục riêng.
+- **Xoá metadata** (Tools, hoặc nút trong cửa sổ Thông tin file):
+  - Tạo file mới `-sạch` / `-clean` chỉ giữ điểm ảnh: bỏ EXIF, GPS, XMP, ICC và các khối chữ.
+  - JPEG được nén lại ở chất lượng 95.
+- **Hướng dẫn lần đầu** (SPEC S16): 4 bước. Mở lại được từ khay → "Cách dùng".
+- **Gom nhóm** Copy đường dẫn và Copy tên vào nhóm "Copy" cho vòng Actions đỡ chật.
+- **Chưa làm của P2:** S04 trình sửa ảnh, S14 tuỳ biến wheel, S18 clipboard (dán ảnh thành file).

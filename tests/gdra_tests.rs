@@ -131,3 +131,54 @@ fn history_survives_restart() {
     assert_eq!(again.list[0].status, Status::Succeeded);
     assert_eq!(again.list[0].items[0].output.as_ref().unwrap(), &d.join("h.bmp"));
 }
+
+fn make_zip(path: &PathBuf, entries: &[(&str, &[u8])]) {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, data) in entries {
+        z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(data).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+#[test]
+fn extract_into_new_folder_and_refuse_zip_slip() {
+    let d = dir("extract");
+    make_zip(&d.join("pack.zip"), &[("a.txt", b"PIXELFORGE-TEST"), ("sub/b.txt", b"x")]);
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    let id = jobs.submit(op("action.extract"), &FileContext::new([d.join("pack.zip")]), None, String::new());
+    assert_eq!(wait(&mut jobs, id), Status::Succeeded);
+    assert_eq!(std::fs::read(d.join("pack").join("a.txt")).unwrap(), b"PIXELFORGE-TEST");
+    assert!(d.join("pack").join("sub").join("b.txt").exists());
+
+    // An entry escaping the folder fails the job and leaves nothing behind (no temp folder, no escaped file).
+    make_zip(&d.join("evil.zip"), &[("ok.txt", b"1"), ("../escaped.txt", b"PIXELFORGE-TEST")]);
+    let id = jobs.submit(op("action.extract"), &FileContext::new([d.join("evil.zip")]), None, String::new());
+    assert_eq!(wait(&mut jobs, id), Status::Failed);
+    assert!(!d.join("escaped.txt").exists() && !d.join("evil").exists());
+    assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".gdra")));
+}
+
+#[test]
+fn remove_metadata_drops_exif() {
+    let d = dir("strip");
+    // JPEG with an APP1 Exif segment carrying a GPS pointer.
+    let mut jpg = Vec::new();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9])).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    let mut tiff = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x25\x88\x04\0\x01\0\0\0\0\0\0\0".to_vec();
+    tiff.extend_from_slice(&[0, 0, 0, 0]);
+    let mut seg = vec![0xFF, 0xE1];
+    seg.extend_from_slice(&((tiff.len() + 2) as u16).to_be_bytes());
+    seg.extend_from_slice(&tiff);
+    jpg.splice(2..2, seg);
+    std::fs::write(d.join("gps.jpg"), &jpg).unwrap();
+    let before = image_converter::domain::info::read(&d.join("gps.jpg"));
+    assert!(before.iter().any(|f| f.1 == "Location (GPS)" && f.2 == "Present"));
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    let id = jobs.submit(op("tool.image.strip_metadata"), &FileContext::new([d.join("gps.jpg")]), None, "clean".into());
+    assert_eq!(wait(&mut jobs, id), Status::Succeeded);
+    let after = image_converter::domain::info::read(&d.join("gps-clean.jpg"));
+    assert!(after.iter().any(|f| f.1 == "EXIF block" && f.2 == "None"), "{after:?}");
+    assert_eq!(std::fs::read(d.join("gps.jpg")).unwrap(), jpg, "original untouched");
+}

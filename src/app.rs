@@ -46,6 +46,9 @@ pub struct ImageConverterApp {
     /// Settings for the wheel: hotkey being recorded, hover delay.
     wheel_prefs: crate::ui::wheel::Prefs,
     general: pages::settings::General,
+    info: Option<crate::ui::info_window::InfoWindow>,
+    /// First-run guide (SPEC S16) still to show.
+    guide: bool,
     settings_tab: usize,
     /// Hide the window on the first frame (autostart `--minimized` or the "start minimized" setting).
     hide_on_start: bool,
@@ -85,15 +88,18 @@ impl ImageConverterApp {
             // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
             reduced_motion: get("wheel_motion_off") == "1",
             tray_menu: Default::default(), wheel_prefs: crate::ui::wheel::Prefs::load(&get("hotkey"), &get("dwell_ms")),
-            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false };
+            general: pages::settings::General::load(&get), settings_tab: 0, hide_on_start: false, info: None, guide: get("onboarded") != "1" };
         app.hide_on_start = app.general.start_minimized || std::env::args().any(|a| a == "--minimized");
-        app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64);
+        // Debug demo runs keep their jobs out of the real history file.
+        if !(cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) { app.jobs.load_history(security::data_dir().join("jobs.tsv"), app.general.history_days as u64); }
         app.apply_nav(get("tab").parse().unwrap_or(0));
         // Debug builds: open the click-mode wheel at (600, 400) on these files, to look at it without a drag.
         #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_WHEEL") { app.wheel.open(600, 400, false, std::env::split_paths(&p).collect()); }
         #[cfg(debug_assertions)]
         if std::env::var_os("GDRA_DEMO_MENU").is_some() { app.tray_menu.toggle(1500, 1000); }
+        #[cfg(debug_assertions)]
+        if let Ok(p) = std::env::var("GDRA_DEMO_INFO") { app.info = Some(crate::ui::info_window::InfoWindow::new(p.into())); }
         #[cfg(debug_assertions)]
         if let Ok(t) = std::env::var("GDRA_DEMO_TAB") { app.apply_nav(t.parse().unwrap_or(4)); app.settings_tab = std::env::var("GDRA_DEMO_SUB").ok().and_then(|s| s.parse().ok()).unwrap_or(0); }
         #[cfg(debug_assertions)]
@@ -175,6 +181,7 @@ impl eframe::App for ImageConverterApp {
         storage.set_string("theme_mode", self.theme_mode.key().into());
         storage.set_string("lang", self.lang.key().into());
         storage.set_string("tab", self.nav.to_string());
+        storage.set_string("onboarded", if self.guide { "0" } else { "1" }.into());
         storage.set_string("convert_format", self.state.convert_format.extension().into());
         let flag = |b: bool| if b { "1" } else { "0" }.to_string();
         storage.set_string("auto_scan", flag(self.state.auto_scan));
@@ -242,6 +249,7 @@ impl eframe::App for ImageConverterApp {
             self.quarantine = security::quarantine::list(&self.state.quarantine_dir);
         }
         pages::security::prompt(&ctx, &mut self.state, &mut self.quarantine);
+        if self.guide && pages::guide::show(&ctx, self.wheel_prefs.hotkey) { self.guide = false; }
 
         if dragging {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
@@ -318,7 +326,8 @@ impl ImageConverterApp {
         while let Ok(s) = self.signals.try_recv() { self.signal(ctx, s); }
         let paused = self.paused.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(c) = self.tray_menu.show(ctx, paused) {
-            self.signal(ctx, match c { Choice::Open => Signal::ShowWorkspace, Choice::Settings => Signal::ShowPage(4), Choice::Jobs => Signal::ShowPage(3), Choice::TogglePause => Signal::TogglePause, Choice::Exit => Signal::Exit });
+            if c == Choice::Guide { self.guide = true; }
+            self.signal(ctx, match c { Choice::Open => Signal::ShowWorkspace, Choice::Settings => Signal::ShowPage(4), Choice::Jobs => Signal::ShowPage(3), Choice::Guide => Signal::ShowWorkspace, Choice::TogglePause => Signal::TogglePause, Choice::Exit => Signal::Exit });
         }
         // Closing the window hides it; the app stays in the tray until "Exit".
         if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
@@ -328,6 +337,18 @@ impl ImageConverterApp {
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
         if let Some(id) = self.jobs.poll().pop() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
         pages::jobs::toast(ctx, &mut self.jobs, &mut self.toast);
+        let reply = self.info.as_mut().map(|w| w.show(ctx));
+        match reply {
+            Some(crate::ui::info_window::Reply::Close) => self.info = None,
+            Some(crate::ui::info_window::Reply::StripMetadata(p)) => {
+                self.info = None;
+                if let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.op == crate::domain::registry::Op::StripMetadata) {
+                    let s = crate::domain::registry::suffix(d.op);
+                    self.jobs.submit(d, &crate::domain::context::FileContext::new([p]), None, if self.general.english_suffix { s.0 } else { crate::ui::i18n::pick(s.0, s.1) }.to_string());
+                }
+            }
+            _ => {}
+        }
         if self.jobs.list.iter().any(|j| j.status == crate::domain::jobs::Status::Running) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
     }
 
@@ -339,6 +360,7 @@ impl ImageConverterApp {
         let lines = |f: fn(&crate::domain::context::Item) -> String| items.iter().map(f).collect::<Vec<_>>().join("\r\n");
         match pick.op.op {
             Op::Reveal => utils::os::reveal(&items[0].path),
+            Op::Info => self.info = Some(crate::ui::info_window::InfoWindow::new(items[0].path.clone())),
             Op::CopyPath => { ctx.copy_text(lines(|i| i.path.display().to_string())); self.toast = note(tr("Path copied", "Đã copy đường dẫn").into()); }
             Op::CopyName => { ctx.copy_text(lines(|i| i.name.clone())); self.toast = note(tr("Name copied", "Đã copy tên").into()); }
             Op::Terminal => {

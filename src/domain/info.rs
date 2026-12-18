@@ -1,0 +1,124 @@
+//! File information (SPEC S11): file-system facts and, for images, size and the main EXIF fields.
+//! File-system timestamps and embedded metadata are kept in separate sections, as the SPEC asks.
+use std::path::Path;
+
+/// (section, field, value). Sections: "General", "File system", "Image", "Embedded metadata".
+pub type Field = (&'static str, &'static str, String);
+
+pub fn read(path: &Path) -> Vec<Field> {
+    let mut out: Vec<Field> = Vec::new();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    out.push(("General", "Name", name));
+    out.push(("General", "Type", path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_else(|| "—".into())));
+    out.push(("General", "Path", path.display().to_string()));
+    if let Ok(m) = std::fs::metadata(path) {
+        out.push(("General", "Size", if m.is_dir() { "—".into() } else { format!("{} ({} bytes)", crate::utils::format::bytes(m.len()), m.len()) }));
+        let when = |t: std::io::Result<std::time::SystemTime>| t.ok().map(stamp).unwrap_or_else(|| "—".into());
+        out.push(("File system", "Created", when(m.created())));
+        out.push(("File system", "Modified", when(m.modified())));
+        out.push(("File system", "Accessed", when(m.accessed())));
+        out.push(("File system", "Read-only", if m.permissions().readonly() { "Yes" } else { "No" }.into()));
+    }
+    if crate::models::image_file::is_supported_image(path) {
+        if let Ok((w, h)) = image::image_dimensions(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
+        match exif(path) {
+            Some(raw) => {
+                let e = parse_exif(&raw);
+                for (k, v) in [("Camera make", e.make), ("Camera model", e.model), ("Taken", e.taken), ("Author", e.artist)] {
+                    if let Some(v) = v { out.push(("Embedded metadata", k, v)); }
+                }
+                out.push(("Embedded metadata", "Location (GPS)", if e.gps { "Present" } else { "None" }.into()));
+                out.push(("Embedded metadata", "EXIF block", format!("{} bytes", raw.len())));
+            }
+            None => out.push(("Embedded metadata", "EXIF block", "None".into())),
+        }
+    }
+    out
+}
+
+fn exif(path: &Path) -> Option<Vec<u8>> {
+    use image::ImageDecoder;
+    let mut d = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    d.exif_metadata().ok().flatten()
+}
+
+/// Local time is not available without a tz database; UTC is shown and labelled.
+fn stamp(t: std::time::SystemTime) -> String {
+    let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (s.div_euclid(86_400), s.rem_euclid(86_400));
+    // Civil-from-days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct Exif { pub make: Option<String>, pub model: Option<String>, pub taken: Option<String>, pub artist: Option<String>, pub gps: bool }
+
+/// Reads IFD0 of a TIFF-structured EXIF block. Bounds-checked: a corrupt block yields fewer fields, never a panic.
+pub fn parse_exif(b: &[u8]) -> Exif {
+    let mut e = Exif::default();
+    let b = b.strip_prefix(b"Exif\0\0").unwrap_or(b);
+    let le = match b.get(..2) { Some(b"II") => true, Some(b"MM") => false, _ => return e };
+    let u16_at = |o: usize| b.get(o..o + 2).map(|s| if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) });
+    let u32_at = |o: usize| b.get(o..o + 4).map(|s| { let a = [s[0], s[1], s[2], s[3]]; if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) } });
+    let Some(ifd) = u32_at(4).map(|v| v as usize) else { return e };
+    let Some(n) = u16_at(ifd) else { return e };
+    for k in 0..n.min(512) as usize {
+        let at = ifd + 2 + k * 12;
+        let (Some(tag), Some(kind), Some(count), Some(value)) = (u16_at(at), u16_at(at + 2), u32_at(at + 4), u32_at(at + 8)) else { break };
+        let text = || -> Option<String> {
+            if kind != 2 { return None; }
+            let count = count as usize;
+            let start = if count <= 4 { at + 8 } else { value as usize };
+            let s = b.get(start..start.checked_add(count)?)?;
+            let s = String::from_utf8_lossy(s).trim_end_matches('\0').trim().to_string();
+            (!s.is_empty()).then_some(s)
+        };
+        match tag {
+            0x010F => e.make = text(),
+            0x0110 => e.model = text(),
+            0x0132 => e.taken = text(),
+            0x013B => e.artist = text(),
+            0x8825 => e.gps = true,
+            _ => {}
+        }
+    }
+    e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exif_fields_and_gps() {
+        // Little-endian TIFF: IFD0 at 8 with Make "Gdra" (inline), Model "TestCam1" (offset 50), GPS pointer.
+        let mut b = b"II*\0\x08\0\0\0".to_vec();
+        b.extend_from_slice(&3u16.to_le_bytes());
+        b.extend_from_slice(&[0x0F, 0x01, 2, 0, 4, 0, 0, 0]); b.extend_from_slice(b"Gdra");
+        b.extend_from_slice(&[0x10, 0x01, 2, 0, 9, 0, 0, 0]); b.extend_from_slice(&50u32.to_le_bytes());
+        b.extend_from_slice(&[0x25, 0x88, 4, 0, 1, 0, 0, 0]); b.extend_from_slice(&0u32.to_le_bytes());
+        b.resize(50, 0);
+        b.extend_from_slice(b"TestCam1\0");
+        let e = parse_exif(&b);
+        assert_eq!(e.make.as_deref(), Some("Gdra"));
+        assert_eq!(e.model.as_deref(), Some("TestCam1"));
+        assert!(e.gps);
+        // Truncated / garbage input never panics.
+        for cut in 0..b.len() { let _ = parse_exif(&b[..cut]); }
+        assert_eq!(parse_exif(b"garbage"), Exif::default());
+    }
+
+    #[test]
+    fn utc_stamp() {
+        assert_eq!(stamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)), "2023-11-14 22:13:20 UTC");
+    }
+}
