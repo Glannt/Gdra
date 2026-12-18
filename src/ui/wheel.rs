@@ -329,8 +329,6 @@ fn slider_dots(ui: &egui::Ui, center: Pos2, count: usize, current: usize, reduce
 /// Wheel settings kept between runs: hotkey (Win32 MOD_* flags + virtual key) and the hover delay.
 /// Default shortcuts, in `platform::Shortcut` order: Ctrl+Alt+Space, Ctrl+Alt+V, off, off.
 pub const DEFAULT_KEYS: [(u32, u32); platform::SHORTCUTS] = [(0x3, 0x20), (0x3, 0x56), (0, 0), (0, 0)];
-/// Keys that may open the wheel while dragging: Shift, Ctrl, Alt, Caps Lock.
-pub const TRIGGERS: [(u32, &str); 4] = [(0x10, "Shift"), (0x11, "Ctrl"), (0x12, "Alt"), (0x14, "Caps Lock")];
 
 /// Shortcut and wheel settings kept between runs.
 pub struct Prefs {
@@ -348,7 +346,7 @@ impl Prefs {
         let saved = get("hotkeys");
         if saved.is_empty() { if let Some(k) = pair(&get("hotkey")) { keys[0] = k; } } // setting from before there were several
         for (slot, s) in keys.iter_mut().zip(saved.split(';')) { if let Some(k) = pair(s) { *slot = k; } }
-        let trigger = get("trigger").parse().ok().filter(|t| TRIGGERS.iter().any(|(v, _)| v == t)).unwrap_or(0x10);
+        let trigger = get("trigger").parse().ok().filter(|t| (1..=0xFE).contains(t) && *t != 0x1B).unwrap_or(0x10);
         if let Ok(mut h) = HIDDEN.lock() { *h = get("wheel_hidden").split(',').filter(|s| !s.is_empty()).map(String::from).collect(); }
         let p = Self { keys, trigger, dwell_ms: get("dwell_ms").parse().unwrap_or(1000).clamp(200, 2000), editing: None };
         p.apply();
@@ -365,13 +363,12 @@ impl Prefs {
         platform::TRIGGER_VK.store(self.trigger, Ordering::Relaxed);
         DWELL_MS.store(self.dwell_ms, Ordering::Relaxed);
     }
-    pub fn trigger_name(&self) -> &'static str { TRIGGERS.iter().find(|(v, _)| *v == self.trigger).map_or("Shift", |t| t.1) }
 }
 
-/// Why `combo` cannot be shortcut number `slot`: it needs Ctrl or Alt (so typing is never taken), and two Gdra
+/// Why `combo` cannot be shortcut number `slot`: it needs Ctrl, Alt or Win (so typing is never taken), and two Gdra
 /// shortcuts cannot share a combination.
 pub fn shortcut_problem(keys: &[(u32, u32)], slot: usize, combo: (u32, u32)) -> Option<(&'static str, &'static str)> {
-    if combo.0 & 0x3 == 0 { return Some(("Use Ctrl or Alt in the shortcut", "Phím tắt cần có Ctrl hoặc Alt")); }
+    if combo.0 & 0xB == 0 { return Some(("Use Ctrl, Alt or Win in the shortcut", "Phím tắt cần có Ctrl, Alt hoặc Win")); }
     if keys.iter().enumerate().any(|(i, k)| i != slot && *k == combo) { return Some(("Already used by another Gdra shortcut", "Đã dùng cho phím tắt khác của Gdra")); }
     None
 }
@@ -389,15 +386,32 @@ pub fn vk_of(key: egui::Key) -> Option<u32> {
 }
 
 /// "Ctrl+Alt+Space" for MOD_* flags and a virtual key.
-pub fn hotkey_label((mods, vk): (u32, u32)) -> String {
-    let mut s = String::new();
-    for (bit, name) in [(0x2, "Ctrl+"), (0x1, "Alt+"), (0x4, "Shift+"), (0x8, "Win+")] { if mods & bit != 0 { s.push_str(name); } }
+pub fn hotkey_label(combo: (u32, u32)) -> String { hotkey_parts(combo).join("+") }
+
+/// Key cap texts in reading order: modifiers, then the key.
+pub fn hotkey_parts((mods, vk): (u32, u32)) -> Vec<String> {
+    let mut v: Vec<String> = [(0x8, "Win"), (0x2, "Ctrl"), (0x1, "Alt"), (0x4, "Shift")].iter().filter(|(b, _)| mods & b != 0).map(|(_, n)| n.to_string()).collect();
+    v.push(vk_name(vk));
+    v
+}
+
+/// Short English key name for a Win32 virtual-key code, as printed on keyboards.
+pub fn vk_name(vk: u32) -> String {
+    let fixed = match vk {
+        0x08 => "Backspace", 0x09 => "Tab", 0x0D => "Enter", 0x10 => "Shift", 0x11 => "Ctrl", 0x12 => "Alt", 0x13 => "Pause",
+        0x14 => "Caps Lock", 0x1B => "Esc", 0x20 => "Space", 0x21 => "Page Up", 0x22 => "Page Down", 0x23 => "End", 0x24 => "Home",
+        0x25 => "Left", 0x26 => "Up", 0x27 => "Right", 0x28 => "Down", 0x2C => "Print Screen", 0x2D => "Insert", 0x2E => "Delete",
+        0x5B | 0x5C => "Win", 0x5D => "Menu", 0x6A => "Num *", 0x6B => "Num Plus", 0x6D => "Num -", 0x6E => "Num .", 0x6F => "Num /",
+        0x90 => "Num Lock", 0x91 => "Scroll Lock", 0xBA => ";", 0xBB => "=", 0xBC => ",", 0xBD => "-", 0xBE => ".", 0xBF => "/",
+        0xC0 => "`", 0xDB => "[", 0xDC => "\\", 0xDD => "]", 0xDE => "'", _ => "",
+    };
     match vk {
-        0x20 => s.push_str("Space"),
-        0x70..=0x7B => s.push_str(&format!("F{}", vk - 0x6F)),
-        _ => s.push(char::from_u32(vk).unwrap_or('?')),
+        _ if !fixed.is_empty() => fixed.to_string(),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(String::from).unwrap_or_default(),
+        0x60..=0x69 => format!("Num {}", vk - 0x60),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        _ => format!("Key {vk:#04X}"),
     }
-    s
 }
 
 #[cfg(test)]
@@ -431,6 +445,7 @@ mod tests {
         assert!(shortcut_problem(&keys, 2, (0x3, 0x20)).is_some(), "same as the wheel shortcut");
         assert!(shortcut_problem(&keys, 0, (0x3, 0x20)).is_none(), "keeping its own combination is fine");
         assert!(shortcut_problem(&keys, 2, (0x2, 0x50)).is_none());
+        assert!(shortcut_problem(&keys, 2, (0x8, 0x45)).is_none(), "Win+E style is allowed");
     }
 
     #[test]
@@ -442,6 +457,10 @@ mod tests {
         assert_eq!(vk_of(egui::Key::Escape), None);
         assert_eq!(hotkey_label((0x3, 0x20)), "Ctrl+Alt+Space");
         assert_eq!(hotkey_label((0x6, 0x7B)), "Ctrl+Shift+F12");
+        assert_eq!(hotkey_label((0xA, 0x5A)), "Win+Ctrl+Z");
+        assert_eq!(hotkey_parts((0x2, 0x6B)), ["Ctrl", "Num Plus"]);
+        assert_eq!(vk_name(0x10), "Shift");
+        assert_eq!(vk_name(0xDC), "\\");
     }
 
     #[test]

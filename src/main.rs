@@ -23,7 +23,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Gdra")
             .with_inner_size([1120.0, 700.0])
-            .with_min_inner_size([860.0, 540.0]),
+            .with_min_inner_size([860.0, 540.0])
+            .with_transparent(true), // lets the Acrylic backdrop show through (Settings › Appearance)
         persist_window: true,
         ..Default::default()
     };
