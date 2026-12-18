@@ -1,0 +1,94 @@
+use eframe::egui::{self, Color32, ImageSource, Response, RichText, Sense, Stroke, Ui, Vec2};
+use super::theme;
+
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new().fill(theme::surface()).stroke(Stroke::new(1.0, theme::border()))
+        .corner_radius(14).inner_margin(18).show(ui, add).inner
+}
+
+pub fn icon(ui: &mut Ui, src: ImageSource<'static>, size: f32, color: Color32) -> Response {
+    ui.add(egui::Image::new(src).fit_to_exact_size(Vec2::splat(size)).tint(color))
+}
+
+/// Icon centred in a small rounded tile (sidebar items, feature badges).
+pub fn icon_tile(ui: &mut Ui, src: ImageSource<'static>, color: Color32, fill: Color32) {
+    egui::Frame::new().fill(fill).corner_radius(8).inner_margin(7).show(ui, |ui| { icon(ui, src, 18.0, color); });
+}
+
+fn icon_button(src: ImageSource<'static>, text: &str, fg: Color32) -> egui::Button<'static> {
+    egui::Button::image_and_text(egui::Image::new(src).fit_to_exact_size(Vec2::splat(16.0)).tint(fg),
+        RichText::new(text.to_owned()).size(14.0).color(fg))
+}
+
+pub fn primary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
+    let b = icon_button(src, text, Color32::WHITE).fill(theme::green()).corner_radius(10).min_size(size);
+    sized(ui, size, enabled, b)
+}
+
+pub fn secondary_button(ui: &mut Ui, src: ImageSource<'static>, text: &str, size: Vec2, enabled: bool) -> Response {
+    let b = icon_button(src, text, theme::fg()).fill(theme::surface_alt())
+        .stroke(Stroke::new(1.0, theme::border())).corner_radius(10).min_size(size);
+    sized(ui, size, enabled, b)
+}
+
+/// Small square icon-only button.
+pub fn ghost_icon(ui: &mut Ui, src: ImageSource<'static>, tip: &str) -> Response {
+    let b = egui::Button::image(egui::Image::new(src).fit_to_exact_size(Vec2::splat(14.0)).tint(theme::fg_muted()))
+        .fill(Color32::TRANSPARENT).corner_radius(6).min_size(Vec2::splat(26.0));
+    ui.add(b).on_hover_text(tip)
+}
+
+/// Option chip: selected = dark green fill with green border.
+pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let (fill, stroke, color) = if selected { (theme::green_soft(), theme::green(), theme::green_text()) }
+        else { (theme::surface_alt(), theme::border(), theme::fg()) };
+    ui.add(egui::Button::new(theme::bold(text, 13.0).color(color)).fill(fill)
+        .stroke(Stroke::new(1.0, stroke)).corner_radius(8).min_size(egui::vec2(76.0, 34.0)))
+}
+
+/// iOS-style switch.
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(38.0, 21.0), Sense::click());
+    if resp.clicked() { *on = !*on; resp.mark_changed(); }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let r = rect.height() / 2.0;
+    let fill = if *on { theme::green() } else { theme::border() };
+    ui.painter().rect(rect, r, fill, Stroke::new(1.0, theme::border()), egui::StrokeKind::Inside);
+    let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), r - 3.5, Color32::WHITE);
+    resp
+}
+
+/// Rounded pill with text, e.g. "-87%".
+pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
+    egui::Frame::new().fill(bg).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| ui.label(theme::bold(text, 11.0).color(fg)));
+}
+
+/// "-87%" style reduction, or "+12%" when the output grew.
+pub fn savings(input: u64, output: u64) -> (String, Color32) {
+    if input == 0 { return ("—".into(), theme::fg_muted()); }
+    let pct = (output as f64 / input as f64 - 1.0) * 100.0;
+    if pct <= 0.0 { (format!("{:.0}%", pct), theme::green_text()) } else { (format!("+{:.0}%", pct), theme::warning()) }
+}
+
+/// Dashed rectangle outline.
+pub fn dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+    let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+    painter.extend(egui::Shape::dashed_line(&pts, stroke, 7.0, 5.0));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn savings_sign() {
+        assert_eq!(super::savings(1000, 130).0, "-87%");
+        assert_eq!(super::savings(100, 112).0, "+12%");
+        assert_eq!(super::savings(0, 5).0, "—");
+    }
+}
+
+/// Button filling exactly `size` with its content centred.
+fn sized(ui: &mut Ui, size: Vec2, enabled: bool, b: egui::Button<'_>) -> Response {
+    ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| ui.add_enabled(enabled, b)).inner
+}

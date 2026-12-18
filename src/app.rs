@@ -1,0 +1,228 @@
+use crate::ui::i18n::tr;
+use eframe::egui::{self, ColorImage, TextureOptions};
+use std::{path::PathBuf, sync::mpsc::{self, Receiver, Sender}};
+use crate::{
+    engine::preview::{self, PreviewOutput},
+    models::conversion::{Compression, OutputFormat},
+    security,
+    state::app_state::AppState,
+    ui::{components::{details_modal, file_table, preview_panel::{PreviewData, PreviewView}, sidebar}, i18n, pages, theme},
+    utils,
+};
+
+/// Everything that changes the preview result.
+type PreviewKey = (PathBuf, OutputFormat, u8, u8, Option<u32>, Option<u32>, Compression);
+type PreviewMsg = (u64, PreviewKey, Result<PreviewOutput, String>);
+
+pub struct ImageConverterApp {
+    state: AppState,
+    preview: Option<PreviewData>,
+    preview_error: Option<String>,
+    requested: Option<PreviewKey>,
+    generation: u64,
+    generation_done: u64,
+    tx: Sender<PreviewMsg>,
+    rx: Receiver<PreviewMsg>,
+    view: PreviewView,
+    details: Option<usize>,
+    placed: bool,
+    nav: usize,
+    theme_mode: theme::Mode,
+    lang: i18n::Choice,
+    lightness: f32,
+    /// Quarantine folder content shown on the Security tab.
+    quarantine: Vec<security::quarantine::Entry>,
+    prompt_seen: usize,
+}
+
+impl ImageConverterApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        theme::install_fonts(&cc.egui_ctx);
+        let get = |k: &str| cc.storage.and_then(|s| s.get_string(k)).unwrap_or_default();
+        let lang = i18n::Choice::from_key(&get("lang"));
+        i18n::set(lang.resolve());
+        theme::apply(&cc.egui_ctx);
+        let (tx, rx) = mpsc::channel();
+        let mut state = AppState::default();
+        let saved = get("convert_format");
+        if let Some(f) = OutputFormat::ALL.into_iter().find(|f| f.extension() == saved) { state.convert_format = f; }
+        state.auto_scan = get("auto_scan") != "0";
+        state.scan_opts.defender = get("defender") == "1";
+        state.scan_opts.clamav = get("clamav") == "1";
+        state.scan_opts.deep = get("deep_scan") == "1";
+        // Files/folders passed on the command line (e.g. dropped onto the .exe) are queued like a drop.
+        let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+        if !args.is_empty() { state.add_paths(args); }
+        let mut app = Self { state, preview: None, preview_error: None, requested: None, generation: 0, generation_done: 0,
+            tx, rx, view: PreviewView::default(), details: None,
+            // eframe restores a saved window itself (and clamps it to the monitors); only centre on first launch.
+            placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0,
+            theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0 };
+        app.apply_nav(get("tab").parse().unwrap_or(0));
+        app
+    }
+
+    /// Once, after the window exists: shrink it to fit the usable screen area if needed and centre it there.
+    /// eframe's own `centered` ignores the title bar and taskbar, so it sits low.
+    fn place_window(&mut self, ctx: &egui::Context) {
+        let (outer, inner, ppp, monitor) = ctx.input(|i| { let v = i.viewport(); (v.outer_rect, v.inner_rect, v.native_pixels_per_point, v.monitor_size) });
+        let (Some(outer), Some(inner), Some(ppp)) = (outer, inner, ppp) else { return; };
+        let Some(work) = utils::os::work_area(ppp).or_else(|| monitor.map(|m| egui::Rect::from_min_size(egui::Pos2::ZERO, m))) else { return; };
+        let chrome = outer.size() - inner.size();
+        let target = outer.size().min(work.size() - egui::vec2(24.0, 24.0));
+        if target != outer.size() { ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target - chrome)); }
+        // Windows counts an invisible resize border (same width as the side one) below the frame; centre the visible part.
+        let border = (inner.left() - outer.left()).max(0.0);
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(work.center() - egui::vec2(target.x, target.y - border) / 2.0));
+        self.placed = true;
+    }
+
+    fn preview_key(&self) -> Option<PreviewKey> {
+        let f = self.state.selected()?;
+        let s = self.state.effective_settings();
+        Some((f.path.clone(), s.format, s.quality, s.avif_speed, s.max_width, s.max_height, s.compression))
+    }
+
+    /// Re-renders the selected image (only that one) when the selection or a setting changes.
+    /// Waits while the mouse is held so dragging the quality slider doesn't queue dozens of encodes.
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        while let Ok((generation, key, result)) = self.rx.try_recv() {
+            if generation != self.generation { continue; }
+            match result {
+                Ok(out) => {
+                    let tex = |name: &str, img: &image::RgbaImage| ctx.load_texture(name,
+                        ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), TextureOptions::LINEAR);
+                    let format = if key.1 == OutputFormat::Same { OutputFormat::of_path(&key.0) } else { key.1 };
+                    self.preview = Some(PreviewData {
+                        path: key.0, format,
+                        original: tex("preview-original", &out.original),
+                        compressed: out.compressed.as_ref().map(|c| tex("preview-compressed", c)),
+                        input_bytes: out.input_bytes, output_bytes: out.output_bytes,
+                        original_size: out.original_size, output_size: out.output_size,
+                    });
+                    self.preview_error = None;
+                }
+                Err(e) => self.preview_error = Some(e),
+            }
+            self.generation_done = generation;
+        }
+
+        let key = self.preview_key();
+        if self.preview.as_ref().map(|p| &p.path) != key.as_ref().map(|k| &k.0) { self.preview = None; }
+        if key == self.requested || ctx.input(|i| i.pointer.any_down()) { return; }
+        self.requested = key.clone();
+        self.generation += 1;
+        self.preview_error = None;
+        let Some(key) = key else { self.generation_done = self.generation; return; };
+        let (tx, generation, settings) = (self.tx.clone(), self.generation, self.state.effective_settings());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let scratch = std::env::temp_dir().join(format!("pixelforge-preview-{}-{generation}", std::process::id()));
+            let result = preview::render(&key.0, &settings, &scratch).map_err(|e| format!("{e:#}"));
+            let _ = tx.send((generation, key, result));
+            ctx.request_repaint();
+        });
+    }
+
+}
+
+impl eframe::App for ImageConverterApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string("theme_mode", self.theme_mode.key().into());
+        storage.set_string("lang", self.lang.key().into());
+        storage.set_string("tab", self.nav.to_string());
+        storage.set_string("convert_format", self.state.convert_format.extension().into());
+        let flag = |b: bool| if b { "1" } else { "0" }.to_string();
+        storage.set_string("auto_scan", flag(self.state.auto_scan));
+        storage.set_string("defender", flag(self.state.scan_opts.defender));
+        storage.set_string("clamav", flag(self.state.scan_opts.clamav));
+        storage.set_string("deep_scan", flag(self.state.scan_opts.deep));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if !self.placed { self.place_window(&ctx); }
+        self.update_theme(&ctx);
+        self.state.poll();
+
+        let (dropped, dragging) = ctx.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
+        if !dropped.is_empty() { self.state.add_paths(dropped.iter().map(|f| f.path().to_path_buf())); }
+        self.update_preview(&ctx);
+
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0, theme::bg());
+        let side = egui::Rect::from_min_size(full.min, egui::vec2(250.0, full.height()));
+        ui.painter().rect_filled(side, 0, theme::sidebar());
+        ui.painter().vline(side.right(), side.y_range(), egui::Stroke::new(1.0, theme::border()));
+        let nav = ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink(16.0)), |ui| sidebar::show(ui, self.nav, &mut self.theme_mode, &mut self.lang)).inner;
+        i18n::set(self.lang.resolve());
+        if let Some(i) = nav { self.apply_nav(i); }
+
+        let main = egui::Rect::from_min_max(egui::pos2(side.right() + 1.0, full.top()), full.max);
+        let mut action = file_table::Action::None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(main), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 18)).show(ui, |ui| {
+                    if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
+                    action = pages::converter::show(ui, &mut self.state, pages::converter::PageArgs {
+                        preview: self.preview.as_ref(),
+                        preview_loading: self.generation != self.generation_done,
+                        preview_error: self.preview_error.as_deref(),
+                        view: &mut self.view,
+                        dragging,
+                    });
+                });
+            });
+        });
+        if let file_table::Action::Details(i) = action { self.details = Some(i); }
+        if let Some(i) = self.details { if !details_modal::show(&ctx, &mut self.state, i) { self.details = None; } }
+        if self.state.quarantine_prompt.len() != self.prompt_seen {
+            self.prompt_seen = self.state.quarantine_prompt.len();
+            self.quarantine = security::quarantine::list(&self.state.quarantine_dir);
+        }
+        pages::security::prompt(&ctx, &mut self.state, &mut self.quarantine);
+
+        if dragging {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
+            let screen = ctx.content_rect();
+            painter.rect_filled(screen, 0, egui::Color32::from_rgba_unmultiplied(10, 10, 12, 170));
+            painter.rect_stroke(screen.shrink(12.0), 16, egui::Stroke::new(2.0, theme::green()), egui::StrokeKind::Inside);
+            painter.text(screen.center(), egui::Align2::CENTER_CENTER, tr("Drop images or folders to add them", "Thả ảnh hoặc thư mục để thêm"),
+                theme::bold_font(24.0), theme::fg());
+        }
+        if self.state.is_running || self.state.is_scanning() || self.generation != self.generation_done {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+impl ImageConverterApp {
+    /// Sidebar tabs: 0 = Compress (keep each file's format), 1 = Convert (one chosen format).
+    /// Sidebar tabs: 0 = Compress (keep each file's format), 1 = Convert (one chosen format), 2 = Security.
+    fn apply_nav(&mut self, i: usize) {
+        self.nav = i.min(2);
+        match self.nav {
+            0 => self.state.set_format(OutputFormat::Same),
+            1 => { let f = self.state.convert_format; self.state.set_format(f); }
+            _ => self.quarantine = security::quarantine::list(&self.state.quarantine_dir),
+        }
+    }
+}
+
+impl ImageConverterApp {
+    /// Follows the chosen mode (or the OS theme) and fades between charcoal and ice-cream.
+    fn update_theme(&mut self, ctx: &egui::Context) {
+        let light = match self.theme_mode {
+            theme::Mode::Light => true,
+            theme::Mode::Dark => false,
+            theme::Mode::System => ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Light),
+        };
+        let t = ctx.animate_value_with_time(egui::Id::unique("theme-lightness"), if light { 1.0 } else { 0.0 }, 0.3);
+        if t != self.lightness {
+            self.lightness = t;
+            theme::set_lightness(t);
+            theme::apply(ctx);
+        }
+    }
+}
