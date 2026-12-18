@@ -162,3 +162,11 @@ impl Jobs {
         self.history = Some(file);
     }
 }
+
+impl Jobs {
+    /// Forgets finished jobs here and in the history file. Running jobs stay.
+    pub fn clear_history(&mut self) {
+        self.list.retain(|j| j.status == Status::Running);
+        if let Some(f) = &self.history { let _ = std::fs::write(f, ""); }
+    }
+}

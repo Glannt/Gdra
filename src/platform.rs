@@ -15,6 +15,8 @@ pub enum Signal {
     ShowWorkspace,
     TogglePause,
     Exit,
+    /// Show the Workspace on this sidebar page (tray "Settings", "Job history").
+    ShowPage(usize),
     /// Tray icon right-clicked at this physical point: show the menu.
     Menu { x: i32, y: i32 },
 }
@@ -218,8 +220,9 @@ mod win {
         if hwnd.is_null() { return None; }
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         unsafe { GetWindowRect(hwnd, &mut r) };
-        let w = r.right - r.left;
-        let (x, y) = (cx - w / 2, cy - (r.bottom - r.top) / 2);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        // Near a screen edge or the taskbar the wheel moves inward so all of it stays on the work area.
+        let (x, y) = match monitor_at(cx, cy) { Some((_, wa)) => wa.fit(cx - w / 2, cy - h / 2, w, h), None => (cx - w / 2, cy - h / 2) };
         if (r.left, r.top) != (x, y) {
             frameless(hwnd);
             unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
@@ -238,15 +241,28 @@ mod win {
         }
     }
 
-    /// Puts the window titled `title` with its bottom-right corner at a physical point (a tray menu opens up and
-    /// to the left of the pointer), kept on screen. Returns pixels per point like `place`.
+    /// Monitor rectangle and work area (monitor minus taskbar) of the monitor under a physical point.
+    fn monitor_at(x: i32, y: i32) -> Option<(Rect, Rect)> {
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        unsafe {
+            let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(m, &mut info) == 0 { return None; }
+            let r = |r: RECT| Rect { l: r.left, t: r.top, r: r.right, b: r.bottom };
+            Some((r(info.rcMonitor), r(info.rcWork)))
+        }
+    }
+
+    /// Opens the tray menu next to the taskbar, wherever it is docked, without covering the tray icon.
     pub fn place_menu(title: &str, x: i32, y: i32, width_points: f32) -> Option<f32> {
         let hwnd = find(title);
         if hwnd.is_null() { return None; }
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         unsafe { GetWindowRect(hwnd, &mut r) };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let (nx, ny) = ((x - w).max(0), (y - h).max(0));
+        let (mon, work) = monitor_at(x, y)?;
+        let (nx, ny) = menu_origin(mon, work, (x, y), (w, h));
         if (r.left, r.top) != (nx, ny) {
             frameless(hwnd);
             unsafe { SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW) };
@@ -352,3 +368,91 @@ fn explorer_selection() -> Option<Vec<PathBuf>> {
 #[cfg(not(windows))]
 #[allow(dead_code)]
 fn explorer_selection() -> Option<Vec<PathBuf>> { None }
+
+/// Physical-pixel rectangle (left, top, right, bottom).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect { pub l: i32, pub t: i32, pub r: i32, pub b: i32 }
+
+impl Rect {
+    /// Moves a `w`×`h` box at (`x`, `y`) inside this rectangle (top-left wins when it does not fit).
+    pub fn fit(self, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+        (x.min(self.r - w).max(self.l), y.min(self.b - h).max(self.t))
+    }
+}
+
+/// Where a `size` menu opened from the tray at `cursor` goes: on the work-area side of the taskbar, whichever edge
+/// it is docked to, 8 px clear of it, so the icon stays visible. An auto-hidden taskbar leaves the work area equal
+/// to the monitor; then the menu goes above (or below, near the top) the pointer.
+pub fn menu_origin(monitor: Rect, work: Rect, cursor: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+    const GAP: i32 = 8;
+    let (cx, cy) = cursor;
+    let (w, h) = size;
+    let inner = Rect { l: work.l + GAP, t: work.t + GAP, r: work.r - GAP, b: work.b - GAP };
+    let (x, y) = if work.b < monitor.b { (cx - w / 2, work.b - GAP - h) }
+        else if work.t > monitor.t { (cx - w / 2, work.t + GAP) }
+        else if work.l > monitor.l { (work.l + GAP, cy - h / 2) }
+        else if work.r < monitor.r { (work.r - GAP - w, cy - h / 2) }
+        else if cy > (monitor.t + monitor.b) / 2 { (cx - w / 2, cy - GAP * 2 - h) }
+        else { (cx - w / 2, cy + GAP * 2) };
+    inner.fit(x, y, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MON: Rect = Rect { l: 0, t: 0, r: 1920, b: 1080 };
+
+    #[test]
+    fn menu_stays_off_the_taskbar_on_every_edge() {
+        let size = (200, 120);
+        // Bottom taskbar 48 px, icon at (1800, 1056).
+        assert_eq!(menu_origin(MON, Rect { b: 1032, ..MON }, (1800, 1056), size), (1700, 1032 - 8 - 120));
+        // Top.
+        assert_eq!(menu_origin(MON, Rect { t: 48, ..MON }, (1800, 20), size), (1700, 56));
+        // Left: next to the bar, centred on the pointer.
+        assert_eq!(menu_origin(MON, Rect { l: 48, ..MON }, (20, 900), size), (56, 840));
+        // Right, icon near the bottom: kept inside the work area.
+        assert_eq!(menu_origin(MON, Rect { r: 1872, ..MON }, (1900, 1070), size), (1872 - 8 - 200, 1080 - 8 - 120));
+        // Auto-hide at the bottom: above the pointer.
+        assert_eq!(menu_origin(MON, MON, (1800, 1075), size), (1700, 1075 - 16 - 120));
+    }
+
+    #[test]
+    fn wheel_fits_on_screen() {
+        let work = Rect { b: 1032, ..MON };
+        assert_eq!(work.fit(1800, 900, 400, 400), (1520, 632));
+        assert_eq!(work.fit(-50, -50, 400, 400), (0, 0));
+    }
+}
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "Gdra";
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+/// Gdra is in the user's sign-in Run list (HKCU, no admin rights).
+#[cfg(windows)]
+pub fn autostart() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut len = 0u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), wide(RUN_VALUE).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut len) == 0 }
+}
+
+/// Adds or removes the Run entry: the current exe with `--minimized`.
+#[cfg(windows)]
+pub fn set_autostart(on: bool) {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let cmd = wide(&format!("\"{}\" --minimized", exe.display()));
+            RegSetKeyValueW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), wide(RUN_VALUE).as_ptr(), REG_SZ, cmd.as_ptr().cast(), (cmd.len() * 2) as u32);
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), wide(RUN_VALUE).as_ptr());
+        }
+    }
+}
+#[cfg(not(windows))]
+pub fn autostart() -> bool { false }
+#[cfg(not(windows))]
+pub fn set_autostart(_: bool) {}

@@ -116,3 +116,20 @@ Test mới:
   - Các mục: Mở Gdra, Tạm dừng vòng hoặc Bật lại vòng (chỉ hiện mục đúng trạng thái), Thoát.
   - Không có separator.
   - Click trái icon khay mở Workspace.
+
+## Trạng thái (đợt 4: menu khay, vị trí theo taskbar, trang Cài đặt)
+
+- **Menu khay.**
+  - Chuột phải lần nữa trên icon thì menu đóng (nhấn chuột ngoài menu cũng đóng).
+  - Menu mở cạnh taskbar, cách 8 px, không che icon. Đúng với taskbar ở dưới, trên, trái, phải và chế độ tự ẩn (`menu_origin`, có test).
+  - Mục theo SPEC S17: dòng trạng thái (Sẵn sàng / Đang tạm dừng), Mở Gdra, Cài đặt, Lịch sử tác vụ, Tạm dừng hoặc Bật lại vòng, Thoát.
+- **Wheel gần mép màn hình hoặc taskbar** được đẩy vào trong vùng làm việc của màn hình dưới con trỏ.
+- **Trang Cài đặt** (sidebar mục 5, SPEC S15):
+  - Chung: khởi động cùng Windows (HKCU Run, `--minimized`), mở app thì ẩn xuống khay, báo khi tác vụ xong.
+  - Giao diện: chủ đề, ngôn ngữ, giảm hiệu ứng.
+  - Phím tắt: Shift khi kéo; phím tắt cho file đang chọn (ghi lại được).
+  - Vòng thao tác: bật/tắt, độ trễ giữ chuột.
+  - Tệp: nơi lưu, xử lý trùng tên, hậu tố tiếng Anh.
+  - Riêng tư: chỉ xử lý cục bộ, thời gian giữ lịch sử, xoá lịch sử.
+  - Nâng cao: thư mục dữ liệu, phiên bản.
+- **Chưa làm từ S15:** Input Lock, Focus Follows Mouse, Sleep in These Apps, đồng bộ cài đặt, kích thước wheel, độ tương phản cao, accent tuỳ chọn.
