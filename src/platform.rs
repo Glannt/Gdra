@@ -29,7 +29,7 @@ struct Shared { tx: Mutex<Sender<Signal>>, notify: Notify, paused: Arc<AtomicBoo
 static SHARED: OnceLock<Shared> = OnceLock::new();
 /// True while a wheel is on screen; the sampler keeps watching Escape/Shift until it closes.
 pub static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
-/// Global shortcuts, in `Shortcut` order: Win32 MOD_* flags and virtual-key code; vk 0 = turned off.
+/// Global shortcuts: wheel for selection, save clipboard, pause/resume, open settings. Each is Win32 MOD_* flags and virtual-key code; vk 0 = turned off.
 pub static HOTKEYS: [(AtomicU32, AtomicU32); SHORTCUTS] = [const { (AtomicU32::new(0), AtomicU32::new(0)) }; SHORTCUTS];
 /// Key that opens the wheel (and switches its mode) while files are dragged. Default Shift.
 pub static TRIGGER_VK: AtomicU32 = AtomicU32::new(0x10);
@@ -49,12 +49,6 @@ pub fn take_recorded() -> Option<(u32, u32)> {
 }
 
 pub const SHORTCUTS: usize = 4;
-/// What each global shortcut does, in the order of `HOTKEYS`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shortcut { WheelForSelection = 0, PasteClipboard = 1, TogglePause = 2, OpenSettings = 3 }
-impl Shortcut {
-    pub const ALL: [Shortcut; SHORTCUTS] = [Self::WheelForSelection, Self::PasteClipboard, Self::TogglePause, Self::OpenSettings];
-}
 static INPUT_THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn send(s: Signal) {
@@ -202,7 +196,6 @@ mod win {
     }
 
     fn paused_now() -> bool { SHARED.get().is_some_and(|s| s.paused.load(Ordering::Relaxed)) }
-    fn log(s: &str) { eprintln!("gdra: {s}"); }
 
     unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // Keep this short: Windows drops slow low-level hooks. Never block, never swallow the event.
@@ -672,6 +665,74 @@ pub fn set_backdrop(frame: &eframe::Frame, on: bool, dark: bool) -> bool {
 }
 #[cfg(not(windows))]
 pub fn set_backdrop(_: &eframe::Frame, _: bool, _: bool) -> bool { false }
+
+/// Maximize button of the drawn title bar, in client pixels (left, top, right, bottom); set by the title bar every frame.
+pub static MAX_BUTTON: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
+/// True while the pointer rests on that button. Windows owns the mouse there (see `snap_layouts`), so egui sees no hover.
+pub static MAX_HOVER: AtomicBool = AtomicBool::new(false);
+
+/// Windows 11 Snap Layouts on the drawn maximize button: the main window answers `HTMAXBUTTON` for that rect, so
+/// hovering it shows the snap flyout like a native caption. Clicks there come as non-client messages; this toggles
+/// maximize itself. Installed once; harmless on Windows 10 (no flyout, the button just works).
+#[cfg(windows)]
+pub fn snap_layouts(frame: &eframe::Frame, ctx: &eframe::egui::Context) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    if INSTALLED.get().is_some() { return; }
+    let Ok(h) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(w) = h.as_raw() else { return };
+    let hwnd = w.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    let _ = snap::CTX.set(ctx.clone());
+    let old = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, snap::proc as *const () as usize as isize) };
+    if old != 0 { snap::ORIGINAL.store(old, Ordering::Relaxed); let _ = INSTALLED.set(()); }
+}
+#[cfg(not(windows))]
+pub fn snap_layouts(_: &eframe::Frame, _: &eframe::egui::Context) {}
+
+#[cfg(windows)]
+mod snap {
+    use super::*;
+    use std::sync::atomic::AtomicIsize;
+    use windows_sys::Win32::{Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM}, Graphics::Gdi::ScreenToClient,
+        UI::{Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT},
+            WindowsAndMessaging::*}};
+    pub static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
+    pub static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+    fn hover(on: bool) {
+        if MAX_HOVER.swap(on, Ordering::Relaxed) != on && let Some(c) = CTX.get() { c.request_repaint(); }
+    }
+
+    pub unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let on_button = wp == HTMAXBUTTON as usize;
+        match msg {
+            WM_NCHITTEST => {
+                // Screen point in lParam, as signed 16-bit halves (negative on monitors left of or above the main one).
+                let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                unsafe { ScreenToClient(h, &mut p) };
+                let r: [i32; 4] = std::array::from_fn(|i| MAX_BUTTON[i].load(Ordering::Relaxed));
+                if r[2] > r[0] && p.x >= r[0] && p.x < r[2] && p.y >= r[1] && p.y < r[3] { return HTMAXBUTTON as LRESULT; }
+            }
+            WM_NCMOUSEMOVE => {
+                hover(on_button);
+                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 };
+                unsafe { TrackMouseEvent(&mut t) };
+            }
+            WM_NCMOUSELEAVE | WM_MOUSEMOVE => hover(false),
+            // The default handler would draw a classic caption button over the content: take the clicks here.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if on_button => return 0,
+            WM_NCLBUTTONUP if on_button => {
+                unsafe { ShowWindow(h, if IsZoomed(h) != 0 { SW_RESTORE } else { SW_MAXIMIZE }) };
+                hover(false);
+                return 0;
+            }
+            _ => {}
+        }
+        let original: WNDPROC = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
+        unsafe { CallWindowProcW(original, h, msg, wp, lp) }
+    }
+}
 
 /// Month (1–12) on the PC's clock, in its own time zone.
 #[cfg(windows)]

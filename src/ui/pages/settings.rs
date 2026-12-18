@@ -131,7 +131,7 @@ fn appearance(ui: &mut egui::Ui, mode: &mut Mode, lang: &mut Choice, reduced: &m
     }
 }
 
-/// Shortcut names (en, vi) and one-line descriptions, in `platform::Shortcut` order.
+/// Shortcut names (en, vi) and one-line descriptions, in `platform::HOTKEYS` order.
 const SHORTCUT_TEXT: [((&str, &str), (&str, &str)); platform::SHORTCUTS] = [
     (("Wheel for selected files", "Vòng cho file đang chọn"),
      ("Opens the wheel for the files selected in Explorer or on the desktop.", "Mở vòng thao tác cho các file đang chọn trong Explorer hoặc Desktop.")),
@@ -268,17 +268,31 @@ fn wheel_page(ui: &mut egui::Ui, paused: &AtomicBool, p: &mut wheel::Prefs) {
 fn wheel_items(ui: &mut egui::Ui) {
     use crate::domain::registry::{self, Mode};
     ui.label(theme::bold(tr("Items on the wheel", "Mục trên vòng"), 13.0));
-    ui.label(theme::muted(tr("Untick what you never use; the ring gets roomier.", "Bỏ chọn mục không dùng để vòng thoáng hơn."), 12.0));
+    ui.label(theme::muted(tr("Untick what you never use; drag the handle to change the order on the ring.", "Bỏ chọn mục không dùng; kéo tay cầm để đổi thứ tự trên vòng."), 12.0));
     ui.add_space(6.0);
     let mut hidden = wheel::HIDDEN.lock().map(|h| h.clone()).unwrap_or_default();
     let before = hidden.len();
+    let mut moved: Option<(Mode, usize, usize)> = None; // (ring, from, insert before)
     ui.columns(3, |cols| {
         for (col, mode) in cols.iter_mut().zip([Mode::Convert, Mode::Tools, Mode::Actions]) {
             col.label(theme::bold(crate::ui::i18n::pick(mode.label().0, mode.label().1), 13.0).color(theme::accent_text()));
-            for d in registry::all().into_iter().filter(|d| d.mode == mode) {
+            let list = wheel::ordered(registry::all().into_iter().filter(|d| d.mode == mode).collect());
+            for (i, d) in list.iter().enumerate() {
                 let name = match d.group { Some(g) => format!("{} › {}", crate::ui::i18n::pick(g.0, g.1), crate::ui::i18n::pick(d.label.0, d.label.1)), None => crate::ui::i18n::pick(d.label.0, d.label.1).to_string() };
-                let mut on = !hidden.iter().any(|h| h == d.id);
-                if col.checkbox(&mut on, name).changed() { if on { hidden.retain(|h| h != d.id); } else { hidden.push(d.id.to_string()); } }
+                let row = col.horizontal(|ui| {
+                    ui.dnd_drag_source(egui::Id::unique(("wheel-order", mode as u8, d.id)), (mode as u8, i), |ui| {
+                        widgets::icon(ui, crate::ui::icons::grip(), 14.0, theme::fg_muted());
+                    }).response.on_hover_cursor(egui::CursorIcon::Grab);
+                    let mut on = !hidden.iter().any(|h| h == d.id);
+                    if ui.checkbox(&mut on, name).changed() { if on { hidden.retain(|h| h != d.id); } else { hidden.push(d.id.to_string()); } }
+                }).response;
+                // Drop on the upper or lower half of a row: the dragged item goes above or below it. A line shows where.
+                let below = col.ctx().pointer_interact_pos().is_some_and(|p| p.y > row.rect.center().y);
+                if row.dnd_hover_payload::<(u8, usize)>().is_some_and(|p| p.0 == mode as u8) {
+                    let y = if below { row.rect.bottom() + 1.0 } else { row.rect.top() - 1.0 };
+                    col.painter().hline(row.rect.x_range(), y, egui::Stroke::new(2.0, theme::accent()));
+                }
+                if let Some(p) = row.dnd_release_payload::<(u8, usize)>() && p.0 == mode as u8 { moved = Some((mode, p.1, i + below as usize)); }
             }
         }
     });
@@ -286,6 +300,22 @@ fn wheel_items(ui: &mut egui::Ui) {
     ui.add_space(6.0);
     if !hidden.is_empty() && widgets::secondary_button(ui, crate::ui::icons::convert(), tr("Show all", "Hiện tất cả"), egui::vec2(140.0, 30.0), true).clicked() { hidden.clear(); changed = true; }
     if changed { if let Ok(mut h) = wheel::HIDDEN.lock() { *h = hidden; } }
+    if let Some((mode, from, to)) = moved {
+        // Store the whole order: every ring as shown, with the moved item at its new place.
+        let order: Vec<String> = [Mode::Convert, Mode::Tools, Mode::Actions].into_iter().flat_map(|m| {
+            let mut ids: Vec<&str> = wheel::ordered(registry::all().into_iter().filter(|d| d.mode == m).collect()).iter().map(|d| d.id).collect();
+            if m == mode && from < ids.len() {
+                let id = ids.remove(from);
+                ids.insert(if to > from { to - 1 } else { to }.min(ids.len()), id);
+            }
+            ids.into_iter().map(String::from).collect::<Vec<_>>()
+        }).collect();
+        if let Ok(mut o) = wheel::ORDER.lock() { *o = order; }
+    }
+    if !wheel::ORDER.lock().map(|o| o.is_empty()).unwrap_or(true)
+        && widgets::secondary_button(ui, crate::ui::icons::convert(), tr("Default order", "Thứ tự mặc định"), egui::vec2(150.0, 30.0), true).clicked() {
+        if let Ok(mut o) = wheel::ORDER.lock() { o.clear(); }
+    }
 }
 
 fn files(ui: &mut egui::Ui, g: &mut General) {

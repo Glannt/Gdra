@@ -25,7 +25,13 @@ pub fn show(ui: &mut egui::Ui, full: Rect) {
         let rect = Rect::from_min_size(egui::pos2(x, full.top()), egui::vec2(BUTTON_W, HEIGHT));
         x += BUTTON_W;
         let resp = ui.interact(rect, egui::Id::unique(("gdra-title-button", kind as u8)), Sense::click());
-        let hover = ctx.animate_bool_with_time(resp.id, resp.hovered(), 0.1);
+        let snap = kind == Kind::Maximize && crate::platform::MAX_HOVER.load(std::sync::atomic::Ordering::Relaxed);
+        if kind == Kind::Maximize {
+            // Windows answers mouse input over this rect itself (Snap Layouts), so it needs it in client pixels.
+            let px = rect * ctx.pixels_per_point();
+            for (slot, v) in crate::platform::MAX_BUTTON.iter().zip([px.left(), px.top(), px.right(), px.bottom()]) { slot.store(v.round() as i32, std::sync::atomic::Ordering::Relaxed); }
+        }
+        let hover = ctx.animate_bool_with_time(resp.id, resp.hovered() || snap, 0.1);
         let (fill, ink) = match kind {
             Kind::Close => (Color32::from_rgb(196, 43, 28), if hover > 0.5 { Color32::WHITE } else { theme::fg() }),
             _ => (theme::hover(), theme::fg()),

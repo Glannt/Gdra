@@ -65,15 +65,6 @@ pub fn accent_soft() -> Color32 { mix(0x1C3A27, 0xDCF3E2) }
 pub fn accent_text() -> Color32 { mix(0x4ADE80, 0x15803D) }
 /// Text and icons drawn on an `accent` fill.
 pub fn on_accent() -> Color32 { Color32::WHITE }
-/// psh `tile-hues`; 20% fainter on dark like psh.
-pub fn tile(i: usize) -> Color32 {
-    const HUES: [u32; 6] = [0xF8C8DC, 0xBDE7D6, 0xD9CCF5, 0xFFE1A8, 0xBFD8F7, 0xF6D1C1];
-    let h = HUES[i % HUES.len()];
-    let c = Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
-    c.gamma_multiply(1.0 - 0.2 * (1.0 - lightness()))
-}
-/// Icon colour on a `tile`.
-pub fn on_tile() -> Color32 { Color32::from_rgb(0x3A, 0x2E, 0x2A) }
 
 pub fn apply(ctx: &egui::Context) {
     let mut v = if is_light() { Visuals::light() } else { Visuals::dark() };

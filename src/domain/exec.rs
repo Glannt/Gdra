@@ -156,6 +156,21 @@ mod tests {
     use crate::domain::context::FileContext;
 
     #[test]
+    fn edit_size_matches_edit() {
+        use crate::domain::registry::EditParams;
+        let img = DynamicImage::new_rgb8(301, 117);
+        for p in [
+            EditParams { scale_pct: 37, rotate: 90, ..EditParams::default() },
+            EditParams { max_side: 100, rotate: 270, ..EditParams::default() },
+            EditParams { max_side: 1000, ..EditParams::default() },
+            EditParams { rotate: 180, flip_h: true, ..EditParams::default() },
+        ] {
+            let out = edit(img.clone(), &p);
+            assert_eq!(edit_size(301, 117, &p), (out.width(), out.height()), "{p:?}");
+        }
+    }
+
+    #[test]
     fn convert_keeps_source_and_names_safely() {
         let dir = std::env::temp_dir().join(format!("gdra-exec-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -261,4 +276,17 @@ pub fn edit(img: DynamicImage, p: &crate::domain::registry::EditParams) -> Dynam
     if p.flip_v { img = img.flipv(); }
     if p.gray { img = DynamicImage::ImageLuma8(img.to_luma8()); }
     img
+}
+
+/// Size `edit` gives a `w`×`h` image, without decoding it (the editor shows it next to the preview).
+pub fn edit_size(w: u32, h: u32, p: &crate::domain::registry::EditParams) -> (u32, u32) {
+    let (w, h) = if p.max_side > 0 && w.max(h) > p.max_side {
+        // Same rounding as `DynamicImage::resize` (fit inside the box, keep the aspect ratio).
+        let r = p.max_side as f64 / w.max(h) as f64;
+        (((w as f64 * r).round() as u32).max(1), ((h as f64 * r).round() as u32).max(1))
+    } else if p.max_side == 0 && p.scale_pct != 100 {
+        let s = |v: u32| ((v as u64 * p.scale_pct as u64 / 100) as u32).max(1);
+        (s(w), s(h))
+    } else { (w, h) };
+    if p.rotate % 180 == 90 { (h, w) } else { (w, h) }
 }

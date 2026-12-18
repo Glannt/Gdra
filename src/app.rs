@@ -113,6 +113,10 @@ impl ImageConverterApp {
         #[cfg(debug_assertions)]
         if let Some(s) = std::env::var("GDRA_DEMO_SEASON").ok().and_then(|s| s.parse().ok()) { app.wheel_prefs.season = s; app.wheel_prefs.apply(); }
         #[cfg(debug_assertions)]
+        if let Ok(p) = std::env::var("GDRA_DEMO_EDIT") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| matches!(d.op, crate::domain::registry::Op::Edit(_))) {
+            app.editor = Some(crate::ui::editor_window::EditorWindow::new(d, crate::domain::context::FileContext::new([std::path::PathBuf::from(p)])));
+        }
+        #[cfg(debug_assertions)]
         if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
         }
@@ -297,6 +301,7 @@ impl ImageConverterApp {
     /// Windows 11 Acrylic behind the main window while it is active; solid colour when inactive, so the effect
     /// costs nothing while Gdra sits in the background. Only calls DWM when something changed.
     fn update_backdrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        crate::platform::snap_layouts(frame, ctx);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let want = self.general.acrylic && focused && self.backdrop_ok;
         let key = (want, theme::is_light(), self.general.glass_tint);

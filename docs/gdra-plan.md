@@ -231,11 +231,11 @@ Test mới:
 ## Việc tiếp theo
 
 1. ~~Icon cho file .exe~~: xong. `build.rs` tự ghi file `.res` từ `assets/app.ico` và đưa cho link.exe, không cần rc.exe. Tạo lại .ico: `cargo test -- --ignored write_app_ico`.
-2. Wheel S14: đổi thứ tự các mục bằng kéo thả.
-3. Trình sửa ảnh S04: có ảnh xem trước trước khi áp dụng.
+2. ~~Wheel S14: đổi thứ tự~~: xong. Kéo tay cầm 6 chấm ở Cài đặt › Vòng thao tác; lưu ở khoá `wheel_order`.
+3. ~~Trình sửa ảnh S04: xem trước~~: xong. Ảnh đầu tiên với xoay/lật/xám, và kích thước gốc → kết quả.
 4. S18: thử với clipboard thật (ảnh 16-bit, ảnh nén, HTML). Thêm lựa chọn định dạng (PNG/JPG/WebP).
 5. Hook bàn phím: kiểm với phím thật, gồm Win+phím, phím AltGr, bàn phím IME tiếng Việt (Unikey) và các app chạy quyền admin. Hook không thấy phím trong các app admin.
-6. Title bar: thêm Snap Layouts khi hover nút phóng to (trả `HTMAXBUTTON` trong `WM_NCHITTEST`, phải subclass cửa sổ).
+6. ~~Snap Layouts~~: xong. Cửa sổ chính trả `HTMAXBUTTON` cho vùng nút phóng to (thay WndProc, `platform::snap_layouts`). Flyout của Windows 11 chưa được kiểm bằng chuột thật.
 7. Acrylic: thử độ mờ trên máy thật, chỉnh độ đục cho chế độ sáng/tối. Cân nhắc Mica (`DWMSBT_MAINWINDOW`) làm lựa chọn nhẹ hơn.
 8. Gói phát hành: bản release, trình cài đặt (MSIX hoặc Inno Setup), ký số, tự cập nhật.
-9. Dọn cảnh báo dead code: `engine::decoder::inspect`, `ImageInfo`, `ConversionResult.width/height`, `Shortcut`.
+9. ~~Dọn cảnh báo dead code~~: xong. App dùng lại crate thư viện thay vì biên dịch các module lõi hai lần.
