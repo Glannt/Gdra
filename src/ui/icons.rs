@@ -16,36 +16,72 @@ icons! {
     moon => "moon.svg", sun => "sun.svg", monitor => "monitor.svg",
 }
 
-/// The app icon (window, taskbar, tray) as RGBA pixels, rendered from `assets/app.svg` at `size` × `size`.
+/// The app icon (window, taskbar, tray) as RGBA pixels at `size` × `size`, scaled from `assets/app.png` (512 px).
 pub fn app_icon_rgba(size: u32) -> Option<Vec<u8>> {
-    let tree = resvg::usvg::Tree::from_data(include_bytes!("../../assets/app.svg"), &resvg::usvg::Options::default()).ok()?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
-    let s = size as f32 / tree.size().width();
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s), &mut pixmap.as_mut());
-    // tiny-skia stores premultiplied alpha; icons want straight alpha.
-    Some(pixmap.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect())
+    let img = image::load_from_memory_with_format(include_bytes!("../../assets/app.png"), image::ImageFormat::Png).ok()?;
+    Some(img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8().into_raw())
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn app_icon_renders() {
-        let px = super::app_icon_rgba(32).expect("app.svg renders");
+        let px = super::app_icon_rgba(32).expect("app.png decodes");
         assert_eq!(px.len(), 32 * 32 * 4);
-        assert!(px.chunks(4).any(|p| p == [255, 255, 255, 255]), "white logo strokes");
-        assert!(px.chunks(4).any(|p| p[3] == 255 && p[1] > p[0]), "green tile");
+        assert_eq!(px[3], 0, "transparent corner");
+        assert!(px.chunks(4).any(|p| p[3] == 255 && p[0] > 240), "white tile");
+        assert!(px.chunks(4).any(|p| p[3] == 255 && p[0] < 60), "dark logo");
     }
 
     /// Sizes in `assets/app.ico`: small ones as 32-bit bitmaps (every Windows draws them), 256 as PNG.
     const ICO_SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
 
-    /// Writes `assets/app.ico` from `assets/app.svg` (the .exe icon; build.rs embeds it).
-    /// Run after changing the SVG: `cargo test -- --ignored write_app_ico`.
+    /// Builds `assets/app.png` (512 px) from the logo artwork `assets/logo-source.png` (black on white):
+    /// the drawing, cropped and kept dark with smooth edges, centred on a white rounded tile so it reads on
+    /// dark and light taskbars alike.
+    fn write_app_png() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        // Flatten onto white first: the artwork may be black on white or black on transparent.
+        let rgba = image::open(format!("{dir}/assets/logo-source.png")).unwrap().into_rgba8();
+        let src = image::GrayImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let p = rgba.get_pixel(x, y);
+            let l = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+            image::Luma([(255 - p[3] as u32 * (255 - l) / 255) as u8])
+        });
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y, p) in src.enumerate_pixels() {
+            if p[0] < 215 { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); }
+        }
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        const N: u32 = 512;
+        let fit = N as f32 * 0.80 / w.max(h) as f32;
+        let (gw, gh) = ((w as f32 * fit).round() as u32, (h as f32 * fit).round() as u32);
+        let glyph = image::imageops::resize(&image::imageops::crop_imm(&src, x0, y0, w, h).to_image(), gw, gh, image::imageops::FilterType::Lanczos3);
+        let (ox, oy) = ((N - gw) / 2, (N - gh) / 2);
+        let r = N as f32 * 0.22;
+        let mut out = image::RgbaImage::new(N, N);
+        for (x, y, p) in out.enumerate_pixels_mut() {
+            // Rounded-square coverage with a 1 px soft edge.
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let dx = (r - cx).max(cx - (N as f32 - r)).max(0.0);
+            let dy = (r - cy).max(cy - (N as f32 - r)).max(0.0);
+            let tile = (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+            let inside = x >= ox && y >= oy && x < ox + gw && y < oy + gh;
+            let v = if inside { glyph.get_pixel(x - ox, y - oy)[0].max(17) } else { 255 };
+            *p = image::Rgba([v, v, v, (tile * 255.0).round() as u8]);
+        }
+        out.save(format!("{dir}/assets/app.png")).unwrap();
+    }
+
+    /// Writes `assets/app.png` and `assets/app.ico` (the .exe icon; build.rs embeds it) from `assets/logo-source.png`.
+    /// Run after changing the artwork: `cargo test -- --ignored write_app_ico`, then build again.
     #[test]
     #[ignore]
     fn write_app_ico() {
+        write_app_png();
         let images: Vec<Vec<u8>> = ICO_SIZES.iter().map(|&n| {
-            let rgba = super::app_icon_rgba(n).unwrap();
+            // The PNG just written, not the copy compiled into this test binary.
+            let rgba = image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.png")).unwrap().resize_exact(n, n, image::imageops::FilterType::Lanczos3).into_rgba8().into_raw();
             if n == 256 {
                 let mut png = Vec::new();
                 image::RgbaImage::from_raw(n, n, rgba).unwrap().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();

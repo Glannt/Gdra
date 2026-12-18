@@ -4,6 +4,13 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## v0.3.3
+
+### Changed
+- New app icon: the Gdra drop-and-splash mark on a white tile, for the exe, window, taskbar and tray.
+- Releases are built and published by GitHub Actions from the tagged source. Ready for SignPath code signing.
+- README rewritten: download, uninstall, code signing policy, privacy policy.
+
 ## v0.3.2
 
 ### Fixed
