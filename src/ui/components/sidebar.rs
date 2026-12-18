@@ -14,14 +14,15 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(2.0);
-            ui.label(theme::bold("PixelForge", 18.0));
+            ui.label(theme::bold("Gdra", 18.0));
         });
     });
     ui.add_space(24.0);
-    let items: [(fn() -> ImageSource<'static>, &str, &str); 3] = [
+    let items: [(fn() -> ImageSource<'static>, &str, &str); 4] = [
         (icons::compress, tr("Compress", "Nén ảnh"), tr("One image or whole folders", "Một ảnh hoặc cả thư mục")),
         (icons::convert, tr("Convert", "Chuyển đổi"), tr("Any format to any format", "Định dạng bất kỳ sang bất kỳ")),
         (icons::shield, tr("Security", "Bảo mật"), tr("Scan & quarantine", "Quét & cách ly")),
+        (icons::layers, tr("Jobs", "Tác vụ"), tr("Wheel work, undo", "Việc từ vòng thao tác, hoàn tác")),
     ];
     for (i, (icon, title, sub)) in items.into_iter().enumerate() {
         if nav(ui, icon(), title, sub, i, i == active) { clicked = Some(i); }
@@ -30,7 +31,7 @@ pub fn show(ui: &mut egui::Ui, active: usize, mode: &mut Mode, lang: &mut Choice
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         prefs(ui, mode, lang);
         ui.add_space(6.0);
-        ui.label(theme::muted("PixelForge v0.2.0", 11.0));
+        ui.label(theme::muted(concat!("Gdra v", env!("CARGO_PKG_VERSION")), 11.0));
     });
     clicked
 }

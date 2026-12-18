@@ -123,7 +123,7 @@ pub fn load_blocklist(path: &Path) -> HashSet<String> {
 }
 
 /// Per-user data folder (`%APPDATA%\PixelForge\data` on Windows), shared with the window state.
-pub fn data_dir() -> PathBuf { eframe::storage_dir("PixelForge").unwrap_or_else(|| PathBuf::from(".pixelforge")) }
+pub fn data_dir() -> PathBuf { eframe::storage_dir("Gdra").unwrap_or_else(|| PathBuf::from(".gdra")) }
 
 /// One CSV report for the queue and the quarantine (UTF-8 with BOM so Excel reads Vietnamese).
 /// Rows: file, status, score, sha256, reasons.

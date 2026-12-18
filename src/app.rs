@@ -32,6 +32,14 @@ pub struct ImageConverterApp {
     lightness: f32,
     /// Quarantine folder content shown on the Security tab.
     quarantine: Vec<security::quarantine::Entry>,
+    jobs: crate::domain::jobs::Jobs,
+    wheel: crate::ui::wheel::Wheel,
+    signals: Receiver<crate::platform::Signal>,
+    /// Tray "Pause": Explorer drags no longer open the wheel.
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set by tray "Exit"; otherwise closing the window only hides it (resident app, SPEC FR-GEN-001).
+    exiting: bool,
+    toast: Option<pages::jobs::Toast>,
     prompt_seen: usize,
 }
 
@@ -44,6 +52,11 @@ impl ImageConverterApp {
         i18n::set(lang.resolve());
         theme::apply(&cc.egui_ctx);
         let (tx, rx) = mpsc::channel();
+        let repaint = cc.egui_ctx.clone();
+        let notify: crate::platform::Notify = std::sync::Arc::new(move || repaint.request_repaint());
+        let (sig_tx, signals) = mpsc::channel();
+        let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::platform::start(sig_tx, notify.clone(), paused.clone());
         let mut state = AppState::default();
         let saved = get("convert_format");
         if let Some(f) = OutputFormat::ALL.into_iter().find(|f| f.extension() == saved) { state.convert_format = f; }
@@ -58,8 +71,12 @@ impl ImageConverterApp {
             tx, rx, view: PreviewView::default(), details: None,
             // eframe restores a saved window itself (and clamps it to the monitors); only centre on first launch.
             placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0,
-            theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0 };
+            theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0,
+            jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None };
         app.apply_nav(get("tab").parse().unwrap_or(0));
+        // Debug builds: open the click-mode wheel at (600, 400) on these files, to look at it without a drag.
+        #[cfg(debug_assertions)]
+        if let Ok(p) = std::env::var("GDRA_DEMO_WHEEL") { app.wheel.open(600, 400, false, std::env::split_paths(&p).collect()); }
         app
     }
 
@@ -128,6 +145,9 @@ impl ImageConverterApp {
 }
 
 impl eframe::App for ImageConverterApp {
+    /// Only transparent viewports (the wheel) show this; keeps the area around the ring see-through.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0; 4] }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string("theme_mode", self.theme_mode.key().into());
         storage.set_string("lang", self.lang.key().into());
@@ -145,6 +165,7 @@ impl eframe::App for ImageConverterApp {
         if !self.placed { self.place_window(&ctx); }
         self.update_theme(&ctx);
         self.state.poll();
+        self.resident(&ctx);
 
         let (dropped, dragging) = ctx.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
         if !dropped.is_empty() { self.state.add_paths(dropped.iter().map(|f| f.path().to_path_buf())); }
@@ -165,6 +186,12 @@ impl eframe::App for ImageConverterApp {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 18)).show(ui, |ui| {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
+                    if self.nav == 3 {
+                        let mut notice = None;
+                        pages::jobs::show(ui, &mut self.jobs, &mut notice);
+                        if let Some(n) = notice { self.toast = Some(pages::jobs::Toast::Text(n, std::time::Instant::now())); }
+                        return;
+                    }
                     action = pages::converter::show(ui, &mut self.state, pages::converter::PageArgs {
                         preview: self.preview.as_ref(),
                         preview_loading: self.generation != self.generation_done,
@@ -201,11 +228,12 @@ impl ImageConverterApp {
     /// Sidebar tabs: 0 = Compress (keep each file's format), 1 = Convert (one chosen format).
     /// Sidebar tabs: 0 = Compress (keep each file's format), 1 = Convert (one chosen format), 2 = Security.
     fn apply_nav(&mut self, i: usize) {
-        self.nav = i.min(2);
+        self.nav = i.min(3);
         match self.nav {
             0 => self.state.set_format(OutputFormat::Same),
             1 => { let f = self.state.convert_format; self.state.set_format(f); }
-            _ => self.quarantine = security::quarantine::list(&self.state.quarantine_dir),
+            2 => self.quarantine = security::quarantine::list(&self.state.quarantine_dir),
+            _ => {}
         }
     }
 }
@@ -225,4 +253,73 @@ impl ImageConverterApp {
             theme::apply(ctx);
         }
     }
+}
+
+/// Resident-app behaviour: tray/hook signals, the wheel, jobs and the result toast.
+impl ImageConverterApp {
+    fn resident(&mut self, ctx: &egui::Context) {
+        use crate::platform::Signal;
+        use std::sync::atomic::Ordering;
+        while let Ok(s) = self.signals.try_recv() {
+            match s {
+                Signal::Open { x, y, drag, files } => self.wheel.open(x, y, drag, files),
+                Signal::Cycle => self.wheel.cycle(),
+                Signal::Cancel => self.wheel.close(),
+                Signal::DragEnded => self.wheel.drag_ended(),
+                Signal::ShowWorkspace => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Signal::TogglePause => {
+                    let now = !self.paused.fetch_xor(true, Ordering::Relaxed);
+                    self.toast = Some(pages::jobs::Toast::Text(if now { tr("Wheel paused", "Đã tạm dừng vòng thao tác") } else { tr("Wheel on", "Đã bật vòng thao tác") }.into(), std::time::Instant::now()));
+                }
+                Signal::Exit => { self.exiting = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+            }
+        }
+        // Closing the window hides it; the app stays in the tray until "Exit".
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
+        if let Some(id) = self.jobs.poll().pop() { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
+        pages::jobs::toast(ctx, &mut self.jobs, &mut self.toast);
+        if self.jobs.list.iter().any(|j| j.status == crate::domain::jobs::Status::Running) { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+    }
+
+    fn run_pick(&mut self, ctx: &egui::Context, pick: crate::ui::wheel::Pick) {
+        use crate::domain::registry::{can_apply, Op};
+        let note = |s: String| Some(pages::jobs::Toast::Text(s, std::time::Instant::now()));
+        if let Err(why) = can_apply(&pick.op, &pick.files) { self.toast = note(format!("{}: {why}", tr("Not run", "Không chạy"))); return; }
+        let items = &pick.files.items;
+        let lines = |f: fn(&crate::domain::context::Item) -> String| items.iter().map(f).collect::<Vec<_>>().join("\r\n");
+        match pick.op.op {
+            Op::Reveal => utils::os::reveal(&items[0].path),
+            Op::CopyPath => { ctx.copy_text(lines(|i| i.path.display().to_string())); self.toast = note(tr("Path copied", "Đã copy đường dẫn").into()); }
+            Op::CopyName => { ctx.copy_text(lines(|i| i.name.clone())); self.toast = note(tr("Name copied", "Đã copy tên").into()); }
+            Op::Terminal => {
+                let dir = if items[0].path.is_dir() { items[0].path.clone() } else { items[0].path.parent().map(|p| p.to_path_buf()).unwrap_or_default() };
+                // Arguments are passed as separate argv values, never a concatenated shell string (SPEC SEC-007).
+                if std::process::Command::new("wt").arg("-d").arg(&dir).spawn().is_err() {
+                    #[cfg(windows)] { use std::os::windows::process::CommandExt; let _ = std::process::Command::new("cmd").current_dir(&dir).creation_flags(0x10).spawn(); }
+                }
+            }
+            Op::CopyTo | Op::MoveTo => {
+                let Some(dest) = rfd::FileDialog::new().set_title(pick_title(pick.op.op)).pick_folder() else { return };
+                if pick.op.op == Op::MoveTo {
+                    let text = format!("{} {} → {}", tr("Move", "Chuyển"), items.len(), dest.display());
+                    let ok = rfd::MessageDialog::new().set_title("Gdra").set_description(text).set_buttons(rfd::MessageButtons::OkCancel).show();
+                    if ok != rfd::MessageDialogResult::Ok { return; }
+                }
+                self.jobs.submit(pick.op, &pick.files, Some(dest));
+            }
+            _ => { self.jobs.submit(pick.op, &pick.files, None); }
+        }
+    }
+}
+
+fn pick_title(op: crate::domain::registry::Op) -> &'static str {
+    if op == crate::domain::registry::Op::MoveTo { tr("Move to folder", "Chuyển tới thư mục") } else { tr("Copy to folder", "Copy tới thư mục") }
 }

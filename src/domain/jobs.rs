@@ -1,0 +1,115 @@
+//! Job queue (SPEC §5.4, S12): background execution, per-item results, cooperative cancel, undo records.
+use super::{context::FileContext, exec::{self, Undo}, registry::{Batch, Descriptor, Op}};
+use rayon::prelude::*;
+use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, time::{Duration, SystemTime}};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status { Running, Succeeded, Partial, Failed, Cancelled }
+
+#[derive(Debug, Clone)]
+pub struct ItemResult { pub input: PathBuf, pub output: Result<PathBuf, String> }
+
+pub struct Job {
+    pub id: u64,
+    pub descriptor: Descriptor,
+    pub status: Status,
+    pub total: usize,
+    pub items: Vec<ItemResult>,
+    pub undo: Vec<Undo>,
+    pub finished: Option<SystemTime>,
+    /// Set once undo ran (a second undo is refused).
+    pub undone: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Job {
+    pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
+    pub fn cancel(&self) { self.cancel.store(true, Ordering::Relaxed); }
+    /// Undo is offered for this long after the job ends (SPEC S13: short window).
+    pub fn undo_open(&self, window: Duration) -> bool {
+        !self.undone && !self.undo.is_empty() && self.finished.is_some_and(|f| f.elapsed().is_ok_and(|e| e < window))
+    }
+}
+
+enum Event { Item(u64, ItemResult, Option<Undo>), Done(u64) }
+
+pub struct Jobs {
+    pub list: Vec<Job>,
+    next: u64,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    /// Wakes the UI (egui repaint) when something changed; the domain does not know about egui.
+    notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Jobs {
+    pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { list: Vec::new(), next: 1, tx, rx, notify }
+    }
+
+    /// Starts the operation on a background thread; returns the job id.
+    pub fn submit(&mut self, d: Descriptor, ctx: &FileContext, dest: Option<PathBuf>) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let total = if d.batch == Batch::Aggregate { 1 } else { ctx.items.len() };
+        self.list.push(Job { id, descriptor: d, status: Status::Running, total, items: Vec::new(), undo: Vec::new(),
+            finished: None, undone: false, cancel: cancel.clone() });
+        let (items, tx, notify) = (ctx.items.clone(), self.tx.clone(), self.notify.clone());
+        std::thread::spawn(move || {
+            let send = |r: ItemResult, u: Option<Undo>| { let _ = tx.send(Event::Item(id, r, u)); notify(); };
+            if d.op == Op::Zip {
+                let r = exec::zip(&items);
+                let input = items.first().map(|i| i.path.clone()).unwrap_or_default();
+                match r { Ok((out, u)) => send(ItemResult { input, output: Ok(out) }, Some(u)), Err(e) => send(ItemResult { input, output: Err(e) }, None) }
+            } else {
+                // Image work is CPU-bound; rayon caps it at the core count. One bad file never stops the others.
+                items.par_iter().for_each(|item| {
+                    if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err("Cancelled".into()) }, None); }
+                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref())).unwrap_or_else(|_| Err("Processing crashed".into()));
+                    match r {
+                        Ok((out, u)) => send(ItemResult { input: item.path.clone(), output: Ok(out) }, Some(u)),
+                        Err(e) => send(ItemResult { input: item.path.clone(), output: Err(e) }, None),
+                    }
+                });
+            }
+            let _ = tx.send(Event::Done(id));
+            notify();
+        });
+        id
+    }
+
+    /// Applies finished work; call once per frame. Returns ids of jobs that just ended.
+    pub fn poll(&mut self) -> Vec<u64> {
+        let mut ended = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                Event::Item(id, r, u) => if let Some(j) = self.get_mut(id) { j.items.push(r); j.undo.extend(u); },
+                Event::Done(id) => if let Some(j) = self.get_mut(id) {
+                    let ok = j.items.iter().filter(|i| i.output.is_ok()).count();
+                    j.status = if j.cancel.load(Ordering::Relaxed) && ok < j.total { Status::Cancelled }
+                        else if ok == j.total { Status::Succeeded } else if ok == 0 { Status::Failed } else { Status::Partial };
+                    j.finished = Some(SystemTime::now());
+                    ended.push(id);
+                },
+            }
+        }
+        ended
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Job> { self.list.iter_mut().find(|j| j.id == id) }
+
+    /// Undoes every eligible output of the job; returns how many items were undone and what was refused.
+    pub fn undo(&mut self, id: u64) -> Result<usize, String> {
+        let job = self.get_mut(id).ok_or("No such job")?;
+        if job.undone { return Err("Already undone".into()); }
+        job.undone = true;
+        let mut done = 0;
+        let mut refused = Vec::new();
+        for u in &job.undo {
+            match super::undo::apply(u) { Ok(()) => done += 1, Err(e) => refused.push(e) }
+        }
+        if refused.is_empty() { Ok(done) } else { Err(refused.join("; ")) }
+    }
+}
