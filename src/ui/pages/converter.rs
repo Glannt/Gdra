@@ -21,7 +21,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, args: PageArgs) -> file_tab
         let left = ((width - gap) * 0.40).max(340.0);
         ui.allocate_ui_with_layout(egui::vec2(left, row_h), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(left);
-            settings_panel::show(ui, state, row_h - 40.0);
+            let sample = args.preview.filter(|p| p.format == state.settings.format).map(|p| (p.input_bytes, p.output_bytes));
+            settings_panel::show(ui, state, row_h - 40.0, sample);
         });
         ui.add_space(gap - ui.spacing().item_spacing.x); // set spacing would leak into the cards
         let right = ui.available_width();

@@ -245,3 +245,8 @@ Test mới:
 - Phone photos are no longer sideways: the EXIF orientation is applied on decode and in `dimensions`.
 - The decoder is picked from the file's first bytes, so a WebP saved as `.jpg` (or a PNG as `.webp`) still opens.
 - JPG output lays transparent areas on white instead of black. The settings panel says so when JPG is chosen.
+
+## v0.2.4 (patch: presets, size estimate)
+
+- Compression presets (S30, image domain): Web, Email and Archive are built in. "+" saves the current settings under a name; right-click a preset to delete it. Stored in the `presets` key.
+- "Estimated output ≈ X (±%)" above the run button: the previewed image's real ratio applied to every queued file, capped by the size limit.

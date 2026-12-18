@@ -78,6 +78,7 @@ impl ImageConverterApp {
         let saved = get("convert_format");
         if let Some(f) = OutputFormat::ALL.into_iter().find(|f| f.extension() == saved) { state.convert_format = f; }
         state.auto_scan = get("auto_scan") != "0";
+        if let Some(text) = cc.storage.and_then(|s| s.get_string("presets")) { state.presets = crate::state::presets::load(&text); }
         state.scan_opts.defender = get("defender") == "1";
         state.scan_opts.clamav = get("clamav") == "1";
         state.scan_opts.deep = get("deep_scan") == "1";
@@ -199,6 +200,7 @@ impl eframe::App for ImageConverterApp {
         storage.set_string("convert_format", self.state.convert_format.extension().into());
         let flag = |b: bool| if b { "1" } else { "0" }.to_string();
         storage.set_string("auto_scan", flag(self.state.auto_scan));
+        storage.set_string("presets", crate::state::presets::save(&self.state.presets));
         storage.set_string("defender", flag(self.state.scan_opts.defender));
         storage.set_string("clamav", flag(self.state.scan_opts.clamav));
         storage.set_string("deep_scan", flag(self.state.scan_opts.deep));

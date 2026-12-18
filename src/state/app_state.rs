@@ -18,6 +18,10 @@ pub struct AppState {
     /// Files quarantined by the latest scans that the user has not decided about yet.
     pub quarantine_prompt: Vec<quarantine::Entry>,
     task: Option<ConversionTask>,
+    /// Saved compression presets (Settings panel chips); the built-in ones until the user saves their own.
+    pub presets: Vec<super::presets::Preset>,
+    /// Name being typed for a new preset; `None` while the name field is closed.
+    pub preset_draft: Option<String>,
     scans: Vec<std::sync::mpsc::Receiver<ScanResult>>,
 }
 impl Default for AppState {
@@ -27,9 +31,20 @@ impl Default for AppState {
         resize_enabled: false, resize_w: 1920, resize_h: 1080, target_kb: 200, convert_format: OutputFormat::WebP, task: None, scans: vec![],
         auto_scan: true, scan_opts: security::Options { blocklist: std::sync::Arc::new(security::load_blocklist(&security::data_dir().join("blocklist.txt"))),
             sandbox: std::env::current_exe().ok(), ..Default::default() },
-        quarantine_dir: security::data_dir().join("quarantine"), quarantine_prompt: vec![] } }
+        quarantine_dir: security::data_dir().join("quarantine"), quarantine_prompt: vec![], presets: super::presets::defaults(), preset_draft: None } }
 }
 impl AppState {
+    /// Expected total output for the whole queue, from one sample the preview really encoded (`sample_in` → `sample_out`
+    /// bytes): the sample's ratio applied to every file, capped by the size limit when one is set. `None` without a sample.
+    pub fn estimate_output(&self, sample_in: u64, sample_out: u64) -> Option<u64> {
+        if sample_in == 0 || self.files.is_empty() { return None; }
+        let ratio = sample_out as f64 / sample_in as f64;
+        Some(self.files.iter().map(|f| {
+            let guess = (f.size_bytes as f64 * ratio) as u64;
+            match self.settings.compression { crate::models::conversion::Compression::TargetKb(kb) => guess.min(kb as u64 * 1024), _ => guess }
+        }).sum())
+    }
+
     /// Accepts any mix of files and folders; folders are scanned on a background thread, non-images are ignored.
     /// Only file metadata is read (no decoding) so large folders import quickly.
     pub fn add_paths(&mut self, paths: impl IntoIterator<Item=PathBuf>) {

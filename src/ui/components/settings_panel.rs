@@ -2,7 +2,8 @@ use crate::ui::i18n::tr;
 use eframe::egui::{self, Stroke};
 use crate::{models::conversion::{Compression, OutputFormat}, state::app_state::AppState, ui::{icons, theme, widgets}};
 
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
+/// `sample`: input and output bytes of the image the preview encoded with the current format, for the size estimate.
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32, sample: Option<(u64, u64)>) {
     widgets::card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height(min_height);
@@ -27,6 +28,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
             ui.add_space(6.0);
         }
 
+        presets(ui, state);
         ui.label(theme::muted(tr("Compression", "Mức nén"), 12.0));
         ui.horizontal(|ui| {
             let c = state.settings.compression;
@@ -89,6 +91,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32) {
                 egui::CollapsingHeader::new(theme::bold(tr("Advanced Options", "Tuỳ chọn nâng cao"), 13.0)).id_salt("advanced").show(ui, |ui| advanced(ui, state));
             });
 
+        if let Some(out) = sample.and_then(|(i, o)| state.estimate_output(i, o)) {
+            let total: u64 = state.files.iter().map(|f| f.size_bytes).sum();
+            let change = (out as f64 / total.max(1) as f64 - 1.0) * 100.0;
+            ui.add_space(6.0);
+            ui.label(theme::bold(format!("{} ≈ {}  ({:+.0}%)", tr("Estimated output", "Ước tính kết quả"), crate::utils::format::bytes(out), change), 12.5));
+            ui.label(theme::muted(format!("{} {} · {}", state.files.len(), tr("images", "ảnh"), tr("based on the previewed image", "dựa trên ảnh đang xem trước")), 11.0));
+        }
         ui.add_space(10.0);
         let size = egui::vec2(180.0, 30.0); // fixed width, not stretched across the panel
         if state.is_running {
@@ -130,4 +139,38 @@ fn advanced(ui: &mut egui::Ui, state: &mut AppState) {
     ui.checkbox(&mut state.settings.overwrite, tr("Overwrite existing files", "Ghi đè file đã có"));
     ui.checkbox(&mut state.recursive_scan, tr("Scan subfolders when adding a folder", "Quét cả thư mục con khi thêm thư mục"));
     ui.label(theme::muted(tr("Metadata (EXIF) is not copied.", "Metadata (EXIF) không được giữ lại."), 11.0));
+}
+
+/// Preset chips: click applies, right-click deletes, "+" saves the current settings under a name.
+fn presets(ui: &mut egui::Ui, state: &mut AppState) {
+    use crate::state::presets::Preset;
+    ui.label(theme::muted(tr("Presets", "Preset"), 12.0));
+    let (mut remove, mut pick) = (None, None);
+    ui.horizontal_wrapped(|ui| {
+        for (i, p) in state.presets.iter().enumerate() {
+            let chip = widgets::chip(ui, &p.name, p.matches(state)).on_hover_text(tr("Click to use · right-click to delete", "Bấm để dùng · chuột phải để xoá"));
+            if chip.clicked() { pick = Some(p.clone()); }
+            chip.context_menu(|ui| if ui.button(tr("Delete preset", "Xoá preset")).clicked() { remove = Some(i); ui.close(); });
+        }
+        if state.preset_draft.is_none() && ui.button("+").on_hover_text(tr("Save current settings as a preset", "Lưu cài đặt hiện tại thành preset")).clicked() {
+            state.preset_draft = Some(String::new());
+        }
+    });
+    if let Some(i) = remove { state.presets.remove(i); }
+    if let Some(p) = pick { p.apply(state); }
+    let Some(mut name) = state.preset_draft.take() else { return };
+    let mut keep = true;
+    ui.horizontal(|ui| {
+        let edit = ui.add(egui::TextEdit::singleline(&mut name).hint_text(tr("Preset name", "Tên preset")).desired_width(160.0));
+        if !edit.has_focus() && name.is_empty() { edit.request_focus(); }
+        let ok = !name.trim().is_empty();
+        if ui.add_enabled(ok, egui::Button::new(tr("Save", "Lưu"))).clicked() || (ok && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            let p = Preset::capture(&name, state);
+            state.presets.retain(|q| q.name != p.name); // same name replaces
+            state.presets.push(p);
+            keep = false;
+        }
+        if ui.button(tr("Cancel", "Huỷ")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { keep = false; }
+    });
+    if keep { state.preset_draft = Some(name); }
 }
