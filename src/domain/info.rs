@@ -34,17 +34,21 @@ pub fn read(path: &Path) -> Vec<Field> {
             None => out.push(("Embedded metadata", "EXIF block", "None".into())),
         }
     }
-    if matches!(crate::domain::capability::detect(path), FileKind::Audio | FileKind::Video) { media(path, &mut out); }
     out
 }
 
-/// Container and streams via ffprobe. A missing FFmpeg or a failed probe is shown, never fatal.
-fn media(path: &Path, out: &mut Vec<Field>) {
+/// True for files whose streams File info should probe (content-based, not the extension).
+pub fn is_media(path: &Path) -> bool { matches!(crate::domain::capability::detect(path), FileKind::Audio | FileKind::Video) }
+
+/// Container and streams via ffprobe. Slow, so callers run it off the UI thread; `cancel` kills the probe.
+/// A missing FFmpeg or a failed probe is shown as a field, never fatal.
+pub fn media(path: &Path, cancel: &AtomicBool) -> Vec<Field> {
+    let mut out: Vec<Field> = Vec::new();
     let Some(t) = crate::media::ffmpeg::cached() else {
         out.push(("Media", "Streams", "Install FFmpeg (Settings › Advanced) to see streams".into()));
-        return;
+        return out;
     };
-    match crate::media::ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), &AtomicBool::new(false)) {
+    match crate::media::ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), cancel) {
         Err(e) => out.push(("Media", "Error", e)),
         Ok(p) => {
             out.push(("Media", "Container", p.container));
@@ -56,6 +60,7 @@ fn media(path: &Path, out: &mut Vec<Field>) {
             }
         }
     }
+    out
 }
 
 /// `m:ss`, or `h:mm:ss` from one hour.
@@ -210,7 +215,7 @@ mod tests {
         let mut args = args;
         args.push(format!("file:{}", f.display()).into());
         crate::media::ffmpeg::run(&t.ffmpeg, &args, std::time::Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
-        let fields = read(&f);
+        let fields = media(&f, &AtomicBool::new(false));
         let _ = std::fs::remove_dir_all(&d);
         let get = |s: &str, k: &str| fields.iter().find(|x| x.0 == s && x.1 == k).map(|x| x.2.clone());
         assert_eq!(get("Media", "Container").as_deref(), Some("mp3"));
