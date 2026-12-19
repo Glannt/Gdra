@@ -75,6 +75,45 @@ jobs:
           $s = Get-AuthenticodeSignature (Get-Item out\*.exe)
           if ($s.Status -ne 'Valid') { throw "signature: $($s.Status)" }
 
+      # The setup wizard wraps the (signed, when signing is on) portable exe from out\.
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $v = (Get-Item target\release\image-converter.exe).VersionInfo.ProductVersion
+          $exe = (Get-Item out\*.exe).FullName
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" "/DSourceExe=$exe" "/O$PWD\out" installer\gdra.iss
+          if ($LASTEXITCODE) { throw "ISCC failed: $LASTEXITCODE" }
+
+      - name: Upload unsigned installer
+        id: setup
+        uses: actions/upload-artifact@v7
+        with:
+          name: gdra-setup-unsigned
+          path: out/*-setup.exe
+          if-no-files-found: error
+
+      - name: Sign installer with SignPath
+        if: env.SIGN == 'true' && startsWith(github.ref, 'refs/tags/')
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-setup
+
+      - name: Use signed installer
+        if: env.SIGN == 'true' && startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          Copy-Item signed-setup\*.exe out\ -Force
+          $s = Get-AuthenticodeSignature (Get-Item out\*-setup.exe)
+          if ($s.Status -ne 'Valid') { throw "installer signature: $($s.Status)" }
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -82,14 +121,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $exe = Get-Item out\*.exe
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($exe.Name)" | Set-Content -NoNewline "$($exe.FullName).sha256"
+          $files = @("THIRD-PARTY-LICENSES.txt")
+          $hashes = foreach ($exe in Get-Item out\*.exe) {
+            $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($exe.Name)" | Set-Content -NoNewline "$($exe.FullName).sha256"
+            $files += $exe.FullName, "$($exe.FullName).sha256"
+            "- ``$($exe.Name)``: ``$hash``"
+          }
           # Notes: this version's section of CHANGELOG.md.
           $section = ((Get-Content CHANGELOG.md -Raw) -split "(?m)^## ") | Where-Object { $_ -match "^$([regex]::Escape($tag))\b" } | Select-Object -First 1
           $notes = ($section -replace "^[^\r\n]*\r?\n", "").Trim()
           $signed = if ($env:SIGN -eq 'true') { "Signed by SignPath Foundation." } else { "Not code-signed yet: SmartScreen may ask once (More info → Run anyway)." }
-          "$notes`n`n$signed`n`nSHA-256: ``$hash``" | Set-Content notes.md
+          $pick = "Two downloads: ``*-setup.exe`` installs Gdra (Start menu, uninstall entry); the other exe is portable and runs as is."
+          "$notes`n`n$pick`n`n$signed`n`nSHA-256:`n$($hashes -join "`n")" | Set-Content notes.md
           gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) { gh release upload $tag $exe.FullName "$($exe.FullName).sha256" THIRD-PARTY-LICENSES.txt --clobber }
-          else { gh release create $tag $exe.FullName "$($exe.FullName).sha256" THIRD-PARTY-LICENSES.txt --title "Gdra $tag" --notes-file notes.md --verify-tag }
+          if ($LASTEXITCODE -eq 0) { gh release upload $tag @files --clobber }
+          else { gh release create $tag @files --title "Gdra $tag" --notes-file notes.md --verify-tag }

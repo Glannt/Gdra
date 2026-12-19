@@ -4,6 +4,11 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## v0.3.5
+
+### Added
+- Installer (`Gdra-vX.Y.Z-windows-x64-setup.exe`) next to the portable exe. It is a setup wizard with pages for install mode (just me or all users), welcome, licence, folder, Start menu folder, options (desktop shortcut, start with Windows), ready and finish. It adds an uninstall entry. The uninstaller removes the startup entry and offers to delete settings.
+
 ## v0.3.4
 
 ### Fixed
