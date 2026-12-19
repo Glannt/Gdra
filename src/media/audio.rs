@@ -26,7 +26,7 @@ fn file_arg(p: &Path) -> OsString {
 
 /// `stream` is the n-th audio stream (`0:a:n`). `-f` is required because the temp name ends in `.tmp`.
 pub fn args(input: &Path, temp: &Path, f: AudioFormat, stream: u32) -> Vec<OsString> {
-    // -nostats/-loglevel error: `run` keeps all of stderr in memory, so keep it small.
+    // -nostats/-loglevel error: `run` keeps only the end of stderr, so keep the useful part small.
     let mut a: Vec<OsString> = ["-hide_banner", "-nostats", "-loglevel", "error", "-nostdin", "-y", "-i"].map(OsString::from).to_vec();
     a.push(file_arg(input));
     a.extend(["-map".into(), format!("0:a:{stream}").into()]);
@@ -43,20 +43,31 @@ pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, 
     let src = ffmpeg::probe(t, input, cancel)?;
     if src.audio().next().is_none() { return Err("No audio stream".into()); }
     let temp = Temp::new(dir).map_err(|e| e.to_string())?;
+    let estimated = estimated_duration(&src.container);
     // shortcut: unknown source duration gets the 60 s floor, so a long file without a duration may time out; pass a size-based guess if that shows up.
-    let timeout = Duration::from_secs_f64(src.duration_s.map_or(60.0, |d| (4.0 * d).max(60.0)));
+    // A bitrate-estimated duration can be far below the decoded length (VBR MP3 without Xing, ADTS AAC), hence 8x there.
+    let factor = if estimated { 8.0 } else { 4.0 };
+    let timeout = Duration::from_secs_f64(src.duration_s.map_or(60.0, |d| (factor * d).max(60.0)));
     ffmpeg::run(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel)?;
     let invalid = || "Output failed validation".to_string();
     let out = ffmpeg::probe(t, temp.path(), cancel).map_err(|e| if e == "Cancelled" { e } else { invalid() })?;
     let audio: Vec<_> = out.audio().collect();
     let one_ok = audio.len() == 1 && audio[0].codec == f.codec();
     let dur_ok = match (src.duration_s, out.duration_s) {
+        // The source duration was only a guess from the bitrate; ffmpeg exit 0 already means it decoded to EOF.
+        (_, Some(b)) if estimated => b > 0.0,
         (Some(a), Some(b)) => (a - b).abs() <= (0.02 * a).max(0.5),
         (None, b) => b.is_some(), // nothing to compare against; still require a readable duration
         (Some(_), None) => false,
     };
     if !(one_ok && dur_ok) { return Err(invalid()); }
     temp.publish(dir, stem, f.ext()).map_err(|e| e.to_string())
+}
+
+/// Raw and ADTS streams have no duration field, so ffprobe guesses it from the bitrate (wrong for VBR).
+/// `container` is ffprobe's `format_name`, possibly a comma list.
+fn estimated_duration(container: &str) -> bool {
+    container.split(',').any(|c| matches!(c, "mp3" | "aac" | "ac3" | "eac3" | "mp2" | "dts" | "truehd" | "mlp" | "amr"))
 }
 
 #[cfg(test)]
@@ -72,6 +83,12 @@ mod tests {
         let n = a.len();
         assert_eq!((&a[n - 3], &a[n - 2], &a[n - 1]), (&"-f".into(), &"mp3".into(), &OsString::from(r"file:C:\x\.gdra-1-0.tmp")));
         assert!(a.iter().any(|s| s == "0:a:0") && a.iter().any(|s| s == "libmp3lame"));
+    }
+
+    #[test]
+    fn estimated_containers() {
+        assert!(estimated_duration("mp3") && estimated_duration("aac") && estimated_duration("eac3"));
+        assert!(!estimated_duration("wav") && !estimated_duration("mov,mp4,m4a,3gp,3g2,mj2") && !estimated_duration("ogg"));
     }
 
     #[test]

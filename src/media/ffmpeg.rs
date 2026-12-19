@@ -61,13 +61,12 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
         Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e); }
     };
     // shortcut: no memory or process cap outside Windows (needs setrlimit via libc); timeout and cancel still apply.
-    let drain = |p: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = p { let _ = p.read_to_end(&mut buf); }
-        String::from_utf8_lossy(&buf).into_owned()
+    let drain = |p: Option<Box<dyn Read + Send>>, cap: usize, keep_end: bool| std::thread::spawn(move || {
+        let (buf, over) = p.map_or((Vec::new(), false), |p| read_bounded(p, cap, keep_end));
+        (String::from_utf8_lossy(&buf).into_owned(), over)
     });
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _), STDOUT_CAP, false);
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _), STDERR_KEEP, true);
     let start = Instant::now();
     let status = loop {
         let stop = if cancel.load(Ordering::Relaxed) { Some("Cancelled".to_string()) }
@@ -80,15 +79,46 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
             Err(e) => { let _ = child.kill(); return Err(e.to_string()); }
         }
     };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if status.success() { Ok(out) } else { Err(tail(&err, status.code().unwrap_or(-1))) }
+    let ((out, too_big), (err, _)) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if !status.success() { Err(tail(&err, status.code().unwrap_or(-1))) }
+    else if too_big { Err("Output too large".into()) }
+    else { Ok(out) }
 }
 
-/// The last 5 non-empty stderr lines, at most 300 chars: enough to name the problem, small enough for a toast.
+/// Stdout carries ffprobe's report (a few KB) or `-version`; more than this is not something Gdra asked for.
+const STDOUT_CAP: usize = 8 << 20;
+/// Stderr is only read for its tail; a corrupt long file can log hundreds of KB.
+const STDERR_KEEP: usize = 64 << 10;
+
+/// Reads `r` to EOF (so the child never blocks on a full pipe) but stores at most `cap` bytes:
+/// the last ones if `keep_end`, else the first. The flag says whether bytes were dropped.
+fn read_bounded(mut r: impl Read, cap: usize, keep_end: bool) -> (Vec<u8>, bool) {
+    let (mut buf, mut chunk, mut over) = (Vec::new(), [0u8; 8192], false);
+    loop {
+        let n = match r.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if keep_end {
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.len() > cap { over = true; buf.drain(..buf.len() - cap); }
+        } else {
+            let room = cap - buf.len();
+            buf.extend_from_slice(&chunk[..n.min(room)]);
+            over |= n > room;
+        }
+    }
+    (buf, over)
+}
+
+/// The last 5 non-empty stderr lines, at most their last 300 chars: enough to name the problem, small enough for a toast.
 fn tail(stderr: &str, code: i32) -> String {
     let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() { return format!("exit code {code}"); }
-    lines[lines.len().saturating_sub(5)..].join("\n").chars().take(300).collect()
+    let s = lines[lines.len().saturating_sub(5)..].join("\n");
+    s.chars().skip(s.chars().count().saturating_sub(300)).collect()
 }
 
 /// Streams and container of `input`. The `file:` prefix stops a name like `-x` or `pipe:` being read as an option or protocol.
@@ -213,5 +243,18 @@ mod tests {
         assert_eq!(tail("a\n\nb\nc\nd\ne\nf\n", 9), "b\nc\nd\ne\nf");
         assert_eq!(tail("", 2), "exit code 2");
         assert_eq!(tail(&"x".repeat(500), 1).chars().count(), 300);
+        let long = format!("{}ồ end", "a".repeat(400));
+        let t = tail(&long, 1);
+        assert!(t.chars().count() == 300 && t.ends_with("ồ end"), "{t}");
+    }
+
+    #[test]
+    fn read_bounded_keeps_the_end_or_the_start() {
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let (end, over) = read_bounded(&data[..], STDERR_KEEP, true);
+        assert!(over && end.len() == STDERR_KEEP && end[..] == data[data.len() - STDERR_KEEP..]);
+        let (start, over) = read_bounded(&data[..], 1000, false);
+        assert!(over && start[..] == data[..1000]);
+        assert_eq!(read_bounded(&b"small"[..], 1000, false), (b"small".to_vec(), false));
     }
 }
