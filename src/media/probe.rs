@@ -40,12 +40,27 @@ fn new_stream(index: u32) -> Stream {
     Stream { index, kind: StreamKind::Data, codec: String::new(), profile: None, sample_rate: None, channels: None, channel_layout: None, bit_rate: None, language: None, width: None, height: None, attached_pic: false }
 }
 
+/// Strips exactly one surrounding `"` pair, then undoes ffprobe's flat escapes (`\"` `\\` `\n`).
+fn unquote(raw: &str) -> String {
+    let r = raw.trim();
+    let r = r.strip_prefix('"').unwrap_or(r);
+    let r = r.strip_suffix('"').unwrap_or(r);
+    let mut out = String::with_capacity(r.len());
+    let mut it = r.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' { out.push(c); continue; }
+        match it.next() { Some('n') => out.push('\n'), Some(e @ ('"' | '\\')) => out.push(e), Some(o) => { out.push('\\'); out.push(o); } None => out.push('\\') }
+    }
+    out
+}
+
 pub fn parse_flat(text: &str) -> Result<Probe, String> {
     let mut p = Probe { container: String::new(), duration_s: None, bit_rate: None, tags: vec![], streams: vec![] };
     let mut streams: BTreeMap<u32, Stream> = BTreeMap::new();
     for line in text.lines() {
         let Some((key, raw)) = line.split_once('=') else { continue };
-        let v = raw.trim().trim_matches('"');
+        let v = unquote(raw);
+        let v = v.as_str();
         let val = (v != "N/A" && !v.is_empty()).then_some(v);
         if let Some(rest) = key.strip_prefix("streams.stream.") {
             let Some((i, k)) = rest.split_once('.') else { continue };
@@ -69,7 +84,7 @@ pub fn parse_flat(text: &str) -> Result<Probe, String> {
         } else if let Some(k) = key.strip_prefix("format.") {
             match k {
                 "format_name" => p.container = val.unwrap_or_default().to_string(),
-                "duration" => p.duration_s = val.and_then(|v| v.parse().ok()),
+                "duration" => p.duration_s = val.and_then(|v| v.parse::<f64>().ok()).filter(|d| d.is_finite()),
                 "bit_rate" => p.bit_rate = val.and_then(|v| v.parse().ok()),
                 _ => if let (Some(t), Some(v)) = (k.strip_prefix("tags."), val) { p.tags.push((t.to_lowercase(), v.to_string())) },
             }
@@ -125,6 +140,24 @@ format.bit_rate="193000"
         let p = parse_flat("streams.stream.0.codec_type=\"audio\"\nstreams.stream.0.tags.language=\"vie\"\nformat.format_name=\"matroska,webm\"\nformat.tags.TITLE=\"Bài hát\"\n").unwrap();
         assert_eq!(p.streams[0].language.as_deref(), Some("vie"));
         assert_eq!(p.tags, vec![("title".to_string(), "Bài hát".to_string())]);
+    }
+
+    #[test]
+    fn quotes_and_escapes_in_values() {
+        let p = parse_flat(r#"format.format_name="mp3"
+format.tags.title="Song \"Remix\""
+format.tags.album="a\\b\nc"
+"#).unwrap();
+        assert_eq!(p.tags[0].1, "Song \"Remix\"");
+        assert_eq!(p.tags[1].1, "a\\b\nc");
+    }
+
+    #[test]
+    fn non_finite_duration_is_none() {
+        for d in ["inf", "nan", "-inf"] {
+            let p = parse_flat(&format!("format.format_name=\"x\"\nformat.duration=\"{d}\"\n")).unwrap();
+            assert_eq!(p.duration_s, None, "{d}");
+        }
     }
 
     #[test]

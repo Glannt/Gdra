@@ -1,6 +1,7 @@
 //! File information (SPEC S11): file-system facts and, for images, size and the main EXIF fields.
 //! File-system timestamps and embedded metadata are kept in separate sections, as the SPEC asks.
-use std::path::Path;
+use crate::{domain::context::FileKind, media::probe::{Stream, StreamKind}};
+use std::{path::Path, sync::atomic::AtomicBool};
 
 /// (section, field, value). Sections: "General", "File system", "Image", "Embedded metadata".
 pub type Field = (&'static str, &'static str, String);
@@ -33,7 +34,57 @@ pub fn read(path: &Path) -> Vec<Field> {
             None => out.push(("Embedded metadata", "EXIF block", "None".into())),
         }
     }
+    if matches!(crate::domain::capability::detect(path), FileKind::Audio | FileKind::Video) { media(path, &mut out); }
     out
+}
+
+/// Container and streams via ffprobe. A missing FFmpeg or a failed probe is shown, never fatal.
+fn media(path: &Path, out: &mut Vec<Field>) {
+    let Some(t) = crate::media::ffmpeg::cached() else {
+        out.push(("Media", "Streams", "Install FFmpeg (Settings › Advanced) to see streams".into()));
+        return;
+    };
+    match crate::media::ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), &AtomicBool::new(false)) {
+        Err(e) => out.push(("Media", "Error", e)),
+        Ok(p) => {
+            out.push(("Media", "Container", p.container));
+            if let Some(d) = p.duration_s { out.push(("Media", "Duration", duration(d))); }
+            if let Some(b) = p.bit_rate { out.push(("Media", "Bit rate", kbps(b))); }
+            for s in &p.streams {
+                let kind = match s.kind { StreamKind::Audio => "Audio", StreamKind::Video => "Video", StreamKind::Subtitle => "Subtitle", StreamKind::Data => "Data", StreamKind::Attachment => "Attachment" };
+                out.push(("Streams", kind, stream_line(s)));
+            }
+        }
+    }
+}
+
+/// `m:ss`, or `h:mm:ss` from one hour.
+fn duration(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+fn kbps(b: u64) -> String { format!("{} kb/s", (b as f64 / 1000.0).round()) }
+
+/// `#0 mp3 · 44.1 kHz · stereo · 192 kb/s · vie`; parts that ffprobe did not report are skipped.
+fn stream_line(s: &Stream) -> String {
+    let mut parts = vec![format!("#{} {}", s.index, s.codec)];
+    if s.attached_pic { parts.push("cover art".into()); }
+    if let Some(r) = s.sample_rate {
+        let k = r as f64 / 1000.0;
+        parts.push(if r % 1000 == 0 { format!("{} kHz", r / 1000) } else { format!("{k:.1} kHz") });
+    }
+    match (s.channels, &s.channel_layout) {
+        (Some(1), _) => parts.push("mono".into()),
+        (Some(2), _) => parts.push("stereo".into()),
+        (_, Some(l)) => parts.push(l.clone()),
+        (Some(n), None) => parts.push(format!("{n} ch")),
+        _ => {}
+    }
+    if let (Some(w), Some(h)) = (s.width, s.height) { parts.push(format!("{w}×{h}")); }
+    if let Some(b) = s.bit_rate { parts.push(kbps(b)); }
+    if let Some(l) = &s.language { parts.push(l.clone()); }
+    parts.join(" · ")
 }
 
 fn exif(path: &Path) -> Option<Vec<u8>> {
@@ -120,5 +171,50 @@ mod tests {
     #[test]
     fn utc_stamp() {
         assert_eq!(stamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)), "2023-11-14 22:13:20 UTC");
+    }
+
+    fn mp3_stream() -> Stream {
+        Stream { index: 0, kind: StreamKind::Audio, codec: "mp3".into(), profile: None, sample_rate: Some(44100), channels: Some(2), channel_layout: Some("stereo".into()), bit_rate: Some(192_000), language: None, width: None, height: None, attached_pic: false }
+    }
+
+    #[test]
+    fn stream_line_format() {
+        assert_eq!(stream_line(&mp3_stream()), "#0 mp3 · 44.1 kHz · stereo · 192 kb/s");
+        let s = Stream { sample_rate: Some(48000), channels: Some(1), language: Some("vie".into()), ..mp3_stream() };
+        assert_eq!(stream_line(&s), "#0 mp3 · 48 kHz · mono · 192 kb/s · vie");
+        let s = Stream { channels: Some(6), channel_layout: Some("5.1".into()), ..mp3_stream() };
+        assert!(stream_line(&s).contains("· 5.1 ·"));
+        let s = Stream { channels: Some(3), channel_layout: None, ..mp3_stream() };
+        assert!(stream_line(&s).contains("· 3 ch ·"));
+        let v = Stream { index: 1, kind: StreamKind::Video, codec: "mjpeg".into(), sample_rate: None, channels: None, channel_layout: None, bit_rate: None, width: Some(500), height: Some(300), attached_pic: true, ..mp3_stream() };
+        assert_eq!(stream_line(&v), "#1 mjpeg · cover art · 500×300");
+        let v = Stream { attached_pic: false, ..v };
+        assert_eq!(stream_line(&v), "#1 mjpeg · 500×300");
+    }
+
+    #[test]
+    fn duration_format() {
+        assert_eq!(duration(185.234), "3:05");
+        assert_eq!(duration(3725.0), "1:02:05");
+        assert_eq!(duration(0.4), "0:00");
+    }
+
+    /// Needs ffmpeg on PATH; skipped otherwise. Generates a short mp3 and reads it through `read`.
+    #[test]
+    fn read_media_fields_for_mp3() {
+        let Some(t) = crate::media::ffmpeg::cached() else { println!("skip: no ffmpeg"); return };
+        let d = std::env::temp_dir().join(format!("gdra-info-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("t.mp3");
+        let args: Vec<std::ffi::OsString> = ["-f", "lavfi", "-i", "sine=d=2", "-y", "-b:a", "128k"].map(Into::into).to_vec();
+        let mut args = args;
+        args.push(format!("file:{}", f.display()).into());
+        crate::media::ffmpeg::run(&t.ffmpeg, &args, std::time::Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
+        let fields = read(&f);
+        let _ = std::fs::remove_dir_all(&d);
+        let get = |s: &str, k: &str| fields.iter().find(|x| x.0 == s && x.1 == k).map(|x| x.2.clone());
+        assert_eq!(get("Media", "Container").as_deref(), Some("mp3"));
+        assert_eq!(get("Media", "Duration").as_deref(), Some("0:02"));
+        assert!(get("Streams", "Audio").is_some_and(|v| v.starts_with("#0 mp3 · ")), "{fields:?}");
     }
 }

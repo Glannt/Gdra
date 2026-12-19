@@ -92,12 +92,15 @@ fn tail(stderr: &str, code: i32) -> String {
 }
 
 /// Streams and container of `input`. The `file:` prefix stops a name like `-x` or `pipe:` being read as an option or protocol.
-pub fn probe(t: &Tools, input: &Path, cancel: &AtomicBool) -> Result<Probe, String> {
+pub fn probe(t: &Tools, input: &Path, cancel: &AtomicBool) -> Result<Probe, String> { probe_within(t, input, Duration::from_secs(30), cancel) }
+
+/// `probe` with a caller-chosen timeout (File info must not hang its window for 30 s).
+pub fn probe_within(t: &Tools, input: &Path, timeout: Duration, cancel: &AtomicBool) -> Result<Probe, String> {
     let mut file = OsString::from("file:");
     file.push(std::path::absolute(input).map_err(|e| e.to_string())?);
     let mut args: Vec<OsString> = ["-v", "error", "-show_format", "-show_streams", "-of", "flat", "-i"].map(OsString::from).to_vec();
     args.push(file);
-    probe::parse_flat(&run(&t.ffprobe, &args, Duration::from_secs(30), cancel)?)
+    probe::parse_flat(&run(&t.ffprobe, &args, timeout, cancel)?)
 }
 
 #[cfg(test)]
