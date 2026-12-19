@@ -55,7 +55,7 @@ fn run(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) -> Out
     let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => return Outcome::Unavailable(e.to_string()) };
     // The worker waits for one byte on stdin, so it is inside the job before it touches the file.
     #[cfg(windows)]
-    let _job = match job::confine(&child, limits.memory) {
+    let _job = match job::confine(&child, limits.memory, 1) {
         Ok(j) => j,
         Err(e) => { let _ = child.kill(); return Outcome::Unavailable(e); }
     };
@@ -113,14 +113,14 @@ pub fn worker_main(file: &Path) -> i32 {
 }
 
 #[cfg(windows)]
-mod job {
+pub(crate) mod job {
     use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE}, System::JobObjects::*};
 
     /// Closing the handle kills the worker (KILL_ON_JOB_CLOSE), so a leaked child cannot outlive the scan.
     pub struct Job(HANDLE);
     impl Drop for Job { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
 
-    pub fn confine(child: &std::process::Child, memory: usize) -> Result<Job, String> {
+    pub fn confine(child: &std::process::Child, memory: usize, max_processes: u32) -> Result<Job, String> {
         use std::os::windows::io::AsRawHandle;
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -129,7 +129,7 @@ mod job {
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-            info.BasicLimitInformation.ActiveProcessLimit = 1;
+            info.BasicLimitInformation.ActiveProcessLimit = max_processes;
             info.ProcessMemoryLimit = memory;
             let ok = SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &info as *const _ as *const _,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
