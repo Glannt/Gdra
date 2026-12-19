@@ -1,6 +1,9 @@
 //! Operation registry (SPEC §6.2, §9): the only place that decides what the wheel may offer.
 use super::context::{FileContext, FileKind};
-use crate::models::conversion::OutputFormat;
+use crate::{media::audio::AudioFormat, models::conversion::OutputFormat};
+
+/// Message when an audio job finds no FFmpeg; the UI turns it into the download offer.
+pub const NEEDS_FFMPEG: &str = "Needs FFmpeg";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode { Convert, Tools, Actions }
@@ -34,6 +37,8 @@ pub enum Op {
     Edit(EditParams),
     /// Opens the File information window (S11); writes nothing.
     Info,
+    /// Audio file to MP3/WAV through FFmpeg.
+    Audio(AudioFormat),
 }
 
 /// Settings from the image editor, applied in this order: resize, rotate, flip, grayscale, encode.
@@ -83,6 +88,7 @@ pub struct Descriptor {
 }
 
 const IMG: &[FileKind] = &[FileKind::Image];
+const AUD: &[FileKind] = &[FileKind::Audio];
 
 pub fn all() -> Vec<Descriptor> {
     let d = |id, mode, group, label, inputs, batch, op| Descriptor { id, mode, group, label, inputs, batch, op };
@@ -92,6 +98,9 @@ pub fn all() -> Vec<Descriptor> {
         (F::Avif, "convert.image.avif", false), (F::Bmp, "convert.image.bmp", true), (F::Tiff, "convert.image.tiff", true),
         (F::Gif, "convert.image.gif", true), (F::Ico, "convert.image.ico", true), (F::Tga, "convert.image.tga", true), (F::Qoi, "convert.image.qoi", true)] {
         v.push(d(id, Mode::Convert, more.then_some(("More", "Khác")), (f.label(), f.label()), IMG, Batch::PerFile, Op::Convert(f)));
+    }
+    for (f, id) in [(AudioFormat::Mp3, "convert.audio.mp3"), (AudioFormat::Wav, "convert.audio.wav")] {
+        v.push(d(id, Mode::Convert, None, (f.label(), f.label()), AUD, Batch::PerFile, Op::Audio(f)));
     }
     let rot = Some(("Rotate", "Xoay"));
     v.push(d("tool.image.rotate.90", Mode::Tools, rot, ("90° right", "Phải 90°"), IMG, Batch::PerFile, Op::Rotate(90)));
@@ -132,6 +141,9 @@ pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> 
     if let Op::Convert(f) = d.op && ctx.items.iter().all(|i| OutputFormat::of_path(&i.path) == f) {
         return Err("Already in this format"); // SPEC §S03: no source = target no-op
     }
+    if let Op::Audio(f) = d.op && ctx.items.iter().all(|i| AudioFormat::of_path(&i.path) == Some(f)) {
+        return Err("Already in this format");
+    }
     Ok(())
 }
 
@@ -149,6 +161,25 @@ mod tests {
     fn ids_are_unique() {
         let ids: Vec<_> = all().iter().map(|d| d.id).collect();
         assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
+    }
+
+    fn ctx(kind: FileKind, name: &str) -> FileContext {
+        use crate::domain::context::Item;
+        FileContext { items: vec![Item { path: name.into(), name: name.into(), kind }] }
+    }
+
+    #[test]
+    fn audio_items_for_audio_only() {
+        let ids = |c: &FileContext| available(Mode::Convert, c).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(ids(&ctx(FileKind::Audio, "song.flac")), ["convert.audio.mp3", "convert.audio.wav"]);
+        assert!(ids(&ctx(FileKind::Image, "a.png")).iter().all(|i| !i.contains("audio")));
+        assert!(ids(&ctx(FileKind::Audio, "song.flac")).iter().all(|i| !i.contains("image")));
+    }
+
+    #[test]
+    fn mp3_to_mp3_not_offered() {
+        let d = all().into_iter().find(|d| d.id == "convert.audio.mp3").unwrap();
+        assert_eq!(can_apply(&d, &ctx(FileKind::Audio, "song.mp3")), Err("Already in this format"));
     }
 }
 

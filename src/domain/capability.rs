@@ -46,7 +46,10 @@ pub fn from_bytes(b: &[u8]) -> Option<FileKind> {
 /// ZIP is also the container of DOCX/XLSX/PPTX/ODT, and OLE of MSI: the extension picks among those.
 fn refine(kind: FileKind, path: &Path) -> FileKind {
     let office = matches!(ext(path).as_str(), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "doc" | "xls" | "ppt");
-    if matches!(kind, FileKind::Archive | FileKind::Document) && office { FileKind::Document } else { kind }
+    if matches!(kind, FileKind::Archive | FileKind::Document) && office { return FileKind::Document; }
+    // M4A files often carry the generic brand mp42/isom, which from_bytes calls Video.
+    if kind == FileKind::Video && matches!(ext(path).as_str(), "m4a" | "m4b") { return FileKind::Audio; }
+    kind
 }
 
 fn ext(path: &Path) -> String { path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase() }
@@ -86,6 +89,18 @@ mod tests {
         ];
         for (b, k) in cases { assert_eq!(from_bytes(b), Some(k), "{:?}", String::from_utf8_lossy(b)); }
         assert_eq!(from_bytes(b"hello"), None);
+    }
+
+    #[test]
+    fn m4a_with_generic_brand_is_audio() {
+        let d = std::env::temp_dir().join(format!("gdra-m4a-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bytes = b"\0\0\0\x18ftypmp42\0\0\0\0";
+        std::fs::write(d.join("song.m4a"), bytes).unwrap();
+        std::fs::write(d.join("clip.mp4"), bytes).unwrap();
+        assert_eq!(detect(&d.join("song.m4a")), FileKind::Audio);
+        assert_eq!(detect(&d.join("clip.mp4")), FileKind::Video);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
