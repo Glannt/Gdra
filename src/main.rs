@@ -18,6 +18,9 @@ fn main() -> eframe::Result {
     // Isolated runs (debug demos, `--isolated` for measuring) sit beside a real instance: no hooks, no saving.
     let demo = platform::isolated();
     if !demo && !platform::first_instance() { return Ok(()); }
+    // A debug exe in the Run list gets a console at sign-in; closing it would kill the resident app.
+    #[cfg(all(windows, debug_assertions))]
+    if std::env::args().any(|a| a == "--minimized") { unsafe { windows_sys::Win32::System::Console::FreeConsole(); } }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Gdra")

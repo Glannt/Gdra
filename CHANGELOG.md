@@ -4,6 +4,11 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## v0.3.4
+
+### Fixed
+- A debug build started with Windows no longer leaves a console window open; closing that window no longer quits Gdra.
+
 ## v0.3.3
 
 ### Changed
