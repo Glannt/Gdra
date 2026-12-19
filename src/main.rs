@@ -5,7 +5,7 @@ mod platform;
 mod state;
 mod ui;
 // The library holds the core; the app uses it instead of compiling the same modules a second time.
-use image_converter::{domain, engine, models, security, utils};
+use image_converter::{domain, engine, media, models, security, utils};
 
 fn main() -> eframe::Result {
     // `--scan-worker <file>`: test-decode one file in this throwaway process (see security::sandbox).

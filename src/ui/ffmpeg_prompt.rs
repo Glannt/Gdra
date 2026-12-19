@@ -1,0 +1,87 @@
+//! "Audio needs FFmpeg" prompt and the one download in flight, shared by the prompt and Settings › Advanced › Media.
+use crate::media::install::{self, Progress, State};
+use crate::ui::{i18n::tr, icons, theme, widgets};
+use eframe::egui::{self, Stroke};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+
+pub struct Download { progress: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool> }
+
+#[derive(Default)]
+pub struct FfmpegPrompt {
+    pub open: bool,
+    download: Option<Download>,
+    /// Why the last download or remove failed; cleared by the next download.
+    pub error: Option<String>,
+}
+
+pub enum Reply { Installed, Dismissed }
+
+impl FfmpegPrompt {
+    pub fn busy(&self) -> bool { self.download.is_some() }
+
+    /// Starts the download unless one is already running.
+    pub fn download(&mut self) {
+        if self.busy() { return; }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.error = None;
+        self.download = Some(Download { progress: install::start(cancel.clone()), cancel });
+    }
+
+    pub fn cancel(&self) { if let Some(d) = &self.download { d.cancel.store(true, Ordering::Relaxed); } }
+
+    /// Draws a progress bar for the running download, if any.
+    pub fn progress_ui(&self, ui: &mut egui::Ui) {
+        let Some(d) = &self.download else { return };
+        let p = d.progress.lock().unwrap_or_else(|e| e.into_inner());
+        let (frac, text) = match p.state {
+            State::Downloading => (p.got as f32 / p.total.max(1) as f32, format!("{} {} / {} MB", tr("Downloading", "Đang tải"), p.got / 1_000_000, p.total / 1_000_000)),
+            State::Verifying => (1.0, tr("Checking…", "Đang kiểm tra…").to_string()),
+            _ => (1.0, tr("Unpacking…", "Đang giải nén…").to_string()),
+        };
+        ui.add(egui::ProgressBar::new(frac).fill(theme::accent()).text(text));
+    }
+
+    /// Call once per frame: follows the download and draws the prompt when open.
+    /// `Installed` once the tools are ready; `Dismissed` when the user closes the prompt without them.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Reply> {
+        let state = self.download.as_ref().map(|d| d.progress.lock().unwrap_or_else(|e| e.into_inner()).state.clone());
+        let mut reply = None;
+        match state {
+            Some(State::Done(_)) => {
+                self.download = None;
+                self.open = false;
+                crate::media::ffmpeg::forget();
+                reply = Some(Reply::Installed);
+            }
+            Some(State::Failed(e)) => { self.download = None; self.error = Some(format!("{}: {e}", tr("Download failed", "Tải về thất bại"))); }
+            Some(State::Cancelled) => self.download = None,
+            Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            None => {}
+        }
+        if !self.open { return reply; }
+        let frame = egui::Frame::new().fill(theme::surface()).stroke(Stroke::new(1.0, theme::border())).corner_radius(14).inner_margin(20);
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::unique("ffmpeg-prompt")).frame(frame).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.horizontal(|ui| {
+                widgets::icon_tile(ui, icons::download(), theme::accent(), theme::surface_alt());
+                ui.label(theme::bold(tr("Audio needs FFmpeg", "Âm thanh cần FFmpeg"), 17.0));
+            });
+            ui.label(theme::muted(tr("Audio needs FFmpeg (≈ 83 MB, LGPL). Download it now?", "Âm thanh cần FFmpeg (≈ 83 MB, LGPL). Tải về ngay?"), 13.0));
+            ui.label(theme::muted(format!("FFmpeg {}, {} — {}", install::BUILD.version, install::BUILD.licence, install::BUILD.source), 11.0));
+            if let Some(e) = &self.error { ui.colored_label(theme::danger(), e); }
+            ui.add_space(8.0);
+            self.progress_ui(ui);
+            ui.horizontal(|ui| {
+                if widgets::primary_button(ui, icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 30.0), !self.busy()).clicked() { self.download(); }
+                if widgets::secondary_button(ui, icons::close(), tr("Cancel", "Huỷ"), egui::vec2(120.0, 30.0), true).clicked() { close = true; }
+            });
+        });
+        if close || resp.should_close() {
+            self.cancel();
+            self.open = false;
+            reply = Some(Reply::Dismissed);
+        }
+        reply
+    }
+}
