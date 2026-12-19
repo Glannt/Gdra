@@ -3,7 +3,7 @@
 use super::{context::{FileKind, Item}, output::{self, Temp}, registry::Op};
 use crate::{engine::{decoder, encoder}, models::conversion::{ConversionSettings, OutputFormat}};
 use image::DynamicImage;
-use std::{io::Write, path::{Path, PathBuf}, time::SystemTime};
+use std::{io::Write, path::{Path, PathBuf}, sync::atomic::AtomicBool, time::SystemTime};
 
 /// Enough to undo safely later: the file must still be exactly what we produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,11 +25,16 @@ pub type Outcome = Result<(PathBuf, Undo), String>;
 
 /// Per-file operations. `dest` is the folder picked for Copy to / Move to; `suffix` names tool outputs
 /// ("photo-rotated.png"), already in the UI language.
-pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str) -> Outcome {
+pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &AtomicBool) -> Outcome {
     let dir = item.path.parent().ok_or("No parent folder")?;
     let stem = item.path.file_stem().map_or_else(|| item.name.clone(), |s| s.to_string_lossy().into_owned());
     match op {
         Op::Convert(f) => image_op(&item.path, dir, &stem, f, 90, |i| i),
+        Op::Audio(f) => {
+            let t = crate::media::ffmpeg::cached().ok_or(super::registry::NEEDS_FFMPEG)?;
+            let out = crate::media::audio::convert(&t, &item.path, dir, &stem, f, cancel)?;
+            Ok((out.clone(), Undo::created(&out)))
+        }
         Op::Rotate(deg) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| match deg { 90 => i.rotate90(), 180 => i.rotate180(), _ => i.rotate270() }),
         Op::Flip(h) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| if h { i.fliph() } else { i.flipv() }),
         Op::Grayscale => same_format(item, dir, &format!("{stem}-{suffix}"), 90, |i| DynamicImage::ImageLuma8(i.to_luma8())),
@@ -179,12 +184,12 @@ mod tests {
         std::fs::write(dir.join("pic.jpg"), b"someone else's file").unwrap();
         let before = std::fs::read(&src).unwrap();
         let ctx = FileContext::new([src.clone()]);
-        let (out, undo) = run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "").unwrap();
+        let (out, undo) = run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false)).unwrap();
         assert_eq!(out, dir.join("pic (2).jpg"));
         assert_eq!(std::fs::read(&src).unwrap(), before, "source unchanged");
         assert_eq!(std::fs::read(dir.join("pic.jpg")).unwrap(), b"someone else's file");
         assert!(matches!(undo, Undo::Created { .. }));
-        let (rot, _) = run(Op::Rotate(90), &ctx.items[0], None, "rotated").unwrap();
+        let (rot, _) = run(Op::Rotate(90), &ctx.items[0], None, "rotated", &AtomicBool::new(false)).unwrap();
         assert_eq!(image::image_dimensions(&rot).unwrap(), (6, 8));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -195,7 +200,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("bad.png"), b"\x89PNG\r\n\x1a\nnope").unwrap();
         let ctx = FileContext::new([dir.join("bad.png")]);
-        assert!(run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "").is_err());
+        assert!(run(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false)).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp or partial file left");
         let _ = std::fs::remove_dir_all(&dir);
     }

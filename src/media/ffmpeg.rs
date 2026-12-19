@@ -16,6 +16,16 @@ pub fn own_dir() -> PathBuf {
 
 pub fn find() -> Option<Tools> { find_in(&own_dir(), &path_dirs()) }
 
+static CACHE: std::sync::Mutex<Option<Option<Tools>>> = std::sync::Mutex::new(None);
+
+/// `find` once, then reuse: it costs ~100-200 ms, too much per item of a batch.
+pub fn cached() -> Option<Tools> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(find).clone()
+}
+
+/// Drops the cached result so the next `cached` searches again (after install or remove).
+pub fn forget() { *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+
 fn path_dirs() -> Vec<PathBuf> { std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default() }
 
 fn exe(name: &str) -> String { format!("{name}{}", std::env::consts::EXE_SUFFIX) }
@@ -94,6 +104,14 @@ pub fn probe(t: &Tools, input: &Path, cancel: &AtomicBool) -> Result<Probe, Stri
 mod tests {
     use super::*;
     use std::{ffi::OsString, path::PathBuf, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+
+    #[test]
+    fn forget_then_cached_agrees_with_find() {
+        forget();
+        assert_eq!(cached(), find());
+        assert_eq!(cached(), find(), "second call reuses the stored result");
+        forget();
+    }
 
     /// The PATH dir that holds a working ffmpeg, found the same way `find` does (no env overrides).
     fn path_tools() -> Option<Tools> {

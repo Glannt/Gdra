@@ -94,6 +94,7 @@ impl Entry {
             (_, Op::Extract) => icons::archive(),
             (_, Op::Info) => icons::info(),
             (_, Op::Edit(_)) => icons::edit(),
+            (_, Op::Audio(_)) => icons::convert(),
         }
     }
 }

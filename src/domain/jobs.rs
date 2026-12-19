@@ -88,7 +88,7 @@ impl Jobs {
                 // Image work is CPU-bound; rayon caps it at the core count. One bad file never stops the others.
                 items.par_iter().for_each(|item| {
                     if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err("Cancelled".into()) }, None); }
-                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix)).unwrap_or_else(|_| Err("Processing crashed".into()));
+                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix, &cancel)).unwrap_or_else(|_| Err("Processing crashed".into()));
                     match r {
                         Ok((out, u)) => send(ItemResult { input: item.path.clone(), output: Ok(out) }, Some(u)),
                         Err(e) => send(ItemResult { input: item.path.clone(), output: Err(e) }, None),
