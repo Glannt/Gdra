@@ -1,9 +1,12 @@
 //! File information window (SPEC S11), opened from the wheel's Actions ring.
 use crate::{domain::info::{self, Field}, ui::{i18n::{pick, tr}, icons, theme, widgets}};
 use eframe::egui;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
 
-pub struct InfoWindow { path: PathBuf, fields: Vec<Field>, copied: Option<usize> }
+type Slot = Arc<Mutex<Option<Vec<Field>>>>;
+
+/// `pending` holds the media probe result while a worker thread reads it; closing the window cancels the probe.
+pub struct InfoWindow { path: PathBuf, fields: Vec<Field>, copied: Option<usize>, pending: Option<Slot>, cancel: Arc<AtomicBool> }
 
 pub enum Reply { Keep, Close, StripMetadata(PathBuf) }
 
@@ -17,17 +20,36 @@ fn vi(k: &str) -> &str {
         "Location (GPS)" => "Vị trí (GPS)", "EXIF block" => "Khối EXIF", "Present" => "Có", "None" => "Không", "Yes" => "Có", "No" => "Không",
         "Media" => "Phương tiện", "Container" => "Định dạng chứa", "Duration" => "Thời lượng", "Bit rate" => "Tốc độ bit",
         "Streams" => "Luồng", "Audio" => "Âm thanh", "Video" => "Video", "Subtitle" => "Phụ đề", "Data" => "Dữ liệu",
-        "Attachment" => "Đính kèm", "Error" => "Lỗi",
+        "Attachment" => "Đính kèm", "Error" => "Lỗi", "Reading…" => "Đang đọc…",
         "Install FFmpeg (Settings › Advanced) to see streams" => "Cài FFmpeg (Cài đặt › Nâng cao) để xem các luồng",
         k => k,
     }
 }
 
 impl InfoWindow {
-    pub fn new(path: PathBuf) -> Self { Self { fields: info::read(&path), path, copied: None } }
+    pub fn new(path: PathBuf) -> Self {
+        let mut fields = info::read(&path);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut pending = None;
+        if info::is_media(&path) {
+            fields.push(("Media", "Streams", "Reading…".into()));
+            let slot: Slot = Arc::default();
+            let (p, c, s) = (path.clone(), cancel.clone(), slot.clone());
+            std::thread::spawn(move || { let v = info::media(&p, &c); *s.lock().unwrap_or_else(|e| e.into_inner()) = Some(v); });
+            pending = Some(slot);
+        }
+        Self { fields, path, copied: None, pending, cancel }
+    }
 
     pub fn show(&mut self, root: &egui::Context) -> Reply {
         let mut reply = Reply::Keep;
+        if let Some(slot) = &self.pending {
+            let done = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match done {
+                Some(v) => { self.fields.retain(|f| f.2 != "Reading…"); self.fields.extend(v); self.pending = None; }
+                None => root.request_repaint_after(Duration::from_millis(100)),
+            }
+        }
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let builder = egui::ViewportBuilder::default().with_title(format!("{} — {name}", tr("File info", "Thông tin file")))
             .with_inner_size([520.0, 560.0]).with_min_inner_size([380.0, 300.0]).with_always_on_top();
@@ -74,4 +96,8 @@ impl InfoWindow {
         });
         reply
     }
+}
+
+impl Drop for InfoWindow {
+    fn drop(&mut self) { self.cancel.store(true, Ordering::Relaxed); }
 }
