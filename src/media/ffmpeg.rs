@@ -1,0 +1,185 @@
+//! Find and run FFmpeg (ROADMAP decision C). Gdra's own copy in `%LOCALAPPDATA%\Gdra\ffmpeg\bin` wins over
+//! one on `PATH`. Every run is an argument vector in a Job Object (SPEC §7), so cancel or a hang kills the child.
+use super::probe::{self, Probe};
+use std::{ffi::OsString, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tools { pub ffmpeg: PathBuf, pub ffprobe: PathBuf, pub source: Source }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source { Gdra, Path }
+
+/// Per-user, never next to the exe.
+pub fn own_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Gdra").join("ffmpeg")
+}
+
+pub fn find() -> Option<Tools> { find_in(&own_dir(), &path_dirs()) }
+
+fn path_dirs() -> Vec<PathBuf> { std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default() }
+
+fn exe(name: &str) -> String { format!("{name}{}", std::env::consts::EXE_SUFFIX) }
+
+/// The testable core of `find`: `own\bin` first, then each PATH dir that has both tools and a working ffmpeg.
+pub fn find_in(own: &Path, path_dirs: &[PathBuf]) -> Option<Tools> {
+    let own = std::iter::once((own.join("bin"), Source::Gdra));
+    own.chain(path_dirs.iter().map(|d| (d.clone(), Source::Path))).find_map(|(dir, source)| {
+        let t = Tools { ffmpeg: dir.join(exe("ffmpeg")), ffprobe: dir.join(exe("ffprobe")), source };
+        let works = t.ffmpeg.is_file() && t.ffprobe.is_file()
+            && run(&t.ffmpeg, &["-version".into()], Duration::from_secs(5), &AtomicBool::new(false))
+                .is_ok_and(|out| out.lines().next().is_some_and(|l| l.starts_with("ffmpeg version")));
+        works.then_some(t)
+    })
+}
+
+/// Runs `exe` and returns its stdout. Both pipes drain on threads so a chatty child cannot block on a full pipe.
+pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool) -> Result<String, String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Cannot start {}: {e}", exe.display()))?;
+    // shortcut: the child runs a few instructions before it joins the job; ffmpeg spawns no children, so that is fine.
+    #[cfg(windows)]
+    let _job = match crate::security::sandbox::job::confine(&child, 1 << 30, 1) {
+        Ok(j) => j,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e); }
+    };
+    // shortcut: no memory or process cap outside Windows (needs setrlimit via libc); timeout and cancel still apply.
+    let drain = |p: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = p { let _ = p.read_to_end(&mut buf); }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+    let start = Instant::now();
+    let status = loop {
+        let stop = if cancel.load(Ordering::Relaxed) { Some("Cancelled".to_string()) }
+            else if start.elapsed() > timeout { Some(format!("Timed out after {} s", timeout.as_secs_f64())) }
+            else { None };
+        if let Some(why) = stop { let _ = child.kill(); let _ = child.wait(); return Err(why); }
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => { let _ = child.kill(); return Err(e.to_string()); }
+        }
+    };
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if status.success() { Ok(out) } else { Err(tail(&err, status.code().unwrap_or(-1))) }
+}
+
+/// The last 5 non-empty stderr lines, at most 300 chars: enough to name the problem, small enough for a toast.
+fn tail(stderr: &str, code: i32) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() { return format!("exit code {code}"); }
+    lines[lines.len().saturating_sub(5)..].join("\n").chars().take(300).collect()
+}
+
+/// Streams and container of `input`. The `file:` prefix stops a name like `-x` or `pipe:` being read as an option or protocol.
+pub fn probe(t: &Tools, input: &Path, cancel: &AtomicBool) -> Result<Probe, String> {
+    let mut file = OsString::from("file:");
+    file.push(std::path::absolute(input).map_err(|e| e.to_string())?);
+    let mut args: Vec<OsString> = ["-v", "error", "-show_format", "-show_streams", "-of", "flat", "-i"].map(OsString::from).to_vec();
+    args.push(file);
+    probe::parse_flat(&run(&t.ffprobe, &args, Duration::from_secs(30), cancel)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, path::PathBuf, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+
+    /// The PATH dir that holds a working ffmpeg, found the same way `find` does (no env overrides).
+    fn path_tools() -> Option<Tools> {
+        let t = find_in(&std::env::temp_dir().join("gdra-no-such-dir"), &path_dirs());
+        if t.is_none() { println!("skip: no ffmpeg"); }
+        t
+    }
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gdra-ffmpeg-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    /// `-re` paces input in real time; without it ffmpeg renders 600 s of sine into null in well under 500 ms.
+    fn sine() -> Vec<OsString> { ["-re", "-f", "lavfi", "-i", "sine=d=600", "-f", "null", "-"].map(OsString::from).to_vec() }
+
+    #[test]
+    fn find_prefers_own_copy() {
+        let Some(t) = path_tools() else { return };
+        let own = tmp("own");
+        let bin = own.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for e in std::fs::read_dir(t.ffmpeg.parent().unwrap()).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_file() { std::fs::copy(e.path(), bin.join(e.file_name())).unwrap(); }
+        }
+        let found = find_in(&own, &[t.ffmpeg.parent().unwrap().to_path_buf()]).expect("found");
+        assert_eq!(found.source, Source::Gdra);
+        assert!(found.ffmpeg.starts_with(&own));
+        let _ = std::fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn broken_tool_is_not_found() {
+        let d = tmp("broken");
+        std::fs::write(d.join(exe("ffmpeg")), b"").unwrap();
+        std::fs::write(d.join(exe("ffprobe")), b"").unwrap();
+        assert!(find_in(&d, &[]).is_none());
+        assert!(find_in(&std::env::temp_dir().join("gdra-no-such-dir"), &[d.clone()]).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancel_kills_child() {
+        let Some(t) = path_tools() else { return };
+        let cancel = AtomicBool::new(false);
+        let start = Instant::now();
+        let r = std::thread::scope(|s| {
+            s.spawn(|| { std::thread::sleep(Duration::from_millis(300)); cancel.store(true, Ordering::Relaxed); });
+            run(&t.ffmpeg, &sine(), Duration::from_secs(60), &cancel)
+        });
+        assert_eq!(r, Err("Cancelled".into()));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn timeout_kills_child() {
+        let Some(t) = path_tools() else { return };
+        let r = run(&t.ffmpeg, &sine(), Duration::from_millis(500), &AtomicBool::new(false));
+        assert!(r.as_ref().is_err_and(|e| e.starts_with("Timed out")), "{r:?}");
+    }
+
+    #[test]
+    fn failure_returns_stderr_tail() {
+        let Some(t) = path_tools() else { return };
+        let r = run(&t.ffmpeg, &["-i".into(), "file:Z:/gdra/none.wav".into()], Duration::from_secs(10), &AtomicBool::new(false));
+        let e = r.unwrap_err();
+        assert!(!e.is_empty() && e.len() <= 300 && e.lines().count() <= 5, "{e}");
+    }
+
+    #[test]
+    fn probe_reads_odd_name() {
+        let Some(t) = path_tools() else { return };
+        let d = tmp("probe");
+        let wav = d.join("- Bài hát số 1.wav");
+        let mut make: Vec<OsString> = ["-f", "lavfi", "-i", "sine=d=1", "-y"].map(OsString::from).to_vec();
+        make.push(OsString::from(format!("file:{}", wav.display())));
+        run(&t.ffmpeg, &make, Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
+        let p = probe(&t, &wav, &AtomicBool::new(false)).unwrap();
+        assert_eq!(p.container, "wav");
+        assert_eq!(p.streams[0].kind, crate::media::probe::StreamKind::Audio);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tail_keeps_last_five_lines() {
+        assert_eq!(tail("a\n\nb\nc\nd\ne\nf\n", 9), "b\nc\nd\ne\nf");
+        assert_eq!(tail("", 2), "exit code 2");
+        assert_eq!(tail(&"x".repeat(500), 1).chars().count(), 300);
+    }
+}
