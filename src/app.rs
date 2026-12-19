@@ -63,7 +63,12 @@ pub struct ImageConverterApp {
     /// Hide the window on the first frame (autostart `--minimized` or the "start minimized" setting).
     hide_on_start: bool,
     prompt_seen: usize,
+    ffmpeg: crate::ui::ffmpeg_prompt::FfmpegPrompt,
+    /// The audio work that waits for the FFmpeg download.
+    pending: Option<Pending>,
 }
+
+enum Pending { Submit(crate::domain::registry::Descriptor, crate::domain::context::FileContext, String), Retry(u64) }
 
 impl ImageConverterApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -94,7 +99,7 @@ impl ImageConverterApp {
             tx, rx, view: PreviewView::default(), details: None,
             // eframe restores a saved window itself (and clamps it to the monitors); only centre on first launch.
             placed: cc.storage.and_then(|s| s.get_string("window")).is_some(), nav: 0, trim_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(3)), busy: false, was_minimized: false,
-            theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0,
+            theme_mode: theme::Mode::from_key(&get("theme_mode")), lang, lightness: -1.0, quarantine: vec![], prompt_seen: 0, ffmpeg: Default::default(), pending: None,
             jobs: crate::domain::jobs::Jobs::new(notify), wheel: Default::default(), signals, paused, exiting: false, toast: None,
             // Off by default: Windows "Show animations" is often off on PCs where people still want the wheel to move.
             reduced_motion: get("wheel_motion_off") == "1",
@@ -248,7 +253,7 @@ impl eframe::App for ImageConverterApp {
                     if self.nav == 2 { pages::security::show(ui, &mut self.state, &mut self.quarantine); return; }
                     if self.nav == 4 {
                         pages::settings::show(ui, pages::settings::Args { tab: &mut self.settings_tab, general: &mut self.general, theme_mode: &mut self.theme_mode,
-                            lang: &mut self.lang, reduced_motion: &mut self.reduced_motion, paused: &self.paused, wheel: &mut self.wheel_prefs, jobs: &mut self.jobs });
+                            lang: &mut self.lang, reduced_motion: &mut self.reduced_motion, paused: &self.paused, wheel: &mut self.wheel_prefs, jobs: &mut self.jobs, ffmpeg: &mut self.ffmpeg });
                         return;
                     }
                     if self.nav == 3 {
@@ -397,7 +402,20 @@ impl ImageConverterApp {
             self.schedule_trim(500);
         }
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
-        if let Some(id) = self.jobs.poll().pop() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
+        let ended = self.jobs.poll();
+        // FFmpeg vanished after the check in `run_pick`: offer the download, then retry the failed items.
+        let needs = |j: &crate::domain::jobs::Job| j.items.iter().any(|i| i.output.as_ref().is_err_and(|e| e == crate::domain::registry::NEEDS_FFMPEG));
+        if let Some(&id) = ended.iter().find(|&&id| self.jobs.list.iter().any(|j| j.id == id && needs(j))) { self.ask_ffmpeg(ctx, Pending::Retry(id)); }
+        if let Some(&id) = ended.last() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
+        match self.ffmpeg.show(ctx) {
+            Some(crate::ui::ffmpeg_prompt::Reply::Installed) => match self.pending.take() {
+                Some(Pending::Submit(d, files, suffix)) => { self.jobs.submit(d, &files, None, suffix); }
+                Some(Pending::Retry(id)) => { self.jobs.retry(id); }
+                None => {}
+            },
+            Some(crate::ui::ffmpeg_prompt::Reply::Dismissed) => self.pending = None,
+            None => {}
+        }
         if !self.general.notifications { self.toast = None; } // Settings › General › Notifications turns every toast off
         pages::jobs::toast(ctx, &mut self.jobs, &mut self.toast);
         let edit = self.editor.as_mut().map(|w| w.show(ctx));
@@ -455,9 +473,24 @@ impl ImageConverterApp {
             }
             _ => {
                 let s = crate::domain::registry::suffix(pick.op.op);
-                self.jobs.submit(pick.op, &pick.files, None, if self.general.english_suffix { s.0 } else { crate::ui::i18n::pick(s.0, s.1) }.to_string());
+                let suffix = if self.general.english_suffix { s.0 } else { crate::ui::i18n::pick(s.0, s.1) }.to_string();
+                // A fresh search, so a PATH install made while Gdra runs is found.
+                if matches!(pick.op.op, Op::Audio(_)) && { crate::media::ffmpeg::forget(); crate::media::ffmpeg::cached().is_none() } {
+                    self.ask_ffmpeg(ctx, Pending::Submit(pick.op, pick.files.clone(), suffix));
+                    return;
+                }
+                self.jobs.submit(pick.op, &pick.files, None, suffix);
             }
         }
+    }
+}
+
+impl ImageConverterApp {
+    /// Opens the download prompt in the main window; it may be hidden, since the wheel works from Explorer.
+    fn ask_ffmpeg(&mut self, ctx: &egui::Context, then: Pending) {
+        self.pending = Some(then);
+        self.ffmpeg.open = true;
+        self.signal(ctx, crate::platform::Signal::ShowWorkspace);
     }
 }
 

@@ -49,6 +49,7 @@ pub struct Args<'a> {
     pub paused: &'a AtomicBool,
     pub wheel: &'a mut wheel::Prefs,
     pub jobs: &'a mut Jobs,
+    pub ffmpeg: &'a mut crate::ui::ffmpeg_prompt::FfmpegPrompt,
 }
 
 pub fn show(ui: &mut egui::Ui, a: Args) {
@@ -68,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, a: Args) {
             3 => wheel_page(ui, a.paused, a.wheel),
             4 => files(ui, a.general),
             5 => privacy(ui, a.general, a.jobs),
-            _ => advanced(ui),
+            _ => advanced(ui, a.ffmpeg),
         }
     });
 }
@@ -328,8 +329,8 @@ fn files(ui: &mut egui::Ui, g: &mut General) {
 
 fn privacy(ui: &mut egui::Ui, g: &mut General, jobs: &mut Jobs) {
     title(ui, tr("Privacy", "Riêng tư"));
-    ui.label(theme::muted(tr("Everything runs on this PC. Gdra makes no network requests and sends no data.",
-        "Mọi xử lý chạy trên máy này. Gdra không kết nối mạng và không gửi dữ liệu đi đâu."), 13.0));
+    ui.label(theme::muted(tr("Everything runs on this PC. Gdra sends no data; its only network request is the FFmpeg download you start.",
+        "Mọi xử lý chạy trên máy này. Gdra không gửi dữ liệu đi đâu; kết nối mạng duy nhất là tải FFmpeg khi bạn bấm tải."), 13.0));
     ui.add_space(10.0);
     row(ui, tr("Keep job history for", "Giữ lịch sử tác vụ"), |ui| {
         ui.add(egui::Slider::new(&mut g.history_days, 1..=365).suffix(tr(" days", " ngày")));
@@ -339,7 +340,9 @@ fn privacy(ui: &mut egui::Ui, g: &mut General, jobs: &mut Jobs) {
     }
 }
 
-fn advanced(ui: &mut egui::Ui) {
+fn advanced(ui: &mut egui::Ui, ffmpeg: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt) {
+    media(ui, ffmpeg);
+    ui.add_space(14.0);
     title(ui, tr("Advanced", "Nâng cao"));
     let dir = crate::security::data_dir();
     row(ui, tr("Data folder", "Thư mục dữ liệu"), |ui| {
@@ -354,6 +357,41 @@ fn advanced(ui: &mut egui::Ui) {
     }
     ui.add_space(8.0);
     ui.label(theme::muted(concat!("Gdra v", env!("CARGO_PKG_VERSION")), 12.0));
+}
+
+/// FFmpeg for audio: where it comes from, download / remove, its licence and source (ROADMAP decision C).
+fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt) {
+    use crate::media::{ffmpeg::{self, Source}, install::{self, BUILD}};
+    title(ui, tr("Media", "Đa phương tiện"));
+    let tools = ffmpeg::cached();
+    let status = match &tools {
+        Some(t) if t.source == Source::Gdra => format!("FFmpeg {} ({})", BUILD.version, tr("downloaded by Gdra", "do Gdra tải về")),
+        Some(t) => format!("FFmpeg ({}: {})", tr("from PATH", "từ PATH"), t.ffmpeg.parent().map(|d| d.display().to_string()).unwrap_or_default()),
+        None => tr("Not installed", "Chưa cài").into(),
+    };
+    row(ui, "FFmpeg", |ui| { ui.label(theme::muted(status, 13.0)); });
+    prompt.progress_ui(ui);
+    if let Some(e) = &prompt.error { ui.colored_label(theme::danger(), e); }
+    let own = tools.as_ref().is_some_and(|t| t.source == Source::Gdra);
+    let licence = ffmpeg::own_dir().join("LICENSE.txt");
+    ui.horizontal(|ui| {
+        if prompt.busy() {
+            if widgets::secondary_button(ui, crate::ui::icons::close(), tr("Cancel download", "Huỷ tải"), egui::vec2(170.0, 32.0), true).clicked() { prompt.cancel(); }
+        } else if !own && widgets::primary_button(ui, crate::ui::icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 32.0), true).clicked() {
+            prompt.download();
+        }
+        if own && widgets::secondary_button(ui, crate::ui::icons::trash(), tr("Remove downloaded copy", "Xoá bản đã tải"), egui::vec2(210.0, 32.0), !prompt.busy()).clicked() {
+            // Fails while an audio job still runs the exe; the error says so.
+            prompt.error = install::remove().err().map(|e| format!("{}: {e}", tr("Not removed", "Không xoá được")));
+        }
+        if widgets::secondary_button(ui, crate::ui::icons::info(), tr("Licence", "Giấy phép"), egui::vec2(120.0, 32.0), licence.is_file()).clicked() {
+            crate::utils::os::open(&licence);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(theme::muted(format!("{} FFmpeg {}, {}. {}:", tr("Gdra downloads", "Gdra tải"), BUILD.version, BUILD.licence, tr("Source", "Mã nguồn")), 12.0));
+        ui.hyperlink(BUILD.source);
+    });
 }
 
 /// The notices built into the exe (build.rs), written to a temp file and opened in the text editor.
