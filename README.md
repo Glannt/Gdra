@@ -9,9 +9,12 @@ Gdra is an offline Windows desktop tool for working with files. Everything runs 
 
 ## Download
 
-Get `Gdra-vX.Y.Z-windows-x64.exe` from [Releases](https://github.com/Glannt/Gdra/releases) and run it. No installer is needed. Windows 10/11 x64.
+Each [release](https://github.com/Glannt/Gdra/releases) has two downloads. Both need Windows 10/11 x64.
 
-Each release lists the SHA-256 of the exe. Check it with:
+- `Gdra-vX.Y.Z-windows-x64-setup.exe`: the installer. It lets you pick per-user or all-users install, the folder, the Start menu folder, a desktop shortcut and start with Windows. It adds an entry to Settings › Apps for uninstalling.
+- `Gdra-vX.Y.Z-windows-x64.exe`: the portable build. Run it from any folder; nothing is installed.
+
+Each release lists the SHA-256 of each file. Check it with:
 
 ```powershell
 Get-FileHash .\Gdra-vX.Y.Z-windows-x64.exe -Algorithm SHA256
@@ -20,6 +23,10 @@ Get-FileHash .\Gdra-vX.Y.Z-windows-x64.exe -Algorithm SHA256
 See the [Code signing policy](#code-signing-policy) for how release builds are made and signed.
 
 ## Uninstall
+
+Installer: uninstall Gdra from Settings › Apps › Installed apps. It asks whether to delete your settings too.
+
+Portable:
 
 1. Turn off "Start with Windows" in Settings, if you turned it on.
 2. Quit Gdra from the tray icon.

@@ -1,6 +1,6 @@
 [package]
 name = "image-converter"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 description = "Offline batch image compressor and converter"
 license = "MIT"
