@@ -27,6 +27,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: FFmpeg for audio tests
+        run: choco install ffmpeg -y --no-progress
+
       - name: Test
         run: cargo test --locked
 

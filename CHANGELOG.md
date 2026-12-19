@@ -4,6 +4,25 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## v0.4.0
+
+### Added
+- Audio conversion to MP3 and WAV from the wheel (`convert.audio.mp3`, `convert.audio.wav`). Output gets a suffixed name and never replaces a file; cancel stops FFmpeg and removes the temp file.
+- FFmpeg on first use: Gdra offers to download a pinned LGPL FFmpeg 9.1 build (about 83 MB, checked by SHA-256) into `%LOCALAPPDATA%\Gdra\ffmpeg`. An ffmpeg already on `PATH` is used instead.
+- Settings › Advanced › Media: FFmpeg status, remove download, FFmpeg licence text and source link.
+- Media stream inspector in File info: container and streams of audio and video files.
+- M4A/M4B files with a generic brand (`mp42`, `isom`) are recognised as audio.
+
+### Changed
+- README: "Audio and FFmpeg" section; privacy text now mentions the optional download.
+- CI installs ffmpeg so the audio integration tests run.
+
+### Known limitations
+- Only MP3 and WAV output in 0.4.0. Other formats come in later 0.4.x releases.
+- FFmpeg downloads come from a pinned BtbN autobuild URL that may disappear. If it does, install ffmpeg on `PATH`.
+- The converted output uses the first audio stream of the file.
+- FFmpeg is not code-signed by Gdra.
+
 ## v0.3.5
 
 ### Added

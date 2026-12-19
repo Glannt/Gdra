@@ -14,9 +14,10 @@ Every step must pass before a tag becomes a GitHub Release. Patch tags without a
 | 8 | Version | `Cargo.toml` version = tag; `CHANGELOG.md` entry with Added / Fixed / Known limitations | Matches |
 | 9 | Package | `dist/Gdra-vX.Y.Z-windows-x64.exe` (the release exe, no zip) and its `.sha256`. `THIRD-PARTY-LICENSES.txt` at the repo root is regenerated (step 7) and committed: the exe carries it (Settings › Advanced) and the Release attaches it. | Explorer › Properties › Details shows the version |
 | 10 | Smoke run | The packaged exe with `--isolated` starts and shows its window (step 3 does this) | Window appears |
+| 10a | Audio smoke: wheel MP3 on a WAV | Wheel › MP3 on a WAV file: a suffixed `.mp3` appears next to the source, plays, and the source is unchanged. With no ffmpeg on `PATH` and none downloaded, the download offer appears. | Output plays |
 | 11 | Publish | `git tag -a vX.Y.Z`, push, `gh release create vX.Y.Z <exe> <sha256> THIRD-PARTY-LICENSES.txt --notes-file <notes>` | Release page lists both files |
 
-Not done yet (planned for v0.7.0): code signing, installer, auto-update.
+Installer shipped in v0.3.5. Not done yet: code signing (waiting for SignPath approval), auto-update.
 
 ## How a release is published (from v0.3.3)
 
