@@ -1,9 +1,10 @@
 # Gdra
 
-Gdra is an offline Windows desktop tool for working with files. Everything runs on your PC; nothing is uploaded.
+Gdra is an offline Windows desktop tool for working with files. Everything runs on your PC; nothing is uploaded. The only network use is the optional FFmpeg download for audio.
 
 - Convert and compress images. Formats: JPG, PNG, WebP, AVIF, BMP, TIFF, GIF, ICO, TGA, QOI, SVG input. Presets and size estimates.
 - Image threat scanner: checks images for hidden payloads, scripts in SVG, and malformed headers. It can also call Microsoft Defender or ClamAV if they are installed.
+- Audio conversion to MP3 and WAV from the wheel, and a media stream inspector in File info (uses FFmpeg, see [Audio and FFmpeg](#audio-and-ffmpeg)).
 - Radial wheel and global shortcuts for file actions: zip/extract, copy or move to, copy name/path, file info, clipboard to file, image editor.
 - Jobs page: one job at a time, retry failed items.
 
@@ -32,6 +33,7 @@ Portable:
 2. Quit Gdra from the tray icon.
 3. Delete the exe.
 4. Delete the folder `%APPDATA%\Gdra`. It holds settings, history and the quarantine.
+5. Delete the folder `%LOCALAPPDATA%\Gdra\ffmpeg`, if you downloaded FFmpeg (or remove it first in Settings › Advanced › Media).
 
 ## Build from source
 
@@ -41,6 +43,14 @@ cargo build --release
 ```
 
 Needs current stable Rust (edition 2024) with the MSVC toolchain. The release steps are in [docs/RELEASE-CHECKLIST.md](docs/RELEASE-CHECKLIST.md).
+
+## Audio and FFmpeg
+
+Gdra converts audio files to MP3 or WAV from the wheel, and shows the container and streams of audio and video files in File info. This uses FFmpeg. Gdra itself does not bundle FFmpeg.
+
+- The first time you use an audio action, Gdra offers to download FFmpeg 9.1 (LGPL-3.0-or-later, about 83 MB) from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). The download is checked by SHA-256 and unpacked to `%LOCALAPPDATA%\Gdra\ffmpeg`.
+- If `ffmpeg` and `ffprobe` are already on your `PATH`, Gdra uses those instead and downloads nothing.
+- Remove the download in Settings › Advanced › Media. That page also shows FFmpeg's licence text. FFmpeg's source is at the link above.
 
 ## Code signing policy
 
@@ -56,9 +66,11 @@ Team roles:
 
 ## Privacy policy
 
+Gdra connects to the network only when you accept the FFmpeg download described in [Audio and FFmpeg](#audio-and-ffmpeg). It sends no personal data.
+
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-Gdra has no telemetry and no update check. Settings and history are stored only in `%APPDATA%\Gdra`.
+Gdra has no telemetry and no update check. Settings and history are stored only in `%APPDATA%\Gdra`. The optional FFmpeg download is stored in `%LOCALAPPDATA%\Gdra\ffmpeg`.
 
 ## License
 
