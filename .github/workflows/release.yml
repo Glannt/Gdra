@@ -27,6 +27,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Chocolatey's ffmpeg is a GPL build, used only by the tests on this CI runner and never shipped.
       - name: FFmpeg for audio tests
         run: choco install ffmpeg -y --no-progress
 

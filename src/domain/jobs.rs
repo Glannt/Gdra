@@ -85,7 +85,7 @@ impl Jobs {
                 let input = items.first().map(|i| i.path.clone()).unwrap_or_default();
                 match r { Ok((out, u)) => send(ItemResult { input, output: Ok(out) }, Some(u)), Err(e) => send(ItemResult { input, output: Err(e) }, None) }
             } else {
-                // Image work is CPU-bound; rayon caps it at the core count. One bad file never stops the others.
+                // Image and audio items run in parallel; rayon caps them at the core count. One bad file never stops the others.
                 items.par_iter().for_each(|item| {
                     if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err("Cancelled".into()) }, None); }
                     let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix, &cancel)).unwrap_or_else(|_| Err("Processing crashed".into()));
