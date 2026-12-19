@@ -23,7 +23,8 @@ fn exe(name: &str) -> String { format!("{name}{}", std::env::consts::EXE_SUFFIX)
 /// The testable core of `find`: `own\bin` first, then each PATH dir that has both tools and a working ffmpeg.
 pub fn find_in(own: &Path, path_dirs: &[PathBuf]) -> Option<Tools> {
     let own = std::iter::once((own.join("bin"), Source::Gdra));
-    own.chain(path_dirs.iter().map(|d| (d.clone(), Source::Path))).find_map(|(dir, source)| {
+    // Only absolute dirs: an empty or relative PATH entry resolves against the CWD, a binary-planting hole (SPEC §7).
+    own.chain(path_dirs.iter().map(|d| (d.clone(), Source::Path))).filter(|(d, _)| d.is_absolute()).find_map(|(dir, source)| {
         let t = Tools { ffmpeg: dir.join(exe("ffmpeg")), ffprobe: dir.join(exe("ffprobe")), source };
         let works = t.ffmpeg.is_file() && t.ffprobe.is_file()
             && run(&t.ffmpeg, &["-version".into()], Duration::from_secs(5), &AtomicBool::new(false))
@@ -42,9 +43,10 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().map_err(|e| format!("Cannot start {}: {e}", exe.display()))?;
-    // shortcut: the child runs a few instructions before it joins the job; ffmpeg spawns no children, so that is fine.
+    // 2 processes: Scoop/Chocolatey put a shim exe on PATH that spawns the real ffmpeg.
+    // shortcut: the child runs briefly before it joins the job, so a shim that spawns at once may leave the real binary outside it; add a suspended start if that matters.
     #[cfg(windows)]
-    let _job = match crate::security::sandbox::job::confine(&child, 1 << 30, 1) {
+    let _job = match crate::security::sandbox::job::confine(&child, 1 << 30, 2) {
         Ok(j) => j,
         Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e); }
     };
@@ -111,7 +113,10 @@ mod tests {
     #[test]
     fn find_prefers_own_copy() {
         let Some(t) = path_tools() else { return };
-        let own = tmp("own");
+        // Under target/ (cargo runs tests in the crate root), so the same working copy also has a relative path.
+        let rel = PathBuf::from(format!("target/gdra-ffmpeg-own-{}", std::process::id()));
+        let own = std::path::absolute(&rel).unwrap();
+        let _ = std::fs::remove_dir_all(&own);
         let bin = own.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         for e in std::fs::read_dir(t.ffmpeg.parent().unwrap()).unwrap() {
@@ -120,7 +125,11 @@ mod tests {
         }
         let found = find_in(&own, &[t.ffmpeg.parent().unwrap().to_path_buf()]).expect("found");
         assert_eq!(found.source, Source::Gdra);
-        assert!(found.ffmpeg.starts_with(&own));
+        assert!(found.ffmpeg.starts_with(&own) && found.ffmpeg.is_absolute() && found.ffprobe.is_absolute());
+        // Relative or empty dirs resolve against the CWD (binary planting), so working tools there still do not count.
+        let nowhere = std::env::temp_dir().join("gdra-no-such-dir");
+        assert!(find_in(&rel, &[]).is_none());
+        assert!(find_in(&nowhere, &[rel.join("bin"), PathBuf::new()]).is_none());
         let _ = std::fs::remove_dir_all(&own);
     }
 
