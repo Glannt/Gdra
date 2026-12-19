@@ -206,7 +206,7 @@ mod tests {
         let (zip, sha) = make_zip(&d, &["ffmpeg-x/bin/ffmpeg.exe", "../evil.exe"]);
         let dest = d.join("out");
         assert!(verify_and_extract(&zip, &sha, &dest).is_err());
-        assert!(!dest.exists() && !d.parent().unwrap().join("evil.exe").exists());
+        assert!(!dest.exists() && !d.join("evil.exe").exists()); // where ../evil.exe from out/ would land
         let _ = std::fs::remove_dir_all(&d);
     }
 }

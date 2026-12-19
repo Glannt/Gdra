@@ -4,7 +4,8 @@ use crate::ui::{i18n::tr, icons, theme, widgets};
 use eframe::egui::{self, Stroke};
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 
-pub struct Download { progress: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool> }
+/// `by_prompt`: started from the prompt, so closing the prompt cancels it (a Settings download keeps going).
+pub struct Download { progress: Arc<Mutex<Progress>>, cancel: Arc<AtomicBool>, by_prompt: bool }
 
 #[derive(Default)]
 pub struct FfmpegPrompt {
@@ -24,7 +25,7 @@ impl FfmpegPrompt {
         if self.busy() { return; }
         let cancel = Arc::new(AtomicBool::new(false));
         self.error = None;
-        self.download = Some(Download { progress: install::start(cancel.clone()), cancel });
+        self.download = Some(Download { progress: install::start(cancel.clone()), cancel, by_prompt: false });
     }
 
     pub fn cancel(&self) { if let Some(d) = &self.download { d.cancel.store(true, Ordering::Relaxed); } }
@@ -73,12 +74,15 @@ impl FfmpegPrompt {
             ui.add_space(8.0);
             self.progress_ui(ui);
             ui.horizontal(|ui| {
-                if widgets::primary_button(ui, icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 30.0), !self.busy()).clicked() { self.download(); }
+                if widgets::primary_button(ui, icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 30.0), !self.busy()).clicked() {
+                    self.download();
+                    if let Some(d) = &mut self.download { d.by_prompt = true; }
+                }
                 if widgets::secondary_button(ui, icons::close(), tr("Cancel", "Huỷ"), egui::vec2(120.0, 30.0), true).clicked() { close = true; }
             });
         });
         if close || resp.should_close() {
-            self.cancel();
+            if self.download.as_ref().is_some_and(|d| d.by_prompt) { self.cancel(); }
             self.open = false;
             reply = Some(Reply::Dismissed);
         }

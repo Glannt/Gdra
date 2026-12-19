@@ -49,7 +49,7 @@ Needs current stable Rust (edition 2024) with the MSVC toolchain. The release st
 Gdra converts audio files to MP3 or WAV from the wheel, and shows the container and streams of audio and video files in File info. This uses FFmpeg. Gdra itself does not bundle FFmpeg.
 
 - The first time you use an audio action, Gdra offers to download FFmpeg 9.1 (LGPL-3.0-or-later, about 83 MB) from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds). The download is checked by SHA-256 and unpacked to `%LOCALAPPDATA%\Gdra\ffmpeg`.
-- If `ffmpeg` and `ffprobe` are already on your `PATH`, Gdra uses those instead and downloads nothing.
+- If ffmpeg is already on `PATH`, Gdra uses it and offers no download.
 - Remove the download in Settings › Advanced › Media. That page also shows FFmpeg's licence text. FFmpeg's source is at the link above.
 
 ## Code signing policy

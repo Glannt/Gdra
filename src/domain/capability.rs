@@ -48,7 +48,8 @@ fn refine(kind: FileKind, path: &Path) -> FileKind {
     let office = matches!(ext(path).as_str(), "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "doc" | "xls" | "ppt");
     if matches!(kind, FileKind::Archive | FileKind::Document) && office { return FileKind::Document; }
     // M4A files often carry the generic brand mp42/isom, which from_bytes calls Video.
-    if kind == FileKind::Video && matches!(ext(path).as_str(), "m4a" | "m4b") { return FileKind::Audio; }
+    // ASF holds both WMA and WMV; from_bytes calls it Video.
+    if kind == FileKind::Video && matches!(ext(path).as_str(), "m4a" | "m4b" | "wma") { return FileKind::Audio; }
     kind
 }
 
@@ -100,6 +101,18 @@ mod tests {
         std::fs::write(d.join("clip.mp4"), bytes).unwrap();
         assert_eq!(detect(&d.join("song.m4a")), FileKind::Audio);
         assert_eq!(detect(&d.join("clip.mp4")), FileKind::Video);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn asf_is_audio_only_as_wma() {
+        let d = std::env::temp_dir().join(format!("gdra-asf-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bytes = b"\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C";
+        std::fs::write(d.join("song.wma"), bytes).unwrap();
+        std::fs::write(d.join("clip.wmv"), bytes).unwrap();
+        assert_eq!(detect(&d.join("song.wma")), FileKind::Audio);
+        assert_eq!(detect(&d.join("clip.wmv")), FileKind::Video);
         let _ = std::fs::remove_dir_all(d);
     }
 

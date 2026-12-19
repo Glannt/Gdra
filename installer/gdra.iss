@@ -86,5 +86,8 @@ begin
        (MsgBox('Also delete your Gdra settings, job history and quarantine (' + ExpandConstant('{userappdata}\Gdra') + ')?' + #13#10 +
                'This cannot be undone.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
       DelTree(ExpandConstant('{userappdata}\Gdra'), True, True, True);
+    // The downloaded FFmpeg (~200 MB) is a cache Gdra can fetch again, so it goes without asking.
+    DelTree(ExpandConstant('{localappdata}\Gdra\ffmpeg'), True, True, True);
+    RemoveDir(ExpandConstant('{localappdata}\Gdra')); // only succeeds if empty
   end;
 end;
