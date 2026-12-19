@@ -127,10 +127,12 @@ mod tests {
     #[test]
     fn broken_tool_is_not_found() {
         let d = tmp("broken");
-        std::fs::write(d.join(exe("ffmpeg")), b"").unwrap();
-        std::fs::write(d.join(exe("ffprobe")), b"").unwrap();
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(exe("ffmpeg")), b"").unwrap();
+        std::fs::write(bin.join(exe("ffprobe")), b"").unwrap();
         assert!(find_in(&d, &[]).is_none());
-        assert!(find_in(&std::env::temp_dir().join("gdra-no-such-dir"), &[d.clone()]).is_none());
+        assert!(find_in(&std::env::temp_dir().join("gdra-no-such-dir"), &[bin]).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 
