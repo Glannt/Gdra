@@ -65,8 +65,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, data: Option<&PreviewData>,
 fn placeholder(ui: &egui::Ui, rect: Rect, text: &str) {
     let icon = Rect::from_center_size(rect.center() - egui::vec2(0.0, 18.0), egui::Vec2::splat(40.0));
     egui::Image::new(icons::image()).tint(theme::border()).paint_at(ui, icon);
-    ui.painter().text(rect.center() + egui::vec2(0.0, 22.0), egui::Align2::CENTER_CENTER, text,
-        egui::FontId::proportional(13.0), theme::fg_muted());
+    // Wrapped to the panel: a narrow panel otherwise lets the line run past both edges.
+    let mut job = egui::text::LayoutJob::simple(text.into(), egui::FontId::proportional(13.0), theme::fg_muted(), (rect.width() - 24.0).max(40.0));
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(rect.center() + egui::vec2(0.0, 22.0 - galley.size().y / 2.0), galley, theme::fg_muted());
 }
 
 fn image_area(ui: &egui::Ui, rect: Rect, resp: &egui::Response, d: &PreviewData, view: &mut PreviewView) {

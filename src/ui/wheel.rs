@@ -317,7 +317,7 @@ impl Wheel {
         p.text(c - vec2(0.0, 16.0), egui::Align2::CENTER_CENTER, top, theme::bold_font(14.5), fade(theme::fg(), open * switch));
         let sub = match (self.files.as_ref().map(|f| f.items.len()), self.sub.is_some()) {
             (_, true) => tr("centre: back", "giữa: quay lại").to_string(),
-            (Some(n), _) => format!("{n} {}", tr("item(s)", "mục")),
+            (Some(n), _) => format!("{n} {}", if n == 1 { tr("item", "mục") } else { tr("items", "mục") }),
             (None, _) if !self.drag => tr("Copy files first", "Hãy Ctrl+C file").to_string(),
             _ => tr("Shift: next", "Shift: đổi").to_string(),
         };
