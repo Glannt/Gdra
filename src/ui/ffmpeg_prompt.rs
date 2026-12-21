@@ -45,8 +45,7 @@ impl FfmpegPrompt {
                 });
                 self.download = Some(Download { progress, cancel, by_prompt: true });
             }
-            "failed" => self.error = Some(format!("{}: curl: (28) Failed to connect to github.com port 443 after 20002 ms: Could not connect to server",
-                tr("Download failed", "Tải về thất bại"))),
+            "failed" => self.error = Some(failed(&install::curl_reason("curl: (28) Failed to connect to github.com port 443 after 20002 ms: Could not connect to server"))),
             _ => {}
         }
     }
@@ -77,7 +76,7 @@ impl FfmpegPrompt {
                 crate::media::ffmpeg::forget();
                 reply = Some(Reply::Installed);
             }
-            Some(State::Failed(e)) => { self.download = None; self.error = Some(format!("{}: {e}", tr("Download failed", "Tải về thất bại"))); }
+            Some(State::Failed(e)) => { self.download = None; self.error = Some(failed(&e)); }
             Some(State::Cancelled) => self.download = None,
             Some(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
             None => {}
@@ -91,7 +90,7 @@ impl FfmpegPrompt {
                 widgets::icon_tile(ui, icons::download(), theme::accent(), theme::surface_alt());
                 ui.label(theme::bold(tr("Audio needs FFmpeg", "Âm thanh cần FFmpeg"), 17.0));
             });
-            ui.label(theme::muted(tr("FFmpeg is about 83 MB (LGPL). Download it now?", "FFmpeg nặng khoảng 83 MB (LGPL). Tải về ngay?"), 13.0));
+            ui.label(theme::muted(if self.busy() { tr("Downloading FFmpeg (about 83 MB, LGPL)…", "Đang tải FFmpeg (khoảng 83 MB, LGPL)…") } else { tr("FFmpeg is about 83 MB (LGPL). Download it now?", "FFmpeg nặng khoảng 83 MB (LGPL). Tải về ngay?") }, 13.0));
             ui.label(theme::muted(format!("FFmpeg {}, {} — {}", install::BUILD.version, install::BUILD.licence, install::BUILD.source), 11.0));
             if let Some(e) = &self.error { ui.colored_label(theme::danger(), e); }
             ui.add_space(8.0);
@@ -111,4 +110,22 @@ impl FfmpegPrompt {
         }
         reply
     }
+}
+
+/// "Download failed: <reason>" in the UI language; `install` gives short English reasons (see `install::curl_reason`).
+fn failed(e: &str) -> String {
+    let vi = match e {
+        "No connection. Check the network and try again." => "Không kết nối được. Kiểm tra mạng rồi thử lại.",
+        "The connection timed out. Try again." => "Kết nối quá thời gian. Hãy thử lại.",
+        "The server refused the download. Try again later." => "Máy chủ từ chối tải. Hãy thử lại sau.",
+        "A secure connection could not be made." => "Không tạo được kết nối bảo mật.",
+        "The file is larger than expected." => "Tệp lớn hơn dự kiến.",
+        "The download took too long. Try again." => "Tải quá lâu. Hãy thử lại.",
+        install::DAMAGED => "Tệp tải về bị hỏng. Hãy thử lại.",
+        e => match e.strip_prefix("Download failed (code ").and_then(|r| r.strip_suffix(").")) {
+            Some(n) => return format!("{} ({} {n}).", tr("Download failed", "Tải về thất bại"), tr("code", "mã")),
+            None => e,
+        },
+    };
+    format!("{}: {}", tr("Download failed", "Tải về thất bại"), crate::ui::i18n::pick(e, vi))
 }

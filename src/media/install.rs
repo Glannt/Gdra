@@ -52,6 +52,25 @@ fn curl() -> Result<PathBuf, String> {
         .ok_or_else(|| "curl.exe not found (needs Windows 10 1803 or later)".into())
 }
 
+pub const DAMAGED: &str = "The download was damaged. Try again.";
+
+/// curl's stderr (`curl: (28) Failed to connect to … after 20002 ms…`) as a short key the prompt translates.
+/// Exit codes: https://curl.se/libcurl/c/libcurl-errors.html. "Cancelled" and Gdra's own messages stay as they are.
+pub fn curl_reason(e: &str) -> String {
+    let code = e.split_once("curl: (").and_then(|(_, r)| r.split_once(')')).and_then(|(n, _)| n.parse::<u32>().ok())
+        .or_else(|| e.strip_prefix("exit code ").and_then(|n| n.trim().parse().ok()));
+    match code {
+        Some(6 | 7) => "No connection. Check the network and try again.".into(),
+        Some(28) => "The connection timed out. Try again.".into(),
+        Some(22) => "The server refused the download. Try again later.".into(),
+        Some(35 | 60) => "A secure connection could not be made.".into(),
+        Some(63) => "The file is larger than expected.".into(),
+        Some(n) => format!("Download failed (code {n})."),
+        None if e.starts_with("Timed out") => "The download took too long. Try again.".into(),
+        None => e.into(),
+    }
+}
+
 fn install(p: &Mutex<Progress>, cancel: &AtomicBool) -> Result<Tools, String> {
     let own = ffmpeg::own_dir();
     let parent = own.parent().ok_or("No folder for FFmpeg")?;
@@ -88,7 +107,7 @@ fn download(p: &Mutex<Progress>, zip: &Path, cancel: &AtomicBool) -> Result<(), 
         });
         let r = ffmpeg::run(&curl, &args, Duration::from_secs(15 * 60), cancel);
         done.store(true, Ordering::Relaxed);
-        r.map(drop)
+        r.map(drop).map_err(|e| curl_reason(&e))
     })
 }
 
@@ -112,7 +131,7 @@ pub fn verify_and_extract(zip: &Path, sha256: &str, dest: &Path) -> Result<(), S
 fn verify(zip: &Path, sha256: &str) -> Result<(), String> {
     let mut h = Sha256::new();
     io::copy(&mut fs::File::open(zip).map_err(|e| e.to_string())?, &mut h).map_err(|e| e.to_string())?;
-    if format!("{:x}", h.finalize()).eq_ignore_ascii_case(sha256) { Ok(()) } else { Err("Download is damaged (SHA-256 mismatch)".into()) }
+    if format!("{:x}", h.finalize()).eq_ignore_ascii_case(sha256) { Ok(()) } else { Err(DAMAGED.into()) }
 }
 
 /// Strips the one top-level folder and keeps `bin/ffmpeg.exe`, `bin/ffprobe.exe`, `bin/*.dll` and `LICENSE.txt`.
@@ -172,6 +191,19 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[test]
+    fn curl_errors_become_short_messages() {
+        let raw = "curl: (28) Failed to connect to github.com port 443 after 20002 ms: Could not connect to server";
+        assert_eq!(curl_reason(raw), "The connection timed out. Try again.");
+        assert!(curl_reason("curl: (6) Could not resolve host: github.com").starts_with("No connection"));
+        assert!(curl_reason("x\ncurl: (22) The requested URL returned error: 404").starts_with("The server refused"));
+        assert_eq!(curl_reason("curl: (63) Maximum file size exceeded"), "The file is larger than expected.");
+        assert_eq!(curl_reason("curl: (56) Recv failure"), "Download failed (code 56).");
+        assert_eq!(curl_reason("exit code 7"), "No connection. Check the network and try again.");
+        assert_eq!(curl_reason("Cancelled"), "Cancelled");
+        assert!(!curl_reason(raw).contains("github.com"));
     }
 
     #[test]

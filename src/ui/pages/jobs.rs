@@ -5,10 +5,39 @@ use std::time::{Duration, Instant};
 
 pub const UNDO_WINDOW: Duration = Duration::from_secs(10);
 
+/// Job title: the wheel's short label ("MP3", "90° right") with what it does ("Convert to MP3", "Rotate › 90° right").
+fn title(d: &crate::domain::registry::Descriptor) -> String {
+    let label = pick(d.label.0, d.label.1);
+    match d.group {
+        _ if d.mode == crate::domain::registry::Mode::Convert => format!("{} {label}", tr("Convert to", "Chuyển sang")),
+        Some(g) => format!("{} › {label}", pick(g.0, g.1)),
+        None => label.to_string(),
+    }
+}
+
+/// A job error from the domain in the UI language. The domain returns short English keys; anything else
+/// (an OS message, already localized by Windows) is shown as is.
+pub fn reason(e: &str) -> &str {
+    let vi = match e {
+        "Needs FFmpeg" => "Cần FFmpeg",
+        "Not a readable audio file" => "Không đọc được tệp âm thanh",
+        "Conversion failed" => "Chuyển đổi thất bại",
+        "Took too long" => "Quá lâu, đã dừng",
+        "No audio stream" => "Không có luồng âm thanh",
+        "Output failed validation" => "Tệp kết quả không hợp lệ",
+        "Cancelled" => "Đã huỷ",
+        "File changed or missing since it was picked" => "Tệp đã đổi hoặc không còn từ lúc chọn",
+        "Processing crashed" => "Xử lý bị lỗi",
+        "Already in that folder" => "Đã ở trong thư mục đó",
+        _ => return e,
+    };
+    pick(e, vi)
+}
+
 fn status(s: Status) -> (&'static str, Color32) {
     match s {
         Status::Queued => (tr("Waiting", "Đang chờ"), theme::fg_muted()),
-        Status::Validating => (tr("Checking files", "Đang kiểm tra file"), theme::warning()),
+        Status::Validating => (tr("Checking files", "Đang kiểm tra tệp"), theme::warning()),
         Status::Running => (tr("Running", "Đang chạy"), theme::warning()),
         Status::Succeeded => (tr("Done", "Xong"), theme::accent_text()),
         Status::Partial => (tr("Partly done", "Xong một phần"), theme::warning()),
@@ -32,7 +61,7 @@ pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
         let failed = jobs.retryable(job.id).len();
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(theme::bold(pick(job.descriptor.label.0, job.descriptor.label.1), 15.0)).on_hover_text(job.descriptor.id);
+                ui.label(theme::bold(title(&job.descriptor), 15.0)).on_hover_text(job.descriptor.id);
                 let (text, color) = status(job.status);
                 widgets::pill(ui, text, color, theme::surface_alt());
                 let ok = job.items.iter().filter(|i| i.output.is_ok()).count();
@@ -50,7 +79,7 @@ pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
             if job.undone { ui.label(theme::muted(tr("Undone: results sent to the Recycle Bin", "Đã hoàn tác: kết quả đã vào Thùng rác"), 12.0)); }
             for item in job.items.iter().filter(|i| i.output.is_err()) {
                 let name = item.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.label(egui::RichText::new(format!("• {name}: {}", item.output.as_ref().err().map_or("", |e| e.as_str()))).color(theme::danger()).size(12.0));
+                ui.label(egui::RichText::new(format!("• {name}: {}", item.output.as_ref().err().map_or("", |e| reason(e)))).color(theme::danger()).size(12.0));
             }
         });
         ui.add_space(8.0);
@@ -80,11 +109,11 @@ pub fn toast(root: &egui::Context, jobs: &mut Jobs, toast: &mut Option<Toast>) {
             let first = job.items.iter().find_map(|i| i.output.as_ref().ok()).cloned();
             let err = job.items.iter().find_map(|i| i.output.as_ref().err()).cloned();
             let detail = match (&first, err) {
-                (_, Some(e)) => e,
+                (_, Some(e)) => reason(&e).to_string(),
                 (Some(p), None) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 _ => String::new(),
             };
-            (format!("{} · {text} · {ok}/{}", pick(job.descriptor.label.0, job.descriptor.label.1), job.total), detail, color,
+            (format!("{} · {text} · {ok}/{}", title(&job.descriptor), job.total), detail, color,
              Some((job.id, job.undo_open(UNDO_WINDOW), first)))
         }
     };

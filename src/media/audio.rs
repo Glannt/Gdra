@@ -37,10 +37,20 @@ pub fn args(input: &Path, temp: &Path, f: AudioFormat, stream: u32) -> Vec<OsStr
     a
 }
 
+pub const UNREADABLE: &str = "Not a readable audio file";
+pub const FAILED: &str = "Conversion failed";
+pub const TOO_LONG: &str = "Took too long";
+
+/// ffmpeg's stderr (the full path, demuxer addresses, English only) is not for users: a short key the UI translates.
+/// "Cancelled" stays, so a cancelled job still reads as cancelled.
+fn short(e: String, fallback: &str) -> String {
+    if e == "Cancelled" { e } else if e.starts_with("Timed out") { TOO_LONG.into() } else { fallback.into() }
+}
+
 /// Probe, convert the first audio stream into a temp file, validate it by probing, then publish under a free name.
 /// Any early return drops `Temp`, which deletes the partial output.
 pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, cancel: &AtomicBool) -> Result<PathBuf, String> {
-    let src = ffmpeg::probe(t, input, cancel)?;
+    let src = ffmpeg::probe(t, input, cancel).map_err(|e| short(e, UNREADABLE))?;
     if src.audio().next().is_none() { return Err("No audio stream".into()); }
     let temp = Temp::new(dir).map_err(|e| e.to_string())?;
     let estimated = estimated_duration(&src.container);
@@ -48,7 +58,7 @@ pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, 
     // A bitrate-estimated duration can be far below the decoded length (VBR MP3 without Xing, ADTS AAC), hence 8x there.
     let factor = if estimated { 8.0 } else { 4.0 };
     let timeout = Duration::from_secs_f64(src.duration_s.map_or(60.0, |d| (factor * d).max(60.0)));
-    ffmpeg::run(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel)?;
+    ffmpeg::run(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel).map_err(|e| short(e, FAILED))?;
     let invalid = || "Output failed validation".to_string();
     let out = ffmpeg::probe(t, temp.path(), cancel).map_err(|e| if e == "Cancelled" { e } else { invalid() })?;
     let audio: Vec<_> = out.audio().collect();
@@ -73,6 +83,15 @@ fn estimated_duration(container: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_become_short_keys() {
+        let raw = r"file:C:\Users\x\bad.wav: Invalid data found when processing input".to_string();
+        assert_eq!(short(raw, UNREADABLE), UNREADABLE);
+        assert_eq!(short("[mp3 @ 0000025178fe6a40] boom".into(), FAILED), FAILED);
+        assert_eq!(short("Timed out after 60 s".into(), FAILED), TOO_LONG);
+        assert_eq!(short("Cancelled".into(), FAILED), "Cancelled");
+    }
 
     #[test]
     fn args_are_safe_for_odd_names() {
