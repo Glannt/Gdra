@@ -120,6 +120,23 @@ pub(crate) mod job {
     pub struct Job(HANDLE);
     impl Drop for Job { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
 
+    impl Job {
+        /// Kills every process in the job and waits (up to 2 s) until they are gone, so their open files can be
+        /// deleted right after. Needed for shims (Chocolatey/Scoop): killing the shim alone leaves the real exe running.
+        pub fn kill_all(&self) {
+            unsafe {
+                TerminateJobObject(self.0, 1);
+                for _ in 0..40 {
+                    let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+                    let ok = QueryInformationJobObject(self.0, JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _,
+                        std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, std::ptr::null_mut());
+                    if ok == 0 || info.ActiveProcesses == 0 { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
     pub fn confine(child: &std::process::Child, memory: usize, max_processes: u32) -> Result<Job, String> {
         use std::os::windows::io::AsRawHandle;
         unsafe {

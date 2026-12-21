@@ -72,7 +72,11 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
         let stop = if cancel.load(Ordering::Relaxed) { Some("Cancelled".to_string()) }
             else if start.elapsed() > timeout { Some(format!("Timed out after {} s", timeout.as_secs_f64())) }
             else { None };
-        if let Some(why) = stop { let _ = child.kill(); let _ = child.wait(); return Err(why); }
+        if let Some(why) = stop {
+            #[cfg(windows)]
+            _job.kill_all();
+            let _ = child.kill(); let _ = child.wait(); return Err(why);
+        }
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
