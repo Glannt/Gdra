@@ -149,3 +149,14 @@ pub fn icon_chip(ui: &mut Ui, src: ImageSource<'static>, text: &str, selected: b
         .corner_radius(6).min_size(egui::vec2(56.0, 28.0));
     with_fills(ui, Fills { rest: fill, hover, stroke: Stroke::new(1.0, stroke) }, |ui| ui.add(b))
 }
+
+/// Where a child window (File info, editor) opens: 48 points inside the main window, so on its monitor and scale.
+/// Without a position Windows picks one (CW_USEDEFAULT), possibly on another monitor with another scale; egui then
+/// sizes the window with the main window's scale and it can open at the wrong size (retest N-1).
+pub fn child_pos(root: &egui::Context) -> egui::Pos2 {
+    let main = root.input(|i| i.viewport().outer_rect).map(|r| r.min + Vec2::splat(48.0));
+    // Not known yet, or minimized (about -32000): the primary monitor instead.
+    main.filter(|p| p.x > -10_000.0 && p.y > -10_000.0).unwrap_or_else(|| {
+        crate::utils::os::work_area(root.pixels_per_point()).map_or(egui::pos2(48.0, 48.0), |a| a.min + Vec2::splat(48.0))
+    })
+}

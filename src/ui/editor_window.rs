@@ -13,6 +13,8 @@ pub struct EditorWindow {
     thumb: Thumb,
     /// Texture of `thumb` with these parameters applied; rebuilt when they change.
     tex: Option<(EditParams, egui::TextureHandle)>,
+    /// Where the window opens, fixed on the first frame (see `widgets::child_pos`).
+    at: Option<egui::Pos2>,
 }
 
 pub enum Reply { Keep, Cancel, Run(Descriptor, FileContext) }
@@ -26,7 +28,7 @@ impl EditorWindow {
                 let _ = tx.send(thumb);
             });
         }
-        Self { op, files, p: EditParams::default(), by_side: false, loading: Some(rx), thumb: None, tex: None }
+        Self { op, files, p: EditParams::default(), by_side: false, loading: Some(rx), thumb: None, tex: None, at: None }
     }
 
     /// The first image with the current rotate/flip/grayscale, and "original → result" size. Resize is shown only as numbers.
@@ -66,6 +68,7 @@ impl EditorWindow {
         let n = self.files.items.len();
         let builder = egui::ViewportBuilder::default().with_title(tr("Edit images", "Chỉnh sửa ảnh"))
             .with_inner_size([440.0, 650.0]).with_resizable(false).with_always_on_top();
+        let builder = builder.with_position(*self.at.get_or_insert_with(|| widgets::child_pos(root)));
         root.show_viewport_immediate(egui::ViewportId::from_hash_of("gdra-editor"), builder, |ui, _| {
             if ui.ctx().input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) { reply = Reply::Cancel; }
             egui::Frame::new().fill(theme::bg()).inner_margin(16).show(ui, |ui| {

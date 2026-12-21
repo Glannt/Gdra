@@ -6,14 +6,15 @@ use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, tim
 type Slot = Arc<Mutex<Option<Vec<Field>>>>;
 
 /// `pending` holds the media probe result while a worker thread reads it; closing the window cancels the probe.
-pub struct InfoWindow { path: PathBuf, fields: Vec<Field>, copied: Option<usize>, pending: Option<Slot>, cancel: Arc<AtomicBool> }
+/// `at`: where the window opens, fixed on the first frame (see `widgets::child_pos`).
+pub struct InfoWindow { path: PathBuf, fields: Vec<Field>, copied: Option<usize>, pending: Option<Slot>, cancel: Arc<AtomicBool>, at: Option<egui::Pos2> }
 
 pub enum Reply { Keep, Close, StripMetadata(PathBuf) }
 
 /// UI words for the section and field keys of `domain::info`.
 fn vi(k: &str) -> &str {
     match k {
-        "General" => "Chung", "File system" => "Hệ thống tệp", "Image" => "Ảnh", "Embedded metadata" => "Metadata trong file",
+        "General" => "Chung", "File system" => "Hệ thống tệp", "Image" => "Ảnh", "Embedded metadata" => "Metadata trong tệp",
         "Name" => "Tên", "Type" => "Loại", "Path" => "Đường dẫn", "Size" => "Dung lượng", "Created" => "Tạo lúc",
         "Modified" => "Sửa lúc", "Accessed" => "Mở lúc", "Read-only" => "Chỉ đọc", "Dimensions" => "Kích thước",
         "Camera make" => "Hãng máy", "Camera model" => "Đời máy", "Taken" => "Chụp lúc", "Author" => "Tác giả",
@@ -39,7 +40,7 @@ impl InfoWindow {
             std::thread::spawn(move || { let v = info::media(&p, &c); *s.lock().unwrap_or_else(|e| e.into_inner()) = Some(v); });
             pending = Some(slot);
         }
-        Self { fields, path, copied: None, pending, cancel }
+        Self { fields, path, copied: None, pending, cancel, at: None }
     }
 
     pub fn show(&mut self, root: &egui::Context) -> Reply {
@@ -52,8 +53,9 @@ impl InfoWindow {
             }
         }
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let builder = egui::ViewportBuilder::default().with_title(format!("{} — {name}", tr("File info", "Thông tin file")))
+        let builder = egui::ViewportBuilder::default().with_title(format!("{} — {name}", tr("File info", "Thông tin tệp")))
             .with_inner_size([520.0, 560.0]).with_min_inner_size([380.0, 300.0]).with_always_on_top();
+        let builder = builder.with_position(*self.at.get_or_insert_with(|| widgets::child_pos(root)));
         root.show_viewport_immediate(egui::ViewportId::from_hash_of("gdra-info"), builder, |ui, _| {
             if ui.ctx().input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)) { reply = Reply::Close; }
             egui::Frame::new().fill(theme::bg()).inner_margin(16).show(ui, |ui| {
@@ -75,7 +77,8 @@ impl InfoWindow {
                                 ui.set_min_width(130.0);
                                 ui.label(theme::muted(pick(field, vi(field)), 12.5));
                             });
-                            let shown = pick(value, vi(value));
+                            // Sizes read "(26774 bytes)"; vi has no plural.
+                            let shown = pick(value, vi(value)).replace(" bytes", tr(" bytes", " byte"));
                             let copied = self.copied == Some(k);
                             if widgets::ghost_icon(ui, if copied { icons::eye() } else { icons::link() }, tr("Copy value", "Copy giá trị")).clicked() {
                                 ui.ctx().copy_text(value.clone());
@@ -87,7 +90,7 @@ impl InfoWindow {
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if has_meta && widgets::secondary_button(ui, icons::trash(), tr("Remove metadata (new file)", "Xoá metadata (tạo file mới)"), egui::vec2(230.0, 32.0), true)
+                    if has_meta && widgets::secondary_button(ui, icons::trash(), tr("Remove metadata (new file)", "Xoá metadata (tạo tệp mới)"), egui::vec2(230.0, 32.0), true)
                         .on_hover_text(tr("Writes a copy with pixels only: EXIF, GPS, XMP and text chunks are dropped. JPEG is re-encoded at quality 95.",
                             "Tạo bản sao chỉ có điểm ảnh: bỏ EXIF, GPS, XMP và các khối chữ. JPEG được nén lại ở chất lượng 95."))
                         .clicked() { reply = Reply::StripMetadata(self.path.clone()); }
