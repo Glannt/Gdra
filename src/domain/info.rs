@@ -49,18 +49,48 @@ pub fn media(path: &Path, cancel: &AtomicBool) -> Vec<Field> {
         return out;
     };
     match crate::media::ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), cancel) {
-        Err(e) => out.push(("Media", "Error", e)),
+        Err(e) => out.push(("Media", "Error", probe_error(&e).into())),
         Ok(p) => {
-            out.push(("Media", "Container", p.container));
+            out.push(("Media", "Container", container_name(&p.container)));
             if let Some(d) = p.duration_s { out.push(("Media", "Duration", duration(d))); }
             if let Some(b) = p.bit_rate { out.push(("Media", "Bit rate", kbps(b))); }
+            for (key, field) in [("title", "Title"), ("artist", "Artist"), ("album", "Album")] {
+                if let Some((_, v)) = p.tags.iter().find(|(k, _)| k == key) { out.push(("Media", field, v.clone())); }
+            }
             for s in &p.streams {
-                let kind = match s.kind { StreamKind::Audio => "Audio", StreamKind::Video => "Video", StreamKind::Subtitle => "Subtitle", StreamKind::Data => "Data", StreamKind::Attachment => "Attachment" };
+                let kind = match s.kind {
+                    _ if s.attached_pic => "Cover art",
+                    StreamKind::Audio => "Audio", StreamKind::Video => "Video", StreamKind::Subtitle => "Subtitle", StreamKind::Data => "Data", StreamKind::Attachment => "Attachment",
+                };
                 out.push(("Streams", kind, stream_line(s)));
             }
         }
     }
     out
+}
+
+/// ffprobe's stderr (demuxer addresses, the full path, English only) is not for users: a short key the UI translates.
+fn probe_error(e: &str) -> &'static str {
+    if e.starts_with("Timed out") { "Took too long to read" } else { "Not a readable media file" }
+}
+
+/// ffprobe's demuxer list (`mov,mp4,m4a,3gp,3g2,mj2`) as a name people know; unknown ones: the first item, uppercased.
+fn container_name(raw: &str) -> String {
+    let known = match raw {
+        "mov,mp4,m4a,3gp,3g2,mj2" => "MP4/M4A", "matroska,webm" => "Matroska/WebM", "ogg" => "Ogg", "asf" => "ASF (WMA/WMV)",
+        "aac" => "AAC (ADTS)", "flac" => "FLAC", "wav" => "WAV", "mp3" => "MP3", "avi" => "AVI", "aiff" => "AIFF",
+        _ => return raw.split(',').next().unwrap_or(raw).to_uppercase(),
+    };
+    known.into()
+}
+
+/// `pcm_s16le` -> `PCM 16-bit`; other codec ids stay as ffprobe names them.
+fn codec_name(c: &str) -> String {
+    match c {
+        "pcm_u8" => "PCM 8-bit", "pcm_s16le" | "pcm_s16be" => "PCM 16-bit", "pcm_s24le" | "pcm_s24be" => "PCM 24-bit",
+        "pcm_s32le" | "pcm_s32be" => "PCM 32-bit", "pcm_f32le" | "pcm_f32be" => "PCM 32-bit float", "pcm_f64le" | "pcm_f64be" => "PCM 64-bit float",
+        c => c,
+    }.into()
 }
 
 /// `m:ss`, or `h:mm:ss` from one hour.
@@ -71,10 +101,9 @@ fn duration(s: f64) -> String {
 
 fn kbps(b: u64) -> String { format!("{} kb/s", (b as f64 / 1000.0).round()) }
 
-/// `#0 mp3 · 44.1 kHz · stereo · 192 kb/s · vie`; parts that ffprobe did not report are skipped.
+/// `#0 mp3 · 44.1 kHz · stereo · 192 kb/s · vie`; parts that ffprobe did not report, and language `und`, are skipped.
 fn stream_line(s: &Stream) -> String {
-    let mut parts = vec![format!("#{} {}", s.index, s.codec)];
-    if s.attached_pic { parts.push("cover art".into()); }
+    let mut parts = vec![format!("#{} {}", s.index, codec_name(&s.codec))];
     if let Some(r) = s.sample_rate {
         let k = r as f64 / 1000.0;
         parts.push(if r % 1000 == 0 { format!("{} kHz", r / 1000) } else { format!("{k:.1} kHz") });
@@ -88,7 +117,7 @@ fn stream_line(s: &Stream) -> String {
     }
     if let (Some(w), Some(h)) = (s.width, s.height) { parts.push(format!("{w}×{h}")); }
     if let Some(b) = s.bit_rate { parts.push(kbps(b)); }
-    if let Some(l) = &s.language { parts.push(l.clone()); }
+    if let Some(l) = s.language.as_ref().filter(|l| *l != "und") { parts.push(l.clone()); }
     parts.join(" · ")
 }
 
@@ -192,9 +221,26 @@ mod tests {
         let s = Stream { channels: Some(3), channel_layout: None, ..mp3_stream() };
         assert!(stream_line(&s).contains("· 3 ch ·"));
         let v = Stream { index: 1, kind: StreamKind::Video, codec: "mjpeg".into(), sample_rate: None, channels: None, channel_layout: None, bit_rate: None, width: Some(500), height: Some(300), attached_pic: true, ..mp3_stream() };
-        assert_eq!(stream_line(&v), "#1 mjpeg · cover art · 500×300");
-        let v = Stream { attached_pic: false, ..v };
         assert_eq!(stream_line(&v), "#1 mjpeg · 500×300");
+    }
+
+    #[test]
+    fn friendly_names_and_und() {
+        assert_eq!(container_name("mov,mp4,m4a,3gp,3g2,mj2"), "MP4/M4A");
+        assert_eq!(container_name("matroska,webm"), "Matroska/WebM");
+        assert_eq!(container_name("mp3"), "MP3");
+        assert_eq!(container_name("foo,bar"), "FOO");
+        assert_eq!(codec_name("pcm_s16le"), "PCM 16-bit");
+        assert_eq!(codec_name("aac"), "aac");
+        let s = Stream { language: Some("und".into()), codec: "pcm_s16le".into(), ..mp3_stream() };
+        assert_eq!(stream_line(&s), "#0 PCM 16-bit · 44.1 kHz · stereo · 192 kb/s");
+    }
+
+    #[test]
+    fn probe_errors_are_short_keys() {
+        let raw = "[mp3 @ 0000025178fe6a40] Failed to find two consecutive MPEG audio frames.\nfile:C:\\x\\fake.mp3: Invalid data found when processing input";
+        assert_eq!(probe_error(raw), "Not a readable media file");
+        assert_eq!(probe_error("Timed out after 10 s"), "Took too long to read");
     }
 
     #[test]
@@ -218,7 +264,7 @@ mod tests {
         let fields = media(&f, &AtomicBool::new(false));
         let _ = std::fs::remove_dir_all(&d);
         let get = |s: &str, k: &str| fields.iter().find(|x| x.0 == s && x.1 == k).map(|x| x.2.clone());
-        assert_eq!(get("Media", "Container").as_deref(), Some("mp3"));
+        assert_eq!(get("Media", "Container").as_deref(), Some("MP3"));
         assert_eq!(get("Media", "Duration").as_deref(), Some("0:02"));
         assert!(get("Streams", "Audio").is_some_and(|v| v.starts_with("#0 mp3 · ")), "{fields:?}");
     }
