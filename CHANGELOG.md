@@ -8,7 +8,7 @@ Gdra uses semantic versioning while it is 0.x:
 
 ### Added
 - Audio conversion to MP3 and WAV from the wheel (`convert.audio.mp3`, `convert.audio.wav`). Output keeps the file name with the new extension and never replaces a file (` (2)` is added only on a name collision); cancel stops FFmpeg and removes the temp file.
-- FFmpeg on first use: Gdra offers to download a pinned LGPL FFmpeg 9.1 build (about 83 MB, checked by SHA-256) into `%LOCALAPPDATA%\Gdra\ffmpeg`. If ffmpeg is already on `PATH`, Gdra uses it and offers no download.
+- FFmpeg on first use: Gdra offers to download a pinned LGPL FFmpeg 9.1 build (about 83 MB, checked by SHA-256) into `%LOCALAPPDATA%\Gdra\ffmpeg`. If ffmpeg is already on `PATH`, Gdra uses it and offers no download. A copy downloaded earlier by Gdra takes precedence over `PATH`.
 - Settings › Advanced › Media: FFmpeg status, remove download, FFmpeg licence text and source link.
 - Media stream inspector in File info: container and streams of audio and video files.
 - M4A/M4B files with a generic brand (`mp42`, `isom`) are recognised as audio.

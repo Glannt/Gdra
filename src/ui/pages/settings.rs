@@ -69,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, a: Args) {
             3 => wheel_page(ui, a.paused, a.wheel),
             4 => files(ui, a.general),
             5 => privacy(ui, a.general, a.jobs),
-            _ => advanced(ui, a.ffmpeg),
+            _ => advanced(ui, a.ffmpeg, a.jobs.list.iter().any(|j| j.status.active())),
         }
     });
 }
@@ -340,8 +340,8 @@ fn privacy(ui: &mut egui::Ui, g: &mut General, jobs: &mut Jobs) {
     }
 }
 
-fn advanced(ui: &mut egui::Ui, ffmpeg: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt) {
-    media(ui, ffmpeg);
+fn advanced(ui: &mut egui::Ui, ffmpeg: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt, jobs_running: bool) {
+    media(ui, ffmpeg, jobs_running);
     ui.add_space(14.0);
     title(ui, tr("Advanced", "Nâng cao"));
     let dir = crate::security::data_dir();
@@ -360,7 +360,8 @@ fn advanced(ui: &mut egui::Ui, ffmpeg: &mut crate::ui::ffmpeg_prompt::FfmpegProm
 }
 
 /// FFmpeg for audio: where it comes from, download / remove, its licence and source (ROADMAP decision C).
-fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt) {
+/// `jobs_running`: a job may be running Gdra's copy, so Remove waits for it.
+fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt, jobs_running: bool) {
     use crate::media::{ffmpeg::{self, Source}, install::{self, BUILD}};
     title(ui, tr("Media", "Đa phương tiện"));
     let tools = ffmpeg::cached();
@@ -377,11 +378,14 @@ fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt)
     ui.horizontal(|ui| {
         if prompt.busy() {
             if widgets::secondary_button(ui, crate::ui::icons::close(), tr("Cancel download", "Huỷ tải"), egui::vec2(170.0, 32.0), true).clicked() { prompt.cancel(); }
-        } else if !own && widgets::primary_button(ui, crate::ui::icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 32.0), true).clicked() {
+        } else if tools.is_none() && widgets::primary_button(ui, crate::ui::icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 32.0), true).clicked() {
+            // Only when nothing works: an ffmpeg on PATH is used as is (README "Audio and FFmpeg").
             prompt.download();
         }
-        if own && widgets::secondary_button(ui, crate::ui::icons::trash(), tr("Remove downloaded copy", "Xoá bản đã tải"), egui::vec2(210.0, 32.0), !prompt.busy()).clicked() {
-            // Fails while an audio job still runs the exe; the error says so.
+        if own && widgets::secondary_button(ui, crate::ui::icons::trash(), tr("Remove downloaded copy", "Xoá bản đã tải"), egui::vec2(210.0, 32.0), !prompt.busy() && !jobs_running)
+            .on_disabled_hover_text(tr("Wait until the running jobs finish.", "Chờ các tác vụ đang chạy xong."))
+            .clicked() {
+            // Can still fail if another program holds the exe; the error says so.
             prompt.error = install::remove().err().map(|e| format!("{}: {e}", tr("Not removed", "Không xoá được")));
         }
         if widgets::secondary_button(ui, crate::ui::icons::info(), tr("Licence", "Giấy phép"), egui::vec2(120.0, 32.0), licence.is_file()).clicked() {
