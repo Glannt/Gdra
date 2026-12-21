@@ -370,7 +370,8 @@ fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt,
         Some(t) => format!("FFmpeg ({}: {})", tr("from PATH", "từ PATH"), t.ffmpeg.parent().map(|d| d.display().to_string()).unwrap_or_default()),
         None => tr("Not installed", "Chưa cài").into(),
     };
-    row(ui, "FFmpeg", |ui| { ui.label(theme::muted(status, 13.0)); });
+    // A long PATH dir is cut with … to stay inside the card; egui shows the whole text on hover.
+    row(ui, "FFmpeg", |ui| { ui.add(egui::Label::new(theme::muted(status, 13.0)).truncate()); });
     prompt.progress_ui(ui);
     if let Some(e) = &prompt.error { ui.colored_label(theme::danger(), e); }
     let own = tools.as_ref().is_some_and(|t| t.source == Source::Gdra);
@@ -388,7 +389,9 @@ fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt,
             // Can still fail if another program holds the exe; the error says so.
             prompt.error = install::remove().err().map(|e| format!("{}: {e}", tr("Not removed", "Không xoá được")));
         }
-        if widgets::secondary_button(ui, crate::ui::icons::info(), tr("Licence", "Giấy phép"), egui::vec2(120.0, 32.0), licence.is_file()).clicked() {
+        if widgets::secondary_button(ui, crate::ui::icons::info(), tr("Licence", "Giấy phép"), egui::vec2(120.0, 32.0), licence.is_file())
+            .on_disabled_hover_text(tr("Available once Gdra has downloaded FFmpeg.", "Có sau khi Gdra tải FFmpeg về."))
+            .clicked() {
             crate::utils::os::open(&licence);
         }
     });

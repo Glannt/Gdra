@@ -29,14 +29,21 @@ impl FfmpegPrompt {
     }
 
     /// Debug screenshots (`GDRA_DEMO_PROMPT`): opens the prompt as `idle`, `downloading` (frozen at 40 %) or `failed`.
-    /// No thread, no curl: the progress is a fixed value nobody updates.
+    /// No curl, no network: the progress is a fixed value; a stand-in thread only answers Cancel.
     #[cfg(debug_assertions)]
     pub fn demo(&mut self, state: &str) {
         self.open = true;
         match state {
             "downloading" => {
-                let progress = Progress { got: install::BUILD.size * 2 / 5, total: install::BUILD.size, state: State::Downloading };
-                self.download = Some(Download { progress: Arc::new(Mutex::new(progress)), cancel: Default::default(), by_prompt: true });
+                let progress = Arc::new(Mutex::new(Progress { got: install::BUILD.size * 2 / 5, total: install::BUILD.size, state: State::Downloading }));
+                let cancel = Arc::new(AtomicBool::new(false));
+                // Stands in for the download thread: only answers Cancel, so the bar goes away like a real one.
+                let (p, c) = (progress.clone(), cancel.clone());
+                std::thread::spawn(move || {
+                    while !c.load(Ordering::Relaxed) { std::thread::sleep(std::time::Duration::from_millis(100)); }
+                    p.lock().unwrap_or_else(|e| e.into_inner()).state = State::Cancelled;
+                });
+                self.download = Some(Download { progress, cancel, by_prompt: true });
             }
             "failed" => self.error = Some(format!("{}: curl: (28) Failed to connect to github.com port 443 after 20002 ms: Could not connect to server",
                 tr("Download failed", "Tải về thất bại"))),
@@ -84,7 +91,7 @@ impl FfmpegPrompt {
                 widgets::icon_tile(ui, icons::download(), theme::accent(), theme::surface_alt());
                 ui.label(theme::bold(tr("Audio needs FFmpeg", "Âm thanh cần FFmpeg"), 17.0));
             });
-            ui.label(theme::muted(tr("Audio needs FFmpeg (≈ 83 MB, LGPL). Download it now?", "Âm thanh cần FFmpeg (≈ 83 MB, LGPL). Tải về ngay?"), 13.0));
+            ui.label(theme::muted(tr("FFmpeg is about 83 MB (LGPL). Download it now?", "FFmpeg nặng khoảng 83 MB (LGPL). Tải về ngay?"), 13.0));
             ui.label(theme::muted(format!("FFmpeg {}, {} — {}", install::BUILD.version, install::BUILD.licence, install::BUILD.source), 11.0));
             if let Some(e) = &self.error { ui.colored_label(theme::danger(), e); }
             ui.add_space(8.0);

@@ -137,6 +137,11 @@ impl ImageConverterApp {
         }
         #[cfg(debug_assertions)]
         if let Ok(s) = std::env::var("GDRA_DEMO_PROMPT") { app.ffmpeg.demo(&s); }
+        // Screenshot other languages and themes without touching the saved settings (isolated runs never save).
+        #[cfg(debug_assertions)]
+        if let Ok(s) = std::env::var("GDRA_DEMO_LANG") { app.lang = i18n::Choice::from_key(&s); i18n::set(app.lang.resolve()); }
+        #[cfg(debug_assertions)]
+        if let Ok(s) = std::env::var("GDRA_DEMO_THEME") { app.theme_mode = theme::Mode::from_key(&s); }
         app
     }
 
