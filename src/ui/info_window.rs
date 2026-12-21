@@ -18,9 +18,10 @@ fn vi(k: &str) -> &str {
         "Modified" => "Sửa lúc", "Accessed" => "Mở lúc", "Read-only" => "Chỉ đọc", "Dimensions" => "Kích thước",
         "Camera make" => "Hãng máy", "Camera model" => "Đời máy", "Taken" => "Chụp lúc", "Author" => "Tác giả",
         "Location (GPS)" => "Vị trí (GPS)", "EXIF block" => "Khối EXIF", "Present" => "Có", "None" => "Không", "Yes" => "Có", "No" => "Không",
-        "Media" => "Phương tiện", "Container" => "Định dạng chứa", "Duration" => "Thời lượng", "Bit rate" => "Tốc độ bit",
+        "Media" => "Đa phương tiện", "Container" => "Định dạng chứa", "Duration" => "Thời lượng", "Bit rate" => "Tốc độ bit",
         "Streams" => "Luồng", "Audio" => "Âm thanh", "Video" => "Video", "Subtitle" => "Phụ đề", "Data" => "Dữ liệu",
-        "Attachment" => "Đính kèm", "Error" => "Lỗi", "Reading…" => "Đang đọc…",
+        "Attachment" => "Đính kèm", "Cover art" => "Ảnh bìa", "Error" => "Lỗi", "Reading…" => "Đang đọc…",
+        "Title" => "Tiêu đề", "Artist" => "Nghệ sĩ", "Not a readable media file" => "Không đọc được tệp media", "Took too long to read" => "Đọc quá lâu, đã dừng",
         "Install FFmpeg (Settings › Advanced) to see streams" => "Cài FFmpeg (Cài đặt › Nâng cao) để xem các luồng",
         k => k,
     }
