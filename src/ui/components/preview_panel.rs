@@ -27,8 +27,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, data: Option<&PreviewData>,
             widgets::icon(ui, icons::eye(), 18.0, theme::fg_muted());
             ui.label(theme::bold(tr("Preview", "Xem trước"), 15.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                widgets::toggle(ui, &mut view.compare);
-                ui.label(theme::muted(tr("Compare", "So sánh"), 12.0));
+                widgets::toggle(ui, &mut view.compare).on_hover_text(tr("Compare", "So sánh"));
+                // A narrow panel (or the longer vi heading) leaves no room: the label would be drawn over the heading.
+                if ui.available_width() >= 60.0 { ui.label(theme::muted(tr("Compare", "So sánh"), 12.0)); }
                 if loading { ui.spinner(); }
             });
         });

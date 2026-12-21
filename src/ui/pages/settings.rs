@@ -375,8 +375,11 @@ fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt,
     prompt.progress_ui(ui);
     if let Some(e) = &prompt.error { ui.colored_label(theme::danger(), e); }
     let own = tools.as_ref().is_some_and(|t| t.source == Source::Gdra);
+    // An ffmpeg on PATH is not Gdra's: its licence and where it came from are unknown here, so neither is shown.
+    let from_path = tools.is_some() && !own;
     let licence = ffmpeg::own_dir().join("LICENSE.txt");
-    ui.horizontal(|ui| {
+    // From PATH with no download running, the row would be empty: skip it rather than leave a gap.
+    if !from_path || prompt.busy() { ui.horizontal(|ui| {
         if prompt.busy() {
             if widgets::secondary_button(ui, crate::ui::icons::close(), tr("Cancel download", "Huỷ tải"), egui::vec2(170.0, 32.0), true).clicked() { prompt.cancel(); }
         } else if tools.is_none() && widgets::primary_button(ui, crate::ui::icons::download(), tr("Download", "Tải về"), egui::vec2(140.0, 32.0), true).clicked() {
@@ -389,16 +392,16 @@ fn media(ui: &mut egui::Ui, prompt: &mut crate::ui::ffmpeg_prompt::FfmpegPrompt,
             // Can still fail if another program holds the exe; the error says so.
             prompt.error = install::remove().err().map(|e| format!("{}: {e}", tr("Not removed", "Không xoá được")));
         }
-        if widgets::secondary_button(ui, crate::ui::icons::info(), tr("Licence", "Giấy phép"), egui::vec2(120.0, 32.0), licence.is_file())
+        if !from_path && widgets::secondary_button(ui, crate::ui::icons::info(), tr("Licence", "Giấy phép"), egui::vec2(120.0, 32.0), licence.is_file())
             .on_disabled_hover_text(tr("Available once Gdra has downloaded FFmpeg.", "Có sau khi Gdra tải FFmpeg về."))
             .clicked() {
             crate::utils::os::open(&licence);
         }
-    });
-    ui.horizontal(|ui| {
-        ui.label(theme::muted(format!("{} FFmpeg {}, {}. {}:", tr("Gdra downloads", "Gdra tải"), BUILD.version, BUILD.licence, tr("Source", "Mã nguồn")), 12.0));
+    }); }
+    if !from_path { ui.horizontal(|ui| {
+        ui.label(theme::muted(format!("{} FFmpeg {}, {}. {}:", tr("Gdra downloads", "Gdra tải"), BUILD.version, BUILD.licence, tr("Source", "Nguồn tải")), 12.0));
         ui.hyperlink(BUILD.source);
-    });
+    }); }
 }
 
 /// The notices built into the exe (build.rs), written to a temp file and opened in the text editor.
