@@ -131,6 +131,12 @@ impl ImageConverterApp {
         if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
         }
+        #[cfg(debug_assertions)]
+        if let Ok(p) = std::env::var("GDRA_DEMO_AUDIOJOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "convert.audio.mp3") {
+            app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
+        }
+        #[cfg(debug_assertions)]
+        if let Ok(s) = std::env::var("GDRA_DEMO_PROMPT") { app.ffmpeg.demo(&s); }
         app
     }
 

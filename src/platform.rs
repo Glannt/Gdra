@@ -48,11 +48,12 @@ pub fn take_recorded() -> Option<(u32, u32)> {
     (v != 0).then(|| ((v - 1) >> 16, (v - 1) & 0xFFFF))
 }
 
-/// A run beside the real instance: debug demos (`GDRA_DEMO_WHEEL`) or `--isolated` (used to measure memory on a
+/// A run beside the real instance: debug demos (any `GDRA_DEMO_*` variable) or `--isolated` (used to measure memory on a
 /// release build). No single-instance check, no input hooks, no job history, nothing saved.
 pub fn isolated() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| (cfg!(debug_assertions) && std::env::var_os("GDRA_DEMO_WHEEL").is_some()) || std::env::args().any(|a| a == "--isolated"))
+    let demo = || std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("GDRA_DEMO_"));
+    *ON.get_or_init(|| (cfg!(debug_assertions) && demo()) || std::env::args().any(|a| a == "--isolated"))
 }
 
 pub const SHORTCUTS: usize = 4;
