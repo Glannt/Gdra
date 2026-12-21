@@ -93,6 +93,14 @@ fn codec_name(c: &str) -> String {
     }.into()
 }
 
+/// Common ISO 639-2 stream languages by their own name (same in every UI language); others stay as the code.
+fn language(code: &str) -> &str {
+    match code {
+        "vie" => "Tiếng Việt", "eng" => "English", "fra" | "fre" => "Français", "deu" | "ger" => "Deutsch", "spa" => "Español",
+        "ita" => "Italiano", "por" => "Português", c => c,
+    }
+}
+
 /// `m:ss`, or `h:mm:ss` from one hour.
 fn duration(s: f64) -> String {
     let s = s.max(0.0) as u64;
@@ -101,7 +109,7 @@ fn duration(s: f64) -> String {
 
 fn kbps(b: u64) -> String { format!("{} kb/s", (b as f64 / 1000.0).round()) }
 
-/// `#0 mp3 · 44.1 kHz · stereo · 192 kb/s · vie`; parts that ffprobe did not report, and language `und`, are skipped.
+/// `#0 mp3 · 44.1 kHz · stereo · 192 kb/s · Tiếng Việt`; parts that ffprobe did not report, and language `und`, are skipped.
 fn stream_line(s: &Stream) -> String {
     let mut parts = vec![format!("#{} {}", s.index, codec_name(&s.codec))];
     if let Some(r) = s.sample_rate {
@@ -117,7 +125,7 @@ fn stream_line(s: &Stream) -> String {
     }
     if let (Some(w), Some(h)) = (s.width, s.height) { parts.push(format!("{w}×{h}")); }
     if let Some(b) = s.bit_rate { parts.push(kbps(b)); }
-    if let Some(l) = s.language.as_ref().filter(|l| *l != "und") { parts.push(l.clone()); }
+    if let Some(l) = s.language.as_deref().filter(|l| *l != "und") { parts.push(language(l).into()); }
     parts.join(" · ")
 }
 
@@ -215,7 +223,7 @@ mod tests {
     fn stream_line_format() {
         assert_eq!(stream_line(&mp3_stream()), "#0 mp3 · 44.1 kHz · stereo · 192 kb/s");
         let s = Stream { sample_rate: Some(48000), channels: Some(1), language: Some("vie".into()), ..mp3_stream() };
-        assert_eq!(stream_line(&s), "#0 mp3 · 48 kHz · mono · 192 kb/s · vie");
+        assert_eq!(stream_line(&s), "#0 mp3 · 48 kHz · mono · 192 kb/s · Tiếng Việt");
         let s = Stream { channels: Some(6), channel_layout: Some("5.1".into()), ..mp3_stream() };
         assert!(stream_line(&s).contains("· 5.1 ·"));
         let s = Stream { channels: Some(3), channel_layout: None, ..mp3_stream() };
