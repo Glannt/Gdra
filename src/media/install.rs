@@ -78,8 +78,7 @@ fn install(p: &Mutex<Progress>, cancel: &AtomicBool) -> Result<Tools, String> {
 
 fn download(p: &Mutex<Progress>, zip: &Path, cancel: &AtomicBool) -> Result<(), String> {
     let curl = curl()?;
-    let mut args: Vec<OsString> = ["-L", "--fail", "--silent", "--show-error", "--max-filesize", "200000000", "-o"].map(OsString::from).to_vec();
-    args.extend([zip.as_os_str().to_owned(), BUILD.url.into()]);
+    let args = curl_args(zip);
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| while !done.load(Ordering::Relaxed) {
@@ -91,6 +90,16 @@ fn download(p: &Mutex<Progress>, zip: &Path, cancel: &AtomicBool) -> Result<(), 
         done.store(true, Ordering::Relaxed);
         r.map(drop)
     })
+}
+
+/// HTTPS only, also on redirects; gives up on a dead link (20 s to connect) or a stalled one (under 1 KB/s for 60 s).
+/// The size cap is the pinned size plus 1 MiB: a bigger file cannot match the hash anyway.
+fn curl_args(zip: &Path) -> Vec<OsString> {
+    let max = (BUILD.size + (1 << 20)).to_string();
+    let mut args: Vec<OsString> = ["-L", "--fail", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https",
+        "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--max-filesize", &max, "-o"].map(OsString::from).to_vec();
+    args.extend([zip.as_os_str().to_owned(), BUILD.url.into()]);
+    args
 }
 
 /// Checks `zip` against `sha256`, then unpacks it into `dest`. Any failure leaves no `dest`.
@@ -163,6 +172,19 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[test]
+    fn curl_is_https_only_bounded_and_capped_near_pinned_size() {
+        let args: Vec<String> = curl_args(Path::new("z.zip")).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let after = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].as_str());
+        assert_eq!(after("--proto"), Some("=https"));
+        assert_eq!(after("--proto-redir"), Some("=https"));
+        assert_eq!(after("--connect-timeout"), Some("20"));
+        assert_eq!((after("--speed-limit"), after("--speed-time")), (Some("1024"), Some("60")));
+        let max: u64 = after("--max-filesize").unwrap().parse().unwrap();
+        assert!(max > BUILD.size && max <= BUILD.size + (1 << 20));
+        assert_eq!(args[args.len() - 2..], ["z.zip".to_string(), BUILD.url.to_string()]);
     }
 
     #[test]
