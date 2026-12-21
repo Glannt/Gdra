@@ -28,6 +28,22 @@ impl FfmpegPrompt {
         self.download = Some(Download { progress: install::start(cancel.clone()), cancel, by_prompt: false });
     }
 
+    /// Debug screenshots (`GDRA_DEMO_PROMPT`): opens the prompt as `idle`, `downloading` (frozen at 40 %) or `failed`.
+    /// No thread, no curl: the progress is a fixed value nobody updates.
+    #[cfg(debug_assertions)]
+    pub fn demo(&mut self, state: &str) {
+        self.open = true;
+        match state {
+            "downloading" => {
+                let progress = Progress { got: install::BUILD.size * 2 / 5, total: install::BUILD.size, state: State::Downloading };
+                self.download = Some(Download { progress: Arc::new(Mutex::new(progress)), cancel: Default::default(), by_prompt: true });
+            }
+            "failed" => self.error = Some(format!("{}: curl: (28) Failed to connect to github.com port 443 after 20002 ms: Could not connect to server",
+                tr("Download failed", "Tải về thất bại"))),
+            _ => {}
+        }
+    }
+
     pub fn cancel(&self) { if let Some(d) = &self.download { d.cancel.store(true, Ordering::Relaxed); } }
 
     /// Draws a progress bar for the running download, if any.
