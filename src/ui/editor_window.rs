@@ -1,6 +1,6 @@
 //! Image editor (SPEC S04): parameters for resize, rotate, flip, grayscale and output, applied to every chosen
 //! image as a new file. Opened from Tools › Edit… on the wheel.
-use crate::{domain::{context::FileContext, registry::{Descriptor, EditParams, Op}}, engine::edit, models::conversion::OutputFormat, ui::{i18n::tr, icons, theme, widgets}};
+use crate::{domain::{context::FileContext, conversion::OutputFormat, registry::{Descriptor, EditParams, Op}}, engine::edit, ui::{i18n::tr, icons, theme, widgets}};
 use eframe::egui;
 
 /// Preview source: the first image, decoded off the UI thread and shrunk to `THUMB` px, with its real size.

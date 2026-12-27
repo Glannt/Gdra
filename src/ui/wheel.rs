@@ -102,7 +102,7 @@ impl Entry {
 /// Root ring of `mode`: ungrouped operations, then one entry per submenu. Without a context everything is shown
 /// (the drag has not reached the wheel yet); the choice is re-checked against the dropped files.
 pub fn entries(mode: Mode, ctx: Option<&FileContext>) -> Vec<Entry> {
-    let ops: Vec<Descriptor> = match ctx { Some(c) => registry::available(mode, c), None => registry::all().into_iter().filter(|d| d.mode == mode).collect() };
+    let ops: Vec<Descriptor> = match ctx { Some(c) => registry::available(registry::all(), mode, c), None => registry::all().filter(|d| d.mode == mode).collect() };
     let hidden = HIDDEN.lock().map(|h| h.clone()).unwrap_or_default();
     let ops = ordered(ops.into_iter().filter(|d| !hidden.iter().any(|h| h == d.id)).collect());
     let mut out: Vec<Entry> = Vec::new();
@@ -504,7 +504,7 @@ mod order_tests {
 
     #[test]
     fn user_order_first_then_registry_order() {
-        let ops: Vec<Descriptor> = registry::all().into_iter().filter(|d| d.mode == Mode::Convert).collect();
+        let ops: Vec<Descriptor> = registry::all().filter(|d| d.mode == Mode::Convert).collect();
         let (a, b) = (ops[0].id, ops[2].id);
         *ORDER.lock().unwrap() = vec![b.to_string(), "gone.op".into(), a.to_string()];
         let out = ordered(ops.clone());

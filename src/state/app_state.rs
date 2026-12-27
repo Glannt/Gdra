@@ -1,6 +1,8 @@
 use crate::ui::i18n::tr;
 use std::{path::{Path, PathBuf}, sync::mpsc::TryRecvError};
-use crate::{security::{self, quarantine, Verdict}, engine::worker::{self, ConversionTask, WorkerEvent}, models::{conversion::{ConversionSettings, OutputFormat}, image_file::{FileStatus, ImageFile}}};
+use crate::{security::{self, quarantine, Verdict}, engine::worker::{self, ConversionTask, WorkerEvent}, domain::{conversion::{Compression, ConversionSettings, OutputFormat}, preset::{self, Preset}}};
+
+use super::image_file::{FileStatus, ImageFile};
 
 pub struct AppState {
     pub files: Vec<ImageFile>, pub settings: ConversionSettings,
@@ -21,7 +23,7 @@ pub struct AppState {
     pub quarantine_prompt: Vec<quarantine::Entry>,
     task: Option<ConversionTask>,
     /// Saved compression presets (Settings panel chips); the built-in ones until the user saves their own.
-    pub presets: Vec<super::presets::Preset>,
+    pub presets: Vec<Preset>,
     /// Name being typed for a new preset; `None` while the name field is closed.
     pub preset_draft: Option<String>,
     scans: Vec<std::sync::mpsc::Receiver<ScanResult>>,
@@ -33,7 +35,7 @@ impl Default for AppState {
         resize_enabled: false, resize_w: 1920, resize_h: 1080, target_kb: 200, convert_format: OutputFormat::WebP, task: None, scans: vec![],
         auto_scan: true, scan_opts: security::Options { blocklist: std::sync::Arc::new(security::load_blocklist(&security::data_dir().join("blocklist.txt"))),
             sandbox: std::env::current_exe().ok(), ..Default::default() },
-        quarantine_dir: security::data_dir().join("quarantine"), quarantine_prompt: vec![], presets: super::presets::defaults(), preset_draft: None } }
+        quarantine_dir: security::data_dir().join("quarantine"), quarantine_prompt: vec![], presets: preset::defaults(), preset_draft: None } }
 }
 impl AppState {
     /// Expected total output for the whole queue, from one sample the preview really encoded (`sample_in` → `sample_out`
@@ -43,7 +45,7 @@ impl AppState {
         let ratio = sample_out as f64 / sample_in as f64;
         Some(self.files.iter().map(|f| {
             let guess = (f.size_bytes as f64 * ratio) as u64;
-            match self.settings.compression { crate::models::conversion::Compression::TargetKb(kb) => guess.min(kb as u64 * 1024), _ => guess }
+            match self.settings.compression { Compression::TargetKb(kb) => guess.min(kb as u64 * 1024), _ => guess }
         }).sum())
     }
 
@@ -62,7 +64,13 @@ impl AppState {
             let total = found.len();
             let files: Vec<ImageFile> = found.into_iter().filter_map(ImageFile::from_path).collect();
             let ignored = total - files.len();
-            let (files, quarantined) = match &scan { Some((opts, dir)) => security::triage(files, opts, dir), None => (files, vec![]) };
+            let (files, quarantined) = match &scan {
+                Some((opts, dir)) => {
+                    let (kept, moved) = security::triage(files.into_iter().map(|f| f.path).collect(), opts, dir);
+                    (kept.into_iter().filter_map(|(path, report)| Some(ImageFile { scan: Some(report), ..ImageFile::from_path(path)? })).collect(), moved)
+                }
+                None => (files, vec![]),
+            };
             let _ = tx.send(ScanResult { ignored, files, folders, quarantined, reports: vec![] });
         });
         self.scans.push(rx);
@@ -215,20 +223,59 @@ impl AppState {
     /// Re-scans the whole queue in the background (e.g. after turning auto-scan or an antivirus on).
     pub fn rescan(&mut self) {
         if self.is_running || self.files.is_empty() { return; }
-        let files: Vec<ImageFile> = self.files.clone();
+        let paths = self.files.iter().map(|f| f.path.clone()).collect();
         let (opts, dir) = (self.scan_opts.clone(), self.quarantine_dir.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let (kept, quarantined) = security::triage(files, &opts, &dir);
-            let reports = kept.into_iter().filter_map(|f| Some((f.path, f.scan?))).collect();
+            let (reports, quarantined) = security::triage(paths, &opts, &dir);
             let _ = tx.send(ScanResult { files: vec![], folders: 0, ignored: 0, quarantined, reports });
         });
         self.scans.push(rx);
         self.message = tr("Scanning…", "Đang quét…").into();
     }
+    pub fn preset_from_settings(&self, name: &str) -> Preset {
+        Preset { name: Preset::clean_name(name), compression: self.settings.compression, quality: self.settings.quality,
+            resize: self.resize_enabled.then_some((self.resize_w, self.resize_h)) }
+    }
+
+    pub fn apply_preset(&mut self, p: &Preset) {
+        self.settings.compression = p.compression;
+        if let Compression::TargetKb(kb) = p.compression { self.target_kb = kb; }
+        self.settings.quality = p.quality;
+        self.resize_enabled = p.resize.is_some();
+        if let Some((w, h)) = p.resize { (self.resize_w, self.resize_h) = (w, h); }
+    }
+
     pub fn restore(&mut self, entry: &quarantine::Entry) -> anyhow::Result<()> {
         quarantine::restore(entry)?;
         self.message = format!("{} {}", tr("Restored", "Đã khôi phục"), entry.original.display());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_scales_the_sample_and_respects_the_limit() {
+        let mut s = AppState::default();
+        assert_eq!(s.estimate_output(100, 40), None, "empty queue");
+        let file = |n: u64| ImageFile { path: "a.png".into(), name: "a.png".into(), size_bytes: n, width: None, height: None,
+            format: "PNG".into(), output_size: None, output_path: None, status: FileStatus::Queued, scan: None };
+        s.files = vec![file(1000), file(3000)];
+        assert_eq!(s.estimate_output(100, 40), Some(1600));
+        s.settings.compression = Compression::TargetKb(1); // 1024 bytes each at most
+        assert_eq!(s.estimate_output(100, 40), Some(400 + 1024));
+        assert_eq!(s.estimate_output(0, 40), None);
+    }
+
+    #[test]
+    fn capture_then_apply() {
+        let mut s = AppState::default();
+        s.apply_preset(&preset::defaults()[1]);
+        let p = s.preset_from_settings("a|b");
+        assert_eq!((p.name.as_str(), p.compression, p.resize), ("a b", Compression::TargetKb(300), Some((1280, 1280))));
+        assert_eq!(s.preset_from_settings("Email"), preset::defaults()[1]);
     }
 }

@@ -9,7 +9,7 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 fn png(p: &PathBuf) { image::RgbImage::from_pixel(10, 4, image::Rgb([1, 2, 3])).save(p).unwrap(); }
-fn op(id: &str) -> registry::Descriptor { registry::all().into_iter().find(|d| d.id == id).unwrap() }
+fn op(id: &str) -> registry::Descriptor { registry::all().find(|d| d.id == id).unwrap() }
 fn wait(jobs: &mut Jobs, id: u64) -> Status {
     let t = Instant::now();
     loop {
@@ -27,12 +27,12 @@ fn t002_mixed_selection_offers_only_common_operations() {
     png(&d.join("a.png"));
     std::fs::write(d.join("notes.txt"), "x").unwrap();
     let ctx = FileContext::new([d.join("a.png"), d.join("notes.txt")]);
-    assert!(registry::available(Mode::Convert, &ctx).is_empty());
-    assert!(registry::available(Mode::Tools, &ctx).is_empty());
-    let actions: Vec<_> = registry::available(Mode::Actions, &ctx).iter().map(|d| d.id).collect();
+    assert!(registry::available(registry::all(), Mode::Convert, &ctx).is_empty());
+    assert!(registry::available(registry::all(), Mode::Tools, &ctx).is_empty());
+    let actions: Vec<_> = registry::available(registry::all(), Mode::Actions, &ctx).iter().map(|d| d.id).collect();
     assert!(actions.contains(&"action.zip") && !actions.contains(&"action.reveal"), "{actions:?}"); // reveal is single-only
     let png_only = FileContext::new([d.join("a.png")]);
-    assert!(!registry::available(Mode::Convert, &png_only).iter().any(|d| d.id == "convert.image.png"), "no PNG to PNG");
+    assert!(!registry::available(registry::all(), Mode::Convert, &png_only).iter().any(|d| d.id == "convert.image.png"), "no PNG to PNG");
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn malicious_input_is_never_processed() {
     assert_eq!(wait(&mut jobs, id), Status::Failed);
     assert!(!d.join("cat.jpg").exists());
     // The Images page goes through the same check, also when "scan on add" is off.
-    use image_converter::{engine::pipeline, models::conversion::ConversionSettings};
+    use image_converter::{domain::conversion::ConversionSettings, engine::pipeline};
     let e = pipeline::convert(&p, &ConversionSettings::default(), None).unwrap_err();
     assert!(e.to_string().starts_with("Blocked: "), "{e}");
 }
@@ -126,7 +126,7 @@ fn every_image_format_works_from_the_wheel() {
     png(&d.join("a.png"));
     image::open(d.join("a.png")).unwrap().save(d.join("b.jpg")).unwrap();
     let mut jobs = Jobs::new(Arc::new(|| {}));
-    for o in registry::all().into_iter().filter(|o| matches!(o.op, registry::Op::Convert(_))) {
+    for o in registry::all().filter(|o| matches!(o.op, registry::Op::Convert(_))) {
         let id = jobs.submit(o, &FileContext::new([d.join("b.jpg")]), None, String::new());
         let status = wait(&mut jobs, id);
         assert_eq!(status, Status::Succeeded, "{}: {:?}", o.id, jobs.list.last().unwrap().items);

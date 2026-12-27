@@ -1,3 +1,5 @@
+//! One row of the image queue.
+use crate::{domain::conversion::is_supported_image, security::ScanReport};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +23,7 @@ pub struct ImageFile {
     pub output_path: Option<PathBuf>,
     pub status: FileStatus,
     /// Threat scan result; None when auto-scan is off.
-    pub scan: Option<crate::security::ScanReport>,
+    pub scan: Option<ScanReport>,
 }
 
 impl ImageFile {
@@ -35,11 +37,4 @@ impl ImageFile {
             format, output_size: None, output_path: None, status: FileStatus::Queued, scan: None,
         })
     }
-}
-
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "avif", "bmp", "tif", "tiff", "gif", "ico", "tga", "qoi", "svg"];
-
-pub fn is_supported_image(path: &std::path::Path) -> bool {
-    path.extension().and_then(|v| v.to_str())
-        .is_some_and(|v| SUPPORTED_EXTENSIONS.contains(&v.to_ascii_lowercase().as_str()))
 }

@@ -1,7 +1,7 @@
 //! The only path from image file to image file: read once, scan, decode, edit, encode, check, write to a temp file,
 //! publish. No input is ever replaced (see `output::Replace`).
 use super::{decoder, edit, encoder};
-use crate::{domain::{output::{Replace, Temp}, registry::EditParams}, models::conversion::{Compression, ConversionSettings, OutputFormat}, security::{self, Verdict}};
+use crate::{domain::{conversion::{Compression, ConversionSettings, OutputFormat}, output::{Replace, Temp}, reason::Reason, registry::EditParams}, security::{self, Verdict}};
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, ImageFormat};
 use std::path::{Path, PathBuf};
@@ -54,11 +54,11 @@ pub struct Source {
 /// The built-in scan runs on the bytes that are decoded: a file judged malicious never reaches a decoder.
 pub fn load(input: &Path) -> Result<Source> {
     let cannot_read = || format!("Cannot read {}", input.display());
-    ensure!(std::fs::metadata(input).with_context(cannot_read)?.len() <= security::MAX_BYTES, "File too large");
+    ensure!(std::fs::metadata(input).with_context(cannot_read)?.len() <= security::MAX_BYTES, Reason::TooLarge.key());
     let bytes = std::fs::read(input).with_context(cannot_read)?;
     let report = security::scan_loaded(input, &bytes);
     if report.verdict == Verdict::Malicious {
-        bail!("Blocked: {}", report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; "));
+        bail!(Reason::Blocked.text(&report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; ")));
     }
     Ok(Source { image: decoder::decode_bytes(input, &bytes)?, bytes, clean: report.verdict == Verdict::Clean, path: input.to_path_buf() })
 }
@@ -101,6 +101,6 @@ fn check(bytes: &[u8], format: OutputFormat) -> Result<()> {
         OutputFormat::Avif => av1oxide::avif::parse_info(bytes).is_ok(),
         _ => ImageFormat::from_extension(format.extension()).is_some_and(|f| image::load_from_memory_with_format(bytes, f).is_ok()),
     };
-    ensure!(ok, "Output failed validation");
+    ensure!(ok, Reason::BadOutput.key());
     Ok(())
 }

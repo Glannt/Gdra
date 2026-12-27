@@ -2,8 +2,8 @@ use crate::ui::i18n::tr;
 use eframe::egui::{self, ColorImage, TextureOptions};
 use std::{path::PathBuf, sync::mpsc::{self, Receiver, Sender}};
 use crate::{
+    domain::conversion::{Compression, OutputFormat},
     engine::preview::{self, PreviewOutput},
-    models::conversion::{Compression, OutputFormat},
     security,
     state::app_state::AppState,
     ui::{components::{details_modal, file_table, preview_panel::{PreviewData, PreviewView}, sidebar, title_bar}, i18n, pages, theme},
@@ -88,7 +88,7 @@ impl ImageConverterApp {
         let saved = get("convert_format");
         if let Some(f) = OutputFormat::ALL.into_iter().find(|f| f.extension() == saved) { state.convert_format = f; }
         state.auto_scan = get("auto_scan") != "0";
-        if let Some(text) = cc.storage.and_then(|s| s.get_string("presets")) { state.presets = crate::state::presets::load(&text); }
+        if let Some(text) = cc.storage.and_then(|s| s.get_string("presets")) { state.presets = crate::domain::preset::load(&text); }
         state.scan_opts.defender = get("defender") == "1";
         state.scan_opts.clamav = get("clamav") == "1";
         state.scan_opts.deep = get("deep_scan") == "1";
@@ -124,15 +124,15 @@ impl ImageConverterApp {
         #[cfg(debug_assertions)]
         if let Some(s) = std::env::var("GDRA_DEMO_SEASON").ok().and_then(|s| s.parse().ok()) { app.wheel_prefs.season = s; app.wheel_prefs.apply(); }
         #[cfg(debug_assertions)]
-        if let Ok(p) = std::env::var("GDRA_DEMO_EDIT") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| matches!(d.op, crate::domain::registry::Op::Edit(_))) {
+        if let Ok(p) = std::env::var("GDRA_DEMO_EDIT") && let Some(d) = crate::domain::registry::all().find(|d| matches!(d.op, crate::domain::registry::Op::Edit(_))) {
             app.editor = Some(crate::ui::editor_window::EditorWindow::new(d, crate::domain::context::FileContext::new([std::path::PathBuf::from(p)])));
         }
         #[cfg(debug_assertions)]
-        if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "tool.image.grayscale") {
+        if let Ok(p) = std::env::var("GDRA_DEMO_JOB") && let Some(d) = crate::domain::registry::all().find(|d| d.id == "tool.image.grayscale") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
         }
         #[cfg(debug_assertions)]
-        if let Ok(p) = std::env::var("GDRA_DEMO_AUDIOJOB") && let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.id == "convert.audio.mp3") {
+        if let Ok(p) = std::env::var("GDRA_DEMO_AUDIOJOB") && let Some(d) = crate::domain::registry::all().find(|d| d.id == "convert.audio.mp3") {
             app.jobs.submit(d, &crate::domain::context::FileContext::new([std::path::PathBuf::from(p)]), None, "demo".into());
         }
         // Screenshot other languages and themes without touching the saved settings (isolated runs never save).
@@ -221,7 +221,7 @@ impl eframe::App for ImageConverterApp {
         storage.set_string("convert_format", self.state.convert_format.extension().into());
         let flag = |b: bool| if b { "1" } else { "0" }.to_string();
         storage.set_string("auto_scan", flag(self.state.auto_scan));
-        storage.set_string("presets", crate::state::presets::save(&self.state.presets));
+        storage.set_string("presets", crate::domain::preset::save(&self.state.presets));
         storage.set_string("defender", flag(self.state.scan_opts.defender));
         storage.set_string("clamav", flag(self.state.scan_opts.clamav));
         storage.set_string("deep_scan", flag(self.state.scan_opts.deep));
@@ -414,7 +414,7 @@ impl ImageConverterApp {
         if let Some(pick) = self.wheel.show(ctx) { self.run_pick(ctx, pick); }
         let ended = self.jobs.poll();
         // FFmpeg vanished after the check in `run_pick`: offer the download, then retry the failed items.
-        let needs = |j: &crate::domain::jobs::Job| j.items.iter().any(|i| i.output.as_ref().is_err_and(|e| e == crate::domain::registry::NEEDS_FFMPEG));
+        let needs = |j: &crate::domain::jobs::Job| j.items.iter().any(|i| i.output.as_ref().is_err_and(|e| e == crate::domain::reason::Reason::NeedsFfmpeg.key()));
         if let Some(&id) = ended.iter().find(|&&id| self.jobs.list.iter().any(|j| j.id == id && needs(j))) { self.ask_ffmpeg(ctx, Pending::Retry(id)); }
         if let Some(&id) = ended.last() && self.general.notifications { self.toast = Some(pages::jobs::Toast::Job(id, std::time::Instant::now())); }
         match self.ffmpeg.show(ctx) {
@@ -443,7 +443,7 @@ impl ImageConverterApp {
             Some(crate::ui::info_window::Reply::Close) => self.info = None,
             Some(crate::ui::info_window::Reply::StripMetadata(p)) => {
                 self.info = None;
-                if let Some(d) = crate::domain::registry::all().into_iter().find(|d| d.op == crate::domain::registry::Op::StripMetadata) {
+                if let Some(d) = crate::domain::registry::all().find(|d| d.op == crate::domain::registry::Op::StripMetadata) {
                     let s = crate::domain::registry::suffix(d.op);
                     self.jobs.submit(d, &crate::domain::context::FileContext::new([p]), None, if self.general.english_suffix { s.0 } else { crate::ui::i18n::pick(s.0, s.1) }.to_string());
                 }

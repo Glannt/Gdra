@@ -2,7 +2,6 @@
 //! harmless payload in an image the way real malware does. The payloads only contain marker text
 //! ("PIXELFORGE-TEST ..."): nothing here can run. The scanner must flag every one and pass clean images.
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
-use image_converter::models::image_file::ImageFile;
 use image_converter::security::{self, quarantine, Options, Verdict};
 use std::{io::Cursor, path::{Path, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 
@@ -173,12 +172,12 @@ fn triage_quarantines_and_restores() {
     let evil_bytes = [encoded(ImageFormat::Jpeg), tiny_zip()].concat();
     std::fs::write(&evil, &evil_bytes).unwrap();
     std::fs::write(&odd, encoded(ImageFormat::Png)).unwrap();
-    let files: Vec<ImageFile> = [&good, &evil, &odd].into_iter().filter_map(|p| ImageFile::from_path(p.clone())).collect();
+    let files = vec![good, evil.clone(), odd.clone()];
     let qdir = d.join("quarantine");
     let (kept, moved) = security::triage(files, &Options::default(), &qdir);
 
     assert_eq!(kept.len(), 2);
-    assert_eq!(kept.iter().find(|f| f.path == odd).unwrap().scan.as_ref().unwrap().verdict, Verdict::Suspicious);
+    assert_eq!(kept.iter().find(|f| f.0 == odd).unwrap().1.verdict, Verdict::Suspicious);
     assert_eq!(moved.len(), 1);
     assert!(!evil.exists(), "malicious file must leave its folder");
     let listed = quarantine::list(&qdir);
@@ -194,7 +193,7 @@ fn triage_quarantines_and_restores() {
 
 #[test]
 fn compressing_a_suspicious_file_never_copies_its_payload() {
-    use image_converter::{engine::pipeline, models::conversion::ConversionSettings};
+    use image_converter::{domain::conversion::ConversionSettings, engine::pipeline};
     let d = workdir("cdr");
     let input = d.join("padded.png");
     // Unknown data after the image: suspicious, so it is still converted (code there would be blocked).
@@ -229,7 +228,7 @@ fn sweep() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() { stack.push(p); continue; }
-            if !image_converter::models::image_file::is_supported_image(&p) { continue; }
+            if !image_converter::domain::conversion::is_supported_image(&p) { continue; }
             n += 1;
             let r = security::scan(&p, &Options::default());
             if !r.findings.is_empty() {

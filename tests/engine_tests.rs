@@ -1,6 +1,6 @@
 use image::{ImageBuffer,Rgb};use std::time::{SystemTime,UNIX_EPOCH};
 use image_converter::engine::{decoder,pipeline};
-use image_converter::models::conversion::{ConversionSettings,OutputFormat};
+use image_converter::domain::conversion::{ConversionSettings,OutputFormat};
 #[test] fn decodes_png_dimensions(){let dir=std::env::temp_dir().join(format!("img-conv-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir_all(&dir).unwrap();let p=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&p).unwrap();let info=decoder::inspect(&p).unwrap();assert_eq!((info.width,info.height),(16,12));let _=std::fs::remove_dir_all(dir);}
 #[test] fn converts_to_webp(){let dir=std::env::temp_dir().join(format!("img-conv-out-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir_all(&dir).unwrap();let input=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&input).unwrap();let settings=ConversionSettings{format:OutputFormat::WebP,output_dir:Some(dir.join("out")),..Default::default()};let result=pipeline::convert(&input,&settings,None).unwrap();assert!(result.output_path.exists());let _=std::fs::remove_dir_all(dir);}
 #[test] fn preview_renders_webp_and_writes_nothing(){
@@ -19,7 +19,7 @@ use image_converter::models::conversion::{ConversionSettings,OutputFormat};
     let _=std::fs::remove_dir_all(dir);
 }
 #[test] fn compression_modes_shrink(){
-    use image_converter::{engine::encoder,models::conversion::Compression};
+    use image_converter::{engine::encoder,domain::conversion::Compression};
     let img=image::DynamicImage::ImageRgb8(ImageBuffer::from_fn(256,256,|x,y|Rgb([(x*y%256) as u8,(x^y) as u8,(x+y) as u8])));
     let base=ConversionSettings{format:OutputFormat::WebP,..Default::default()};
     let balanced=encoder::encode_bytes(&img,&base,base.quality).unwrap();
@@ -45,7 +45,7 @@ use image_converter::models::conversion::{ConversionSettings,OutputFormat};
 }
 /// Manual benchmark: IMG_BENCH=<image> cargo test --release --test engine_tests bench_big -- --ignored --nocapture
 #[test] #[ignore] fn bench_big(){
-    use image_converter::models::conversion::Compression;
+    use image_converter::domain::conversion::Compression;
     let input=std::path::PathBuf::from(std::env::var("IMG_BENCH").expect("set IMG_BENCH"));
     let size=std::fs::metadata(&input).unwrap().len() as f64/1048576.0;
     let out=std::env::temp_dir().join("img-conv-bench");

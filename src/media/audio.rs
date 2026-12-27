@@ -1,6 +1,6 @@
 //! Audio to MP3/WAV via FFmpeg (`convert.audio.mp3`, `convert.audio.wav`). Output goes to a temp file, is probed, then published.
 use super::ffmpeg::{self, Tools};
-use crate::domain::output::Temp;
+use crate::domain::{output::Temp, reason::Reason};
 use std::{ffi::OsString, path::{Path, PathBuf}, sync::atomic::AtomicBool, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,30 +37,26 @@ pub fn args(input: &Path, temp: &Path, f: AudioFormat, stream: u32) -> Vec<OsStr
     a
 }
 
-pub const UNREADABLE: &str = "Not a readable audio file";
-pub const FAILED: &str = "Conversion failed";
-pub const TOO_LONG: &str = "Took too long";
-
 /// ffmpeg's stderr (the full path, demuxer addresses, English only) is not for users: a short key the UI translates.
 /// "Cancelled" stays, so a cancelled job still reads as cancelled.
-fn short(e: String, fallback: &str) -> String {
-    if e == "Cancelled" { e } else if e.starts_with("Timed out") { TOO_LONG.into() } else { fallback.into() }
+fn short(e: String, fallback: Reason) -> String {
+    if e == Reason::Cancelled.key() { e } else if e.starts_with("Timed out") { Reason::TookTooLong.key().into() } else { fallback.key().into() }
 }
 
 /// Probe, convert the first audio stream into a temp file, validate it by probing, then publish under a free name.
 /// Any early return drops `Temp`, which deletes the partial output.
 pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, cancel: &AtomicBool) -> Result<PathBuf, String> {
-    let src = ffmpeg::probe(t, input, cancel).map_err(|e| short(e, UNREADABLE))?;
-    if src.audio().next().is_none() { return Err("No audio stream".into()); }
+    let src = ffmpeg::probe(t, input, cancel).map_err(|e| short(e, Reason::NotAudio))?;
+    if src.audio().next().is_none() { return Err(Reason::NoAudioStream.key().into()); }
     let temp = Temp::new(dir).map_err(|e| e.to_string())?;
     let estimated = estimated_duration(&src.container);
     // shortcut: unknown source duration gets the 60 s floor, so a long file without a duration may time out; pass a size-based guess if that shows up.
     // A bitrate-estimated duration can be far below the decoded length (VBR MP3 without Xing, ADTS AAC), hence 8x there.
     let factor = if estimated { 8.0 } else { 4.0 };
     let timeout = Duration::from_secs_f64(src.duration_s.map_or(60.0, |d| (factor * d).max(60.0)));
-    ffmpeg::run(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel).map_err(|e| short(e, FAILED))?;
-    let invalid = || "Output failed validation".to_string();
-    let out = ffmpeg::probe(t, temp.path(), cancel).map_err(|e| if e == "Cancelled" { e } else { invalid() })?;
+    ffmpeg::run(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel).map_err(|e| short(e, Reason::ConversionFailed))?;
+    let invalid = || Reason::BadOutput.key().to_string();
+    let out = ffmpeg::probe(t, temp.path(), cancel).map_err(|e| if e == Reason::Cancelled.key() { e } else { invalid() })?;
     let audio: Vec<_> = out.audio().collect();
     let one_ok = audio.len() == 1 && audio[0].codec == f.codec();
     let dur_ok = match (src.duration_s, out.duration_s) {
@@ -87,10 +83,10 @@ mod tests {
     #[test]
     fn errors_become_short_keys() {
         let raw = r"file:C:\Users\x\bad.wav: Invalid data found when processing input".to_string();
-        assert_eq!(short(raw, UNREADABLE), UNREADABLE);
-        assert_eq!(short("[mp3 @ 0000025178fe6a40] boom".into(), FAILED), FAILED);
-        assert_eq!(short("Timed out after 60 s".into(), FAILED), TOO_LONG);
-        assert_eq!(short("Cancelled".into(), FAILED), "Cancelled");
+        assert_eq!(short(raw, Reason::NotAudio), Reason::NotAudio.key());
+        assert_eq!(short("[mp3 @ 0000025178fe6a40] boom".into(), Reason::ConversionFailed), Reason::ConversionFailed.key());
+        assert_eq!(short("Timed out after 60 s".into(), Reason::ConversionFailed), Reason::TookTooLong.key());
+        assert_eq!(short("Cancelled".into(), Reason::ConversionFailed), "Cancelled");
     }
 
     #[test]

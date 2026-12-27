@@ -1,5 +1,5 @@
 //! Job Manager (SPEC S12) and the result toast with Undo (S13).
-use crate::{domain::jobs::{Jobs, Status}, ui::{i18n::{pick, tr}, icons, theme, widgets}, utils};
+use crate::{domain::{jobs::{Jobs, Status}, reason::Reason}, ui::{i18n::{pick, tr}, icons, theme, widgets}, utils};
 use eframe::egui::{self, Color32};
 use std::time::{Duration, Instant};
 
@@ -15,23 +15,13 @@ fn title(d: &crate::domain::registry::Descriptor) -> String {
     }
 }
 
-/// A job error from the domain in the UI language. The domain returns short English keys; anything else
-/// (an OS message, already localized by Windows) is shown as is.
-pub fn reason(e: &str) -> &str {
-    let vi = match e {
-        "Needs FFmpeg" => "Cần FFmpeg",
-        "Not a readable audio file" => "Không đọc được tệp âm thanh",
-        "Conversion failed" => "Chuyển đổi thất bại",
-        "Took too long" => "Quá lâu, đã dừng",
-        "No audio stream" => "Không có luồng âm thanh",
-        "Output failed validation" => "Tệp kết quả không hợp lệ",
-        "Cancelled" => "Đã huỷ",
-        "File changed or missing since it was picked" => "Tệp đã đổi hoặc không còn từ lúc chọn",
-        "Processing crashed" => "Xử lý bị lỗi",
-        "Already in that folder" => "Đã ở trong thư mục đó",
-        _ => return e,
-    };
-    pick(e, vi)
+/// A job error from the domain in the UI language. A detail (an OS message, already localized by Windows) stays as is.
+pub fn reason(e: &str) -> String {
+    match Reason::parse(e) {
+        (Reason::Other, whole) => whole.to_string(),
+        (r, "") => pick(r.label().0, r.label().1).to_string(),
+        (r, detail) => format!("{}: {detail}", pick(r.label().0, r.label().1)),
+    }
 }
 
 fn status(s: Status) -> (&'static str, Color32) {
@@ -79,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, jobs: &mut Jobs, notice: &mut Option<String>) {
             if job.undone { ui.label(theme::muted(tr("Undone: results sent to the Recycle Bin", "Đã hoàn tác: kết quả đã vào Thùng rác"), 12.0)); }
             for item in job.items.iter().filter(|i| i.output.is_err()) {
                 let name = item.input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.label(egui::RichText::new(format!("• {name}: {}", item.output.as_ref().err().map_or("", |e| reason(e)))).color(theme::danger()).size(12.0));
+                ui.label(egui::RichText::new(format!("• {name}: {}", item.output.as_ref().err().map_or_else(String::new, |e| reason(e)))).color(theme::danger()).size(12.0));
             }
         });
         ui.add_space(8.0);
@@ -109,7 +99,7 @@ pub fn toast(root: &egui::Context, jobs: &mut Jobs, toast: &mut Option<Toast>) {
             let first = job.items.iter().find_map(|i| i.output.as_ref().ok()).cloned();
             let err = job.items.iter().find_map(|i| i.output.as_ref().err()).cloned();
             let detail = match (&first, err) {
-                (_, Some(e)) => reason(&e).to_string(),
+                (_, Some(e)) => reason(&e),
                 (Some(p), None) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 _ => String::new(),
             };

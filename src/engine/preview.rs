@@ -1,7 +1,7 @@
 use anyhow::Result;
 use image::RgbaImage;
 use std::path::Path;
-use crate::{engine::{decoder, pipeline}, models::conversion::ConversionSettings};
+use crate::{domain::conversion::ConversionSettings, engine::{decoder, pipeline}};
 
 /// Longest side of the images handed to the UI; keeps GPU textures small.
 pub const MAX_SIDE: u32 = 1400;

@@ -1,6 +1,6 @@
 use crate::ui::i18n::tr;
 use eframe::egui::{self, Sense, Stroke};
-use crate::{models::image_file::SUPPORTED_EXTENSIONS, state::app_state::AppState, ui::{icons, theme, widgets}};
+use crate::{domain::conversion::SUPPORTED_EXTENSIONS, state::app_state::AppState, ui::{icons, theme, widgets}};
 
 /// Click to browse files; files and folders dropped anywhere on the window are added by the app.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, dragging: bool, height: f32) {

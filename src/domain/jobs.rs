@@ -1,5 +1,5 @@
 //! Job queue (SPEC §5.4, S12): background execution, per-item results, cooperative cancel, undo records.
-use super::{context::FileContext, exec::{self, Undo}, registry::{Batch, Descriptor, Op}};
+use super::{context::FileContext, exec::{self, Undo}, reason::Reason, registry::{Batch, Descriptor, Op}};
 use rayon::prelude::*;
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, time::{Duration, SystemTime}};
 
@@ -78,7 +78,7 @@ impl Jobs {
             // Stale context (SPEC §6.1): a file deleted or replaced by another kind since it was picked is not touched.
             let check = d.batch != Batch::Aggregate; // a zip of a folder is judged as a whole
             let (items, stale): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| !check || i.path.exists() && (i.kind == super::context::FileKind::Folder || super::capability::detect(&i.path) == i.kind));
-            for i in stale { send(ItemResult { input: i.path, output: Err("File changed or missing since it was picked".into()) }, None); }
+            for i in stale { send(ItemResult { input: i.path, output: Err(Reason::Changed.key().into()) }, None); }
             stage(Status::Running);
             if d.op == Op::Zip {
                 let r = exec::zip(&items);
@@ -87,8 +87,8 @@ impl Jobs {
             } else {
                 // Image and audio items run in parallel; rayon caps them at the core count. One bad file never stops the others.
                 items.par_iter().for_each(|item| {
-                    if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err("Cancelled".into()) }, None); }
-                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix, &cancel)).unwrap_or_else(|_| Err("Processing crashed".into()));
+                    if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err(Reason::Cancelled.key().into()) }, None); }
+                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix, &cancel)).unwrap_or_else(|_| Err(Reason::Crashed.key().into()));
                     match r {
                         Ok((out, u)) => send(ItemResult { input: item.path.clone(), output: Ok(out) }, Some(u)),
                         Err(e) => send(ItemResult { input: item.path.clone(), output: Err(e) }, None),
@@ -127,7 +127,7 @@ impl Jobs {
     pub fn retryable(&self, id: u64) -> Vec<PathBuf> {
         let Some(j) = self.list.iter().find(|j| j.id == id) else { return Vec::new() };
         if j.status.active() || j.retry.is_none() || j.descriptor.batch == Batch::Aggregate { return Vec::new(); }
-        j.items.iter().filter(|i| i.output.as_ref().is_err_and(|e| e != "Cancelled")).map(|i| i.input.clone()).collect()
+        j.items.iter().filter(|i| i.output.as_ref().is_err_and(|e| e != Reason::Cancelled.key())).map(|i| i.input.clone()).collect()
     }
 
     /// Runs the failed items of job `id` again as a new job (SPEC S29: per-item retry). Returns the new id.
@@ -174,7 +174,7 @@ impl Jobs {
     pub fn load_history(&mut self, file: PathBuf, days: u64) {
         let now = SystemTime::now();
         let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let ops = super::registry::all();
+        let ops: Vec<_> = super::registry::all().collect();
         let mut kept = String::new();
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();

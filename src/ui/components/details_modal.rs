@@ -1,6 +1,6 @@
 use crate::ui::i18n::{pick, tr};
 use eframe::egui::{self, RichText};
-use crate::{engine::decoder, security::Verdict, models::image_file::FileStatus, state::app_state::AppState, ui::{components::file_table, icons, theme, widgets}, utils::{format, os}};
+use crate::{engine::decoder, security::Verdict, state::{app_state::AppState, image_file::FileStatus}, ui::{components::file_table, icons, theme, widgets}, utils::{format, os}};
 
 /// Full information about one queued image. Dimensions are read lazily (header only) the first time it opens.
 /// Returns false when the modal should close.

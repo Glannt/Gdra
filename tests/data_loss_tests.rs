@@ -1,6 +1,6 @@
 //! Nothing the user owns is ever lost: inputs are never replaced, files that already exist are kept or go to the
 //! Recycle Bin, and two dangerous files with the same content both survive quarantine.
-use image_converter::{engine::worker::{self, WorkerEvent}, models::{conversion::{ConversionSettings, OutputFormat}, image_file::ImageFile}, security::{self, quarantine}};
+use image_converter::{domain::conversion::{ConversionSettings, OutputFormat}, engine::worker::{self, WorkerEvent}, security::{self, quarantine}};
 use std::path::{Path, PathBuf};
 
 fn dir(name: &str) -> PathBuf {
@@ -103,7 +103,7 @@ fn equal_dangerous_files_both_survive_quarantine() {
     let paths = ["one.png", "two.png", "three.png"].map(|n| d.join(n));
     for p in &paths { std::fs::write(p, &bytes).unwrap(); }
     let store = d.join("quarantine");
-    let (kept, moved) = security::triage(paths.iter().cloned().filter_map(ImageFile::from_path).collect(), &Default::default(), &store);
+    let (kept, moved) = security::triage(paths.to_vec(), &Default::default(), &store);
     assert_eq!((kept.len(), moved.len()), (0, 3));
     let listed = quarantine::list(&store);
     assert_eq!(listed.len(), 3, "each file has its own record");

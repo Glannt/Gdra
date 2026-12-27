@@ -1,7 +1,7 @@
 //! What each operation does to one item (or to the whole selection for Zip). Every new file goes
 //! through `output::Temp` (written, validated, then published without replacing anything).
-use super::{context::{FileKind, Item}, output::{self, Temp}, registry::{EditParams, Op}};
-use crate::{engine::pipeline::{self, Plan}, models::conversion::ConversionSettings};
+use super::{context::{FileKind, Item}, conversion::ConversionSettings, output::{self, Temp}, reason::Reason, registry::{EditParams, Op}};
+use crate::engine::pipeline::{self, Plan};
 use std::{io::Write, path::{Path, PathBuf}, sync::atomic::AtomicBool, time::SystemTime};
 
 /// Enough to undo safely later: the file must still be exactly what we produced.
@@ -38,7 +38,7 @@ pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &Atom
     match op {
         Op::Convert(format) => image(EditParams { format, ..same }, ""),
         Op::Audio(f) => {
-            let t = crate::media::ffmpeg::cached().ok_or(super::registry::NEEDS_FFMPEG)?;
+            let t = crate::media::ffmpeg::cached().ok_or(Reason::NeedsFfmpeg.key())?;
             let out = crate::media::audio::convert(&t, &item.path, dir, &stem, f, cancel)?;
             Ok((out.clone(), Undo::created(&out)))
         }
@@ -77,7 +77,7 @@ fn copy_to(item: &Item, dest: &Path) -> Outcome {
 
 fn move_to(item: &Item, dest: &Path) -> Outcome {
     let (stem, ext) = split_name(item);
-    if item.path.parent() == Some(dest) { return Err("Already in that folder".into()); }
+    if item.path.parent() == Some(dest) { return Err(Reason::SameFolder.key().into()); }
     let out = output::publish_free(&item.path, dest, &stem, &ext).map_err(|e| e.to_string())?;
     let m = std::fs::metadata(&out).ok();
     Ok((out.clone(), Undo::Moved { from: item.path.clone(), to: out, size: m.as_ref().map_or(0, |m| m.len()), modified: m.and_then(|m| m.modified().ok()) }))
@@ -131,7 +131,7 @@ fn add_to_zip(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::context::FileContext, models::conversion::OutputFormat};
+    use crate::domain::{context::FileContext, conversion::OutputFormat};
 
     #[test]
     fn convert_keeps_source_and_names_safely() {
@@ -182,14 +182,14 @@ fn extract(item: &Item, dir: &Path, stem: &str) -> Outcome {
 
 fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Not a readable zip: {e}"))?;
-    if zip.len() > EXTRACT_MAX_ENTRIES { return Err("Too many entries".into()); }
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| Reason::NotZip.text(&e.to_string()))?;
+    if zip.len() > EXTRACT_MAX_ENTRIES { return Err(Reason::ZipTooManyEntries.key().into()); }
     std::fs::create_dir(to).map_err(|e| e.to_string())?;
     let mut written = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         // Zip-slip: names with "..", drive letters or absolute paths are refused, not cleaned up.
-        let Some(rel) = entry.enclosed_name() else { return Err(format!("Unsafe path in archive: {}", entry.name().unwrap_or_default())); };
+        let Some(rel) = entry.enclosed_name() else { return Err(Reason::UnsafeZip.text(&entry.name().unwrap_or_default())); };
         if entry.is_symlink() { continue; } // a link could point outside the folder
         let out = to.join(rel);
         if entry.is_dir() { std::fs::create_dir_all(&out).map_err(|e| e.to_string())?; continue; }
@@ -199,7 +199,7 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
         let left = EXTRACT_MAX_BYTES - written;
         let n = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut f).map_err(|e| e.to_string())?;
         written += n;
-        if written > EXTRACT_MAX_BYTES { return Err("Archive expands beyond 8 GB".into()); }
+        if written > EXTRACT_MAX_BYTES { return Err(Reason::ZipTooLarge.key().into()); }
     }
     Ok(())
 }

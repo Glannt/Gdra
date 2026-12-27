@@ -2,7 +2,7 @@
 //! conversion. Every case checks the outcome and that the source file is byte-for-byte unchanged.
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use image_converter::engine::{decoder, pipeline};
-use image_converter::models::conversion::{ConversionSettings, OutputFormat};
+use image_converter::domain::conversion::{ConversionSettings, OutputFormat};
 use std::path::{Path, PathBuf};
 
 fn dir(tag: &str) -> PathBuf {

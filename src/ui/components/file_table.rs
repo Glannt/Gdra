@@ -1,6 +1,6 @@
 use crate::ui::i18n::tr;
 use eframe::egui::{self, Color32, RichText, Sense};
-use crate::{security::Verdict, models::image_file::FileStatus, state::app_state::AppState, ui::{icons, theme, widgets}, utils::format};
+use crate::{security::Verdict, state::{app_state::AppState, image_file::FileStatus}, ui::{icons, theme, widgets}, utils::format};
 
 const ROW_H: f32 = 36.0;
 

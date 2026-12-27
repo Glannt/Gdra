@@ -20,7 +20,7 @@ pub fn read(path: &Path) -> Vec<Field> {
         out.push(("File system", "Accessed", when(m.accessed())));
         out.push(("File system", "Read-only", if m.permissions().readonly() { "Yes" } else { "No" }.into()));
     }
-    if crate::models::image_file::is_supported_image(path) {
+    if crate::domain::conversion::is_supported_image(path) {
         if let Ok((w, h)) = image::image_dimensions(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
         match exif(path) {
             Some(raw) => {

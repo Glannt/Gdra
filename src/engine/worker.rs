@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver}}};
-use crate::{domain::output::Replace, engine::pipeline, models::conversion::ConversionSettings};
+use crate::{domain::{conversion::ConversionSettings, output::Replace}, engine::pipeline};
 
 #[derive(Debug)]
 pub enum WorkerEvent { Started(PathBuf), Skipped(PathBuf), Finished { input: PathBuf, result: Result<pipeline::Done, String> }, AllDone }

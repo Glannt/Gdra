@@ -1,16 +1,16 @@
 //! Operation registry (SPEC §6.2, §9): the only place that decides what the wheel may offer.
-use super::context::{FileContext, FileKind};
-use crate::{media::audio::AudioFormat, models::conversion::OutputFormat};
+use super::{context::{FileContext, FileKind}, conversion::OutputFormat};
+use crate::media::audio::AudioFormat;
 
-/// Message when an audio job finds no FFmpeg; the UI turns it into the download offer.
-pub const NEEDS_FFMPEG: &str = "Needs FFmpeg";
+/// A text for the user: English, Vietnamese.
+pub type Text = (&'static str, &'static str);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode { Convert, Tools, Actions }
 
 impl Mode {
     pub fn next(self) -> Self { match self { Self::Convert => Self::Tools, Self::Tools => Self::Actions, Self::Actions => Self::Convert } }
-    pub fn label(self) -> (&'static str, &'static str) {
+    pub fn label(self) -> Text {
         match self { Self::Convert => ("Convert", "Chuyển đổi"), Self::Tools => ("Tools", "Công cụ"), Self::Actions => ("Actions", "Thao tác") }
     }
 }
@@ -58,11 +58,12 @@ pub struct EditParams {
     pub quality: u8,
 }
 
-impl Default for EditParams {
-    fn default() -> Self { Self { scale_pct: 100, max_side: 0, rotate: 0, flip_h: false, flip_v: false, gray: false, format: OutputFormat::Same, quality: 90 } }
-}
+impl Default for EditParams { fn default() -> Self { Self::NONE } }
 
 impl EditParams {
+    /// Changes nothing.
+    pub const NONE: Self = Self { scale_pct: 100, max_side: 0, rotate: 0, flip_h: false, flip_v: false, gray: false, format: OutputFormat::Same, quality: 90 };
+
     /// Rejects values the editor UI should never produce (EDIT_INVALID_PARAMS).
     pub fn validate(&self) -> Result<(), &'static str> {
         if !(1..=400).contains(&self.scale_pct) { return Err("Scale must be 1–400 %"); }
@@ -79,8 +80,8 @@ pub struct Descriptor {
     pub id: &'static str,
     pub mode: Mode,
     /// Submenu this item sits in (en, vi); None = on the root ring.
-    pub group: Option<(&'static str, &'static str)>,
-    pub label: (&'static str, &'static str),
+    pub group: Option<Text>,
+    pub label: Text,
     /// Kinds every input must have; empty = any file or folder.
     pub inputs: &'static [FileKind],
     pub batch: Batch,
@@ -90,44 +91,54 @@ pub struct Descriptor {
 const IMG: &[FileKind] = &[FileKind::Image];
 const AUD: &[FileKind] = &[FileKind::Audio];
 
-pub fn all() -> Vec<Descriptor> {
-    let d = |id, mode, group, label, inputs, batch, op| Descriptor { id, mode, group, label, inputs, batch, op };
-    let mut v = Vec::new();
-    use OutputFormat as F;
-    for (f, id, more) in [(F::Png, "convert.image.png", false), (F::Jpeg, "convert.image.jpg", false), (F::WebP, "convert.image.webp", false),
-        (F::Avif, "convert.image.avif", false), (F::Bmp, "convert.image.bmp", true), (F::Tiff, "convert.image.tiff", true),
-        (F::Gif, "convert.image.gif", true), (F::Ico, "convert.image.ico", true), (F::Tga, "convert.image.tga", true), (F::Qoi, "convert.image.qoi", true)] {
-        v.push(d(id, Mode::Convert, more.then_some(("More", "Khác")), (f.label(), f.label()), IMG, Batch::PerFile, Op::Convert(f)));
-    }
-    for (f, id) in [(AudioFormat::Mp3, "convert.audio.mp3"), (AudioFormat::Wav, "convert.audio.wav")] {
-        v.push(d(id, Mode::Convert, None, (f.label(), f.label()), AUD, Batch::PerFile, Op::Audio(f)));
-    }
-    let rot = Some(("Rotate", "Xoay"));
-    v.push(d("tool.image.rotate.90", Mode::Tools, rot, ("90° right", "Phải 90°"), IMG, Batch::PerFile, Op::Rotate(90)));
-    v.push(d("tool.image.rotate.180", Mode::Tools, rot, ("180°", "180°"), IMG, Batch::PerFile, Op::Rotate(180)));
-    v.push(d("tool.image.rotate.270", Mode::Tools, rot, ("90° left", "Trái 90°"), IMG, Batch::PerFile, Op::Rotate(270)));
-    let flip = Some(("Flip", "Lật"));
-    v.push(d("tool.image.flip.h", Mode::Tools, flip, ("Horizontal", "Ngang"), IMG, Batch::PerFile, Op::Flip(true)));
-    v.push(d("tool.image.flip.v", Mode::Tools, flip, ("Vertical", "Dọc"), IMG, Batch::PerFile, Op::Flip(false)));
-    v.push(d("tool.image.edit", Mode::Tools, None, ("Edit…", "Chỉnh sửa…"), IMG, Batch::PerFile, Op::Edit(EditParams::default())));
-    v.push(d("tool.image.grayscale", Mode::Tools, None, ("Grayscale", "Ảnh xám"), IMG, Batch::PerFile, Op::Grayscale));
-    v.push(d("tool.image.strip_metadata", Mode::Tools, None, ("Remove metadata", "Xoá metadata"), IMG, Batch::PerFile, Op::StripMetadata));
-    let comp = Some(("Compress", "Nén"));
-    v.push(d("tool.image.compress.high", Mode::Tools, comp, ("High quality", "Chất lượng cao"), IMG, Batch::PerFile, Op::Compress(85)));
-    v.push(d("tool.image.compress.medium", Mode::Tools, comp, ("Balanced", "Cân bằng"), IMG, Batch::PerFile, Op::Compress(70)));
-    v.push(d("tool.image.compress.small", Mode::Tools, comp, ("Smallest", "Nhỏ nhất"), IMG, Batch::PerFile, Op::Compress(50)));
-    v.push(d("action.reveal", Mode::Actions, None, ("Show in folder", "Hiện trong thư mục"), &[], Batch::SingleOnly, Op::Reveal));
-    let copy = Some(("Copy", "Copy"));
-    v.push(d("action.copy_path", Mode::Actions, copy, ("Copy path", "Copy đường dẫn"), &[], Batch::PerFile, Op::CopyPath));
-    v.push(d("action.copy_name", Mode::Actions, copy, ("Copy name", "Copy tên"), &[], Batch::PerFile, Op::CopyName));
-    v.push(d("action.open_terminal", Mode::Actions, None, ("Terminal here", "Mở terminal"), &[], Batch::SingleOnly, Op::Terminal));
-    v.push(d("action.copy_to", Mode::Actions, None, ("Copy to…", "Copy tới…"), &[], Batch::PerFile, Op::CopyTo));
-    v.push(d("action.move_to", Mode::Actions, None, ("Move to…", "Chuyển tới…"), &[], Batch::PerFile, Op::MoveTo));
-    v.push(d("action.zip", Mode::Actions, None, ("Zip", "Nén zip"), &[], Batch::Aggregate, Op::Zip));
-    v.push(d("action.extract", Mode::Actions, None, ("Extract here", "Giải nén"), &[FileKind::Archive], Batch::PerFile, Op::Extract));
-    v.push(d("action.info", Mode::Actions, None, ("File info", "Thông tin file"), &[], Batch::SingleOnly, Op::Info));
-    v
-}
+const MORE: Text = ("More", "Khác");
+const ROTATE: Text = ("Rotate", "Xoay");
+const FLIP: Text = ("Flip", "Lật");
+const COMPRESS: Text = ("Compress", "Nén");
+const COPY: Text = ("Copy", "Copy");
+
+// The order in a table is the order in the wheel. Ids are stored (history, hidden items), so they never change.
+pub static IMAGE_OPS: &[Descriptor] = &[
+    Descriptor { id: "convert.image.png", mode: Mode::Convert, group: None, label: ("PNG", "PNG"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Png) },
+    Descriptor { id: "convert.image.jpg", mode: Mode::Convert, group: None, label: ("JPG", "JPG"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Jpeg) },
+    Descriptor { id: "convert.image.webp", mode: Mode::Convert, group: None, label: ("WebP", "WebP"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::WebP) },
+    Descriptor { id: "convert.image.avif", mode: Mode::Convert, group: None, label: ("AVIF", "AVIF"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Avif) },
+    Descriptor { id: "convert.image.bmp", mode: Mode::Convert, group: Some(MORE), label: ("BMP", "BMP"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Bmp) },
+    Descriptor { id: "convert.image.tiff", mode: Mode::Convert, group: Some(MORE), label: ("TIFF", "TIFF"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Tiff) },
+    Descriptor { id: "convert.image.gif", mode: Mode::Convert, group: Some(MORE), label: ("GIF", "GIF"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Gif) },
+    Descriptor { id: "convert.image.ico", mode: Mode::Convert, group: Some(MORE), label: ("ICO", "ICO"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Ico) },
+    Descriptor { id: "convert.image.tga", mode: Mode::Convert, group: Some(MORE), label: ("TGA", "TGA"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Tga) },
+    Descriptor { id: "convert.image.qoi", mode: Mode::Convert, group: Some(MORE), label: ("QOI", "QOI"), inputs: IMG, batch: Batch::PerFile, op: Op::Convert(OutputFormat::Qoi) },
+    Descriptor { id: "tool.image.rotate.90", mode: Mode::Tools, group: Some(ROTATE), label: ("90° right", "Phải 90°"), inputs: IMG, batch: Batch::PerFile, op: Op::Rotate(90) },
+    Descriptor { id: "tool.image.rotate.180", mode: Mode::Tools, group: Some(ROTATE), label: ("180°", "180°"), inputs: IMG, batch: Batch::PerFile, op: Op::Rotate(180) },
+    Descriptor { id: "tool.image.rotate.270", mode: Mode::Tools, group: Some(ROTATE), label: ("90° left", "Trái 90°"), inputs: IMG, batch: Batch::PerFile, op: Op::Rotate(270) },
+    Descriptor { id: "tool.image.flip.h", mode: Mode::Tools, group: Some(FLIP), label: ("Horizontal", "Ngang"), inputs: IMG, batch: Batch::PerFile, op: Op::Flip(true) },
+    Descriptor { id: "tool.image.flip.v", mode: Mode::Tools, group: Some(FLIP), label: ("Vertical", "Dọc"), inputs: IMG, batch: Batch::PerFile, op: Op::Flip(false) },
+    Descriptor { id: "tool.image.edit", mode: Mode::Tools, group: None, label: ("Edit…", "Chỉnh sửa…"), inputs: IMG, batch: Batch::PerFile, op: Op::Edit(EditParams::NONE) },
+    Descriptor { id: "tool.image.grayscale", mode: Mode::Tools, group: None, label: ("Grayscale", "Ảnh xám"), inputs: IMG, batch: Batch::PerFile, op: Op::Grayscale },
+    Descriptor { id: "tool.image.strip_metadata", mode: Mode::Tools, group: None, label: ("Remove metadata", "Xoá metadata"), inputs: IMG, batch: Batch::PerFile, op: Op::StripMetadata },
+    Descriptor { id: "tool.image.compress.high", mode: Mode::Tools, group: Some(COMPRESS), label: ("High quality", "Chất lượng cao"), inputs: IMG, batch: Batch::PerFile, op: Op::Compress(85) },
+    Descriptor { id: "tool.image.compress.medium", mode: Mode::Tools, group: Some(COMPRESS), label: ("Balanced", "Cân bằng"), inputs: IMG, batch: Batch::PerFile, op: Op::Compress(70) },
+    Descriptor { id: "tool.image.compress.small", mode: Mode::Tools, group: Some(COMPRESS), label: ("Smallest", "Nhỏ nhất"), inputs: IMG, batch: Batch::PerFile, op: Op::Compress(50) },
+];
+pub static AUDIO_OPS: &[Descriptor] = &[
+    Descriptor { id: "convert.audio.mp3", mode: Mode::Convert, group: None, label: ("MP3", "MP3"), inputs: AUD, batch: Batch::PerFile, op: Op::Audio(AudioFormat::Mp3) },
+    Descriptor { id: "convert.audio.wav", mode: Mode::Convert, group: None, label: ("WAV", "WAV"), inputs: AUD, batch: Batch::PerFile, op: Op::Audio(AudioFormat::Wav) },
+];
+pub static FILE_OPS: &[Descriptor] = &[
+    Descriptor { id: "action.reveal", mode: Mode::Actions, group: None, label: ("Show in folder", "Hiện trong thư mục"), inputs: &[], batch: Batch::SingleOnly, op: Op::Reveal },
+    Descriptor { id: "action.copy_path", mode: Mode::Actions, group: Some(COPY), label: ("Copy path", "Copy đường dẫn"), inputs: &[], batch: Batch::PerFile, op: Op::CopyPath },
+    Descriptor { id: "action.copy_name", mode: Mode::Actions, group: Some(COPY), label: ("Copy name", "Copy tên"), inputs: &[], batch: Batch::PerFile, op: Op::CopyName },
+    Descriptor { id: "action.open_terminal", mode: Mode::Actions, group: None, label: ("Terminal here", "Mở terminal"), inputs: &[], batch: Batch::SingleOnly, op: Op::Terminal },
+    Descriptor { id: "action.copy_to", mode: Mode::Actions, group: None, label: ("Copy to…", "Copy tới…"), inputs: &[], batch: Batch::PerFile, op: Op::CopyTo },
+    Descriptor { id: "action.move_to", mode: Mode::Actions, group: None, label: ("Move to…", "Chuyển tới…"), inputs: &[], batch: Batch::PerFile, op: Op::MoveTo },
+    Descriptor { id: "action.zip", mode: Mode::Actions, group: None, label: ("Zip", "Nén zip"), inputs: &[], batch: Batch::Aggregate, op: Op::Zip },
+    Descriptor { id: "action.extract", mode: Mode::Actions, group: None, label: ("Extract here", "Giải nén"), inputs: &[FileKind::Archive], batch: Batch::PerFile, op: Op::Extract },
+    Descriptor { id: "action.info", mode: Mode::Actions, group: None, label: ("File info", "Thông tin file"), inputs: &[], batch: Batch::SingleOnly, op: Op::Info },
+];
+
+/// Every operation of every module.
+pub fn all() -> impl Iterator<Item = Descriptor> { super::modules::ops(|_| true) }
 
 /// Ok, or why the operation is not offered (shown for diagnostics, never as a dead button).
 pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> {
@@ -147,9 +158,22 @@ pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> 
     Ok(())
 }
 
-/// Operations offered in `mode` for this context, in registry order.
-pub fn available(mode: Mode, ctx: &FileContext) -> Vec<Descriptor> {
-    all().into_iter().filter(|d| d.mode == mode && can_apply(d, ctx).is_ok()).collect()
+/// Those of `ops` that are offered in `mode` for this context, in their order.
+pub fn available(ops: impl Iterator<Item = Descriptor>, mode: Mode, ctx: &FileContext) -> Vec<Descriptor> {
+    ops.filter(|d| d.mode == mode && can_apply(d, ctx).is_ok()).collect()
+}
+
+/// Name suffix for tool outputs (en, vi); conversions keep the name and change the extension.
+pub fn suffix(op: Op) -> Text {
+    match op {
+        Op::Rotate(_) => ("rotated", "xoay"),
+        Op::Flip(_) => ("flipped", "lật"),
+        Op::Grayscale => ("gray", "xám"),
+        Op::Compress(_) => ("compressed", "nén"),
+        Op::StripMetadata => ("clean", "sạch"),
+        Op::Edit(_) => ("edited", "sửa"),
+        _ => ("", ""),
+    }
 }
 
 #[cfg(test)]
@@ -159,7 +183,7 @@ mod tests {
 
     #[test]
     fn ids_are_unique() {
-        let ids: Vec<_> = all().iter().map(|d| d.id).collect();
+        let ids: Vec<_> = all().map(|d| d.id).collect();
         assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
     }
 
@@ -170,7 +194,7 @@ mod tests {
 
     #[test]
     fn audio_items_for_audio_only() {
-        let ids = |c: &FileContext| available(Mode::Convert, c).iter().map(|d| d.id).collect::<Vec<_>>();
+        let ids = |c: &FileContext| available(all(), Mode::Convert, c).iter().map(|d| d.id).collect::<Vec<_>>();
         assert_eq!(ids(&ctx(FileKind::Audio, "song.flac")), ["convert.audio.mp3", "convert.audio.wav"]);
         assert!(ids(&ctx(FileKind::Image, "a.png")).iter().all(|i| !i.contains("audio")));
         assert!(ids(&ctx(FileKind::Audio, "song.flac")).iter().all(|i| !i.contains("image")));
@@ -178,20 +202,7 @@ mod tests {
 
     #[test]
     fn mp3_to_mp3_not_offered() {
-        let d = all().into_iter().find(|d| d.id == "convert.audio.mp3").unwrap();
+        let d = all().find(|d| d.id == "convert.audio.mp3").unwrap();
         assert_eq!(can_apply(&d, &ctx(FileKind::Audio, "song.mp3")), Err("Already in this format"));
-    }
-}
-
-/// Name suffix for tool outputs (en, vi); conversions keep the name and change the extension.
-pub fn suffix(op: Op) -> (&'static str, &'static str) {
-    match op {
-        Op::Rotate(_) => ("rotated", "xoay"),
-        Op::Flip(_) => ("flipped", "lật"),
-        Op::Grayscale => ("gray", "xám"),
-        Op::Compress(_) => ("compressed", "nén"),
-        Op::StripMetadata => ("clean", "sạch"),
-        Op::Edit(_) => ("edited", "sửa"),
-        _ => ("", ""),
     }
 }

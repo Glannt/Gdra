@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use image::{codecs::png::{CompressionType, FilterType, PngEncoder}, DynamicImage, ImageEncoder, ImageFormat};
-use crate::models::conversion::{Compression, ConversionSettings, OutputFormat};
+use crate::domain::conversion::{Compression, ConversionSettings, OutputFormat};
 
 pub fn encode(image: &DynamicImage, settings: &ConversionSettings) -> Result<Vec<u8>> {
     match settings.compression {

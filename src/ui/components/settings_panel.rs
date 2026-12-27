@@ -1,6 +1,6 @@
 use crate::ui::i18n::tr;
 use eframe::egui::{self, Stroke};
-use crate::{models::conversion::{Compression, OutputFormat}, state::app_state::AppState, ui::{icons, theme, widgets}};
+use crate::{domain::conversion::{Compression, OutputFormat}, state::app_state::AppState, ui::{icons, theme, widgets}};
 
 /// `sample`: input and output bytes of the image the preview encoded with the current format, for the size estimate.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, min_height: f32, sample: Option<(u64, u64)>) {
@@ -144,12 +144,11 @@ fn advanced(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// Preset chips: click applies, right-click deletes, "+" saves the current settings under a name.
 fn presets(ui: &mut egui::Ui, state: &mut AppState) {
-    use crate::state::presets::Preset;
     ui.label(theme::muted(tr("Presets", "Preset"), 12.0));
     let (mut remove, mut pick) = (None, None);
     ui.horizontal_wrapped(|ui| {
         for (i, p) in state.presets.iter().enumerate() {
-            let chip = widgets::chip(ui, &p.name, p.matches(state)).on_hover_text(tr("Click to use · right-click to delete", "Bấm để dùng · chuột phải để xoá"));
+            let chip = widgets::chip(ui, &p.name, state.preset_from_settings(&p.name) == *p).on_hover_text(tr("Click to use · right-click to delete", "Bấm để dùng · chuột phải để xoá"));
             if chip.clicked() { pick = Some(p.clone()); }
             chip.context_menu(|ui| if ui.button(tr("Delete preset", "Xoá preset")).clicked() { remove = Some(i); ui.close(); });
         }
@@ -158,7 +157,7 @@ fn presets(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     if let Some(i) = remove { state.presets.remove(i); }
-    if let Some(p) = pick { p.apply(state); }
+    if let Some(p) = pick { state.apply_preset(&p); }
     let Some(mut name) = state.preset_draft.take() else { return };
     let mut keep = true;
     ui.horizontal(|ui| {
@@ -166,7 +165,7 @@ fn presets(ui: &mut egui::Ui, state: &mut AppState) {
         if !edit.has_focus() && name.is_empty() { edit.request_focus(); }
         let ok = !name.trim().is_empty();
         if ui.add_enabled(ok, egui::Button::new(tr("Save", "Lưu"))).clicked() || (ok && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-            let p = Preset::capture(&name, state);
+            let p = state.preset_from_settings(&name);
             state.presets.retain(|q| q.name != p.name); // same name replaces
             state.presets.push(p);
             keep = false;

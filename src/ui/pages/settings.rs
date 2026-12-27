@@ -277,7 +277,7 @@ fn wheel_items(ui: &mut egui::Ui) {
     ui.columns(3, |cols| {
         for (col, mode) in cols.iter_mut().zip([Mode::Convert, Mode::Tools, Mode::Actions]) {
             col.label(theme::bold(crate::ui::i18n::pick(mode.label().0, mode.label().1), 13.0).color(theme::accent_text()));
-            let list = wheel::ordered(registry::all().into_iter().filter(|d| d.mode == mode).collect());
+            let list = wheel::ordered(registry::all().filter(|d| d.mode == mode).collect());
             for (i, d) in list.iter().enumerate() {
                 let name = match d.group { Some(g) => format!("{} › {}", crate::ui::i18n::pick(g.0, g.1), crate::ui::i18n::pick(d.label.0, d.label.1)), None => crate::ui::i18n::pick(d.label.0, d.label.1).to_string() };
                 let row = col.horizontal(|ui| {
@@ -304,7 +304,7 @@ fn wheel_items(ui: &mut egui::Ui) {
     if let Some((mode, from, to)) = moved {
         // Store the whole order: every ring as shown, with the moved item at its new place.
         let order: Vec<String> = [Mode::Convert, Mode::Tools, Mode::Actions].into_iter().flat_map(|m| {
-            let mut ids: Vec<&str> = wheel::ordered(registry::all().into_iter().filter(|d| d.mode == m).collect()).iter().map(|d| d.id).collect();
+            let mut ids: Vec<&str> = wheel::ordered(registry::all().filter(|d| d.mode == m).collect()).iter().map(|d| d.id).collect();
             if m == mode && from < ids.len() {
                 let id = ids.remove(from);
                 ids.insert(if to > from { to - 1 } else { to }.min(ids.len()), id);

@@ -58,7 +58,7 @@ fn ext(path: &Path) -> String { path.extension().and_then(|e| e.to_str()).unwrap
 /// Fallback for formats without a signature (TGA, plain text, SVG starting with a comment) or unreadable files.
 pub fn by_extension(path: &Path) -> FileKind {
     match ext(path).as_str() {
-        _ if crate::models::image_file::is_supported_image(path) => FileKind::Image,
+        _ if crate::domain::conversion::is_supported_image(path) => FileKind::Image,
         "pdf" => FileKind::Pdf,
         "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" => FileKind::Archive,
         "mp4" | "mkv" | "wmv" | "mov" | "avi" | "webm" => FileKind::Video,

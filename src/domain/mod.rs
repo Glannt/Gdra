@@ -1,8 +1,12 @@
 pub mod capability;
 pub mod context;
+pub mod conversion;
 pub mod exec;
 pub mod info;
 pub mod jobs;
+pub mod modules;
 pub mod output;
+pub mod preset;
+pub mod reason;
 pub mod registry;
 pub mod undo;

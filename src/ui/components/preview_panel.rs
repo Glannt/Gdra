@@ -1,7 +1,7 @@
 use crate::ui::i18n::tr;
 use eframe::egui::{self, pos2, Color32, Pos2, Rect, Sense, TextureHandle};
 use std::path::PathBuf;
-use crate::{models::conversion::OutputFormat, state::app_state::AppState, ui::{icons, theme, widgets}, utils::{format, os}};
+use crate::{domain::conversion::OutputFormat, state::app_state::AppState, ui::{icons, theme, widgets}, utils::{format, os}};
 
 /// Rendered preview of one image; produced off the UI thread by the app.
 pub struct PreviewData {

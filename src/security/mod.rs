@@ -10,7 +10,6 @@ mod stego;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
-use crate::models::image_file::ImageFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Verdict { Clean, Suspicious, Malicious }
@@ -110,17 +109,14 @@ fn finish(findings: Vec<Finding>, sha256: String) -> ScanReport {
     ScanReport { verdict, score, findings, sha256 }
 }
 
-/// Scans new queue entries in parallel. Malicious files are moved to quarantine and dropped from the list;
-/// the others keep their report. Returns the quarantined entries (failures to move stay in the list, flagged).
-pub fn triage(files: Vec<ImageFile>, opts: &Options, quarantine_dir: &Path) -> (Vec<ImageFile>, Vec<quarantine::Entry>) {
-    let reports: Vec<ScanReport> = files.par_iter().map(|f| scan(&f.path, opts)).collect();
+/// Scans files in parallel. Malicious ones are moved to quarantine and returned as entries; the others come back
+/// with their report, in order, and so does a malicious file that could not be moved.
+pub fn triage(files: Vec<PathBuf>, opts: &Options, quarantine_dir: &Path) -> (Vec<(PathBuf, ScanReport)>, Vec<quarantine::Entry>) {
+    let reports: Vec<ScanReport> = files.par_iter().map(|f| scan(f, opts)).collect();
     let (mut kept, mut moved) = (Vec::new(), Vec::new());
-    for (mut file, report) in files.into_iter().zip(reports) {
-        if report.verdict == Verdict::Malicious {
-            if let Ok(entry) = quarantine::quarantine(&file.path, &report, quarantine_dir) { moved.push(entry); continue; }
-        }
-        file.scan = Some(report);
-        kept.push(file);
+    for (file, report) in files.into_iter().zip(reports) {
+        if report.verdict == Verdict::Malicious && let Ok(entry) = quarantine::quarantine(&file, &report, quarantine_dir) { moved.push(entry); continue; }
+        kept.push((file, report));
     }
     (kept, moved)
 }

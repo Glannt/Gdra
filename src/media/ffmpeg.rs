@@ -69,7 +69,7 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _), STDERR_KEEP, true);
     let start = Instant::now();
     let status = loop {
-        let stop = if cancel.load(Ordering::Relaxed) { Some("Cancelled".to_string()) }
+        let stop = if cancel.load(Ordering::Relaxed) { Some(crate::domain::reason::Reason::Cancelled.key().to_string()) }
             else if start.elapsed() > timeout { Some(format!("Timed out after {} s", timeout.as_secs_f64())) }
             else { None };
         if let Some(why) = stop {

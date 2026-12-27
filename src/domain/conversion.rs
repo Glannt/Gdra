@@ -1,3 +1,4 @@
+//! Image formats and the settings of one conversion.
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,4 +49,12 @@ pub enum Compression {
     Smallest,
     /// Highest quality whose output fits in this many KB (quality 1 if none fits).
     TargetKb(u32),
+}
+
+/// Extensions of the images Gdra opens.
+pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "avif", "bmp", "tif", "tiff", "gif", "ico", "tga", "qoi", "svg"];
+
+pub fn is_supported_image(path: &std::path::Path) -> bool {
+    path.extension().and_then(|v| v.to_str())
+        .is_some_and(|v| SUPPORTED_EXTENSIONS.contains(&v.to_ascii_lowercase().as_str()))
 }
