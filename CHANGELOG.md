@@ -4,7 +4,7 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
-## Unreleased
+## v0.4.1
 
 ### Fixed
 - An image could be overwritten by its own result: with "Overwrite existing files" on, the output folder set to the image's folder and the format kept. No input of a job is ever replaced now, whatever the settings and however its path is written.
