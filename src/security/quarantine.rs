@@ -65,7 +65,7 @@ pub fn list(dir: &Path) -> Vec<Entry> {
         let stored = record.with_extension("quarantined");
         stored.exists().then_some(Entry { original, stored, when, sha256, reasons })
     }).collect();
-    out.sort_by(|a, b| b.when.cmp(&a.when));
+    out.sort_by_key(|e| std::cmp::Reverse(e.when));
     out
 }
 

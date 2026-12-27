@@ -2,6 +2,7 @@
 //! then publish under a name that does not exist yet. Only `Replace` takes the place of an existing file, which goes
 //! to the Recycle Bin.
 use std::{collections::HashSet, io, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
+use windows::{Win32::{Foundation::{ERROR_NOT_SAME_DEVICE, HANDLE}, Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW}}, core::HSTRING};
 
 /// What the names of the temp files of process `pid` start with. A killed worker cannot delete them, so `host` does.
 pub fn temp_prefix(pid: u32) -> String { format!(".gdra-{pid}-") }
@@ -83,21 +84,14 @@ impl Replace {
 /// Volume and file number: the same for every spelling of a path, short names, links and hard links.
 type FileId = (u64, u64);
 
-#[cfg(windows)]
 fn file_id(path: &Path) -> io::Result<FileId> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS};
     // No access rights are asked for, so this works on files that another program holds open.
-    let file = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
-    let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut i) } == 0 { return Err(io::Error::last_os_error()); }
+    let file = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(path)?;
+    let mut i = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open as long as `file`.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut i) }.map_err(os_error)?;
     Ok((i.dwVolumeSerialNumber as u64, (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64))
-}
-
-#[cfg(not(windows))]
-fn file_id(path: &Path) -> io::Result<FileId> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).map(|m| (m.dev(), m.ino()))
 }
 
 impl Drop for Temp {
@@ -127,17 +121,15 @@ pub fn publish_free(from: &Path, dir: &Path, stem: &str, ext: &str) -> io::Resul
 }
 
 /// Fails with `AlreadyExists` when `to` is taken. A file (not a folder) may also go to another drive.
-#[cfg(windows)]
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    match move_file(from, to, 0) {
-        Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE as i32) && from.is_file() => move_to_other_drive(from, to),
+    match move_file(from, to, MOVE_FILE_FLAGS(0)) {
+        Err(e) if e.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE.0 as i32) && from.is_file() => move_to_other_drive(from, to),
         done => done,
     }
 }
 
 /// Copies to a temp name first and deletes the source last: whenever this is interrupted the source is whole, and
 /// `to` holds the whole file or nothing.
-#[cfg(windows)]
 fn move_to_other_drive(from: &Path, to: &Path) -> io::Result<()> {
     if to.exists() { return Err(io::ErrorKind::AlreadyExists.into()); } // or every taken name would cost a copy
     let mut temp = Temp::new(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
@@ -147,35 +139,24 @@ fn move_to_other_drive(from: &Path, to: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {} // a read-only file cannot be flushed
         Err(e) => return Err(e),
     }
-    move_file(temp.path(), to, 0)?;
+    move_file(temp.path(), to, MOVE_FILE_FLAGS(0))?;
     temp.keep = true;
     std::fs::remove_file(from).inspect_err(|_| { let _ = std::fs::remove_file(to); })
 }
 
 /// For Gdra's own data files: `to` is replaced in one step.
-#[cfg(windows)]
 pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
     // Windows refuses while another program reads `to`; the POSIX rename of `std` does not.
-    move_file(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING).or_else(|_| std::fs::rename(from, to))
+    move_file(from, to, MOVEFILE_REPLACE_EXISTING).or_else(|_| std::fs::rename(from, to))
 }
 
-#[cfg(windows)]
-fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-    let w = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    let ok = unsafe { MoveFileExW(w(from).as_ptr(), w(to).as_ptr(), MOVEFILE_WRITE_THROUGH | flags) };
-    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
+    // SAFETY: both texts outlive the call.
+    unsafe { MoveFileExW(&HSTRING::from(from), &HSTRING::from(to), MOVEFILE_WRITE_THROUGH | flags) }.map_err(os_error)
 }
 
-#[cfg(not(windows))]
-pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> { std::fs::rename(from, to) }
-
-#[cfg(not(windows))]
-pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::hard_link(from, to)?; // fails if `to` exists
-    std::fs::remove_file(from)
-}
+/// With the code of Windows itself, from which `std` knows what kind of error it is.
+fn os_error(e: windows::core::Error) -> io::Error { io::Error::from_raw_os_error(e.code().0 & 0xFFFF) }
 
 #[cfg(test)]
 mod tests {
@@ -223,7 +204,6 @@ mod tests {
 
     /// A source that cannot be deleted stays, and so there is no second copy.
     #[test]
-    #[cfg(windows)]
     fn a_locked_file_is_not_moved() {
         use std::os::windows::fs::OpenOptionsExt;
         let from = std::env::temp_dir().join(format!("gdra-locked-{}.txt", std::process::id()));

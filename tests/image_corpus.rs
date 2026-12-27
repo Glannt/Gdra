@@ -31,7 +31,7 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 /// Converts `input` to `format` in `out`, and checks the source did not change.
-fn convert(input: &Path, format: OutputFormat, out: &Path) -> anyhow::Result<pipeline::Done> {
+fn convert(input: &Path, format: OutputFormat, out: &Path) -> anyhow::Result<PathBuf> {
     let before = std::fs::read(input).unwrap();
     let r = pipeline::convert(input, &ConversionSettings { format, output_dir: Some(out.to_path_buf()), ..Default::default() }, None);
     assert_eq!(std::fs::read(input).unwrap(), before, "source unchanged");
@@ -48,11 +48,11 @@ fn transparency_kept_where_the_format_has_it() {
     img.save(&src).unwrap();
     for f in [OutputFormat::WebP, OutputFormat::Png, OutputFormat::Avif, OutputFormat::Tiff] {
         let r = convert(&src, f, &d.join("out")).unwrap();
-        let back = decoder::decode(&r.output_path).unwrap().to_rgba8();
+        let back = decoder::decode(&r).unwrap().to_rgba8();
         assert!(back.get_pixel(1, 1)[3] < 20, "{f:?} keeps transparency");
     }
     let r = convert(&src, OutputFormat::Jpeg, &d.join("out")).unwrap();
-    assert!(decoder::decode(&r.output_path).unwrap().to_rgb8().get_pixel(1, 1).0.iter().all(|c| *c > 230), "JPG: white, not black");
+    assert!(decoder::decode(&r).unwrap().to_rgb8().get_pixel(1, 1).0.iter().all(|c| *c > 230), "JPG: white, not black");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -104,7 +104,7 @@ fn corrupt_icc_profile_does_not_block_conversion() {
     let p = d.join("icc.png");
     std::fs::write(&p, png).unwrap();
     let r = convert(&p, OutputFormat::Jpeg, &d.join("out")).expect("pixels are fine; a bad colour profile is ignored");
-    assert_eq!(decoder::dimensions(&r.output_path).unwrap(), (16, 16));
+    assert_eq!(decoder::header(&r).unwrap(), (16, 16, 4));
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -120,7 +120,7 @@ fn animated_gif_uses_the_first_frame() {
         }
     }
     let r = convert(&p, OutputFormat::Png, &d.join("out")).unwrap();
-    let back = decoder::decode(&r.output_path).unwrap().to_rgba8();
+    let back = decoder::decode(&r).unwrap().to_rgba8();
     assert_eq!((back.width(), back.height()), (10, 6));
     assert!(back.get_pixel(3, 3)[0] > 200, "first frame (red)");
     let _ = std::fs::remove_dir_all(d);
@@ -148,6 +148,6 @@ fn svg_becomes_a_real_png() {
     let p = d.join("icon.svg");
     std::fs::write(&p, r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><circle cx="12" cy="6" r="5" fill="#ff0000"/></svg>"##).unwrap();
     let r = convert(&p, OutputFormat::Png, &d.join("out")).unwrap();
-    assert_eq!(image::guess_format(&std::fs::read(&r.output_path).unwrap()).unwrap(), ImageFormat::Png);
+    assert_eq!(image::guess_format(&std::fs::read(&r).unwrap()).unwrap(), ImageFormat::Png);
     let _ = std::fs::remove_dir_all(d);
 }

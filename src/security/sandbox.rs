@@ -2,7 +2,7 @@
 //! `<exe> --scan-worker <file>`; on Windows the child sits in a Job Object (memory cap, no child processes,
 //! killed with the job). A crash or a timeout means the file attacks the decoder.
 //! The worker also runs the LSB steganalysis (§3.8) since it already has the pixels.
-use std::{io::{Read, Write}, path::Path, process::{Command, Stdio}, sync::{Condvar, Mutex}, time::{Duration, Instant}};
+use std::{io::{Read, Write}, os::windows::process::CommandExt, path::Path, process::{Command, Stdio}, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 
 pub const WORKER_ARG: &str = "--scan-worker";
 /// Exit codes of a worker that finished normally.
@@ -49,19 +49,13 @@ fn run(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) -> Out
     let mut cmd = Command::new(exe);
     cmd.arg(WORKER_ARG).arg(file).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(m) = test_mode { cmd.env("PIXELFORGE_WORKER_TEST", m); }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => return Outcome::Unavailable(e.to_string()) };
     // The worker waits for one byte on stdin, so it is inside the job before it touches the file.
-    #[cfg(windows)]
     let job = match job::confine(&child, limits.memory, 1) {
         Ok(j) => j,
         Err(e) => { let _ = child.kill(); return Outcome::Unavailable(e); }
     };
-    // shortcut: no memory cap outside Windows (needs setrlimit via libc); the timeout still applies.
     let _ = child.stdin.take().map(|mut s| s.write_all(b"g"));
     let start = Instant::now();
     let status = loop {
@@ -79,7 +73,6 @@ fn run(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) -> Out
     let mut out = String::new();
     if let Some(mut s) = child.stdout.take() { let _ = s.read_to_string(&mut out); }
     // One allocation over the cap fails without raising the peak: then the Rust runtime says so before it aborts.
-    #[cfg(windows)]
     if !matches!(status.code(), Some(OK | DECODE_ERROR | PANICKED)) {
         let mut said = Vec::new();
         if let Some(s) = child.stderr.take() { let _ = s.take(4096).read_to_end(&mut said); }
@@ -123,13 +116,12 @@ pub fn worker_main(file: &Path) -> i32 {
     }
 }
 
-#[cfg(windows)]
 pub(crate) mod job {
-    use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE}, System::{JobObjects::*, Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}}};
+    use windows::Win32::{Foundation::{CloseHandle, HANDLE}, System::{JobObjects::*, SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX}, Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject}}};
 
     /// Closing the handle kills the worker (KILL_ON_JOB_CLOSE), so a leaked child cannot outlive the scan.
     pub struct Job(HANDLE);
-    impl Drop for Job { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+    impl Drop for Job { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } } }
 
     impl Job {
         /// Kills every process in the job and waits (up to 2 s) until they are gone, so their open files can be
@@ -141,15 +133,15 @@ pub(crate) mod job {
             // SAFETY: the query writes at most `size_of::<Ids>()` bytes into `ids` and says how many ids it wrote.
             unsafe {
                 let mut ids: Ids = std::mem::zeroed();
-                QueryInformationJobObject(self.0, JobObjectBasicProcessIdList, &mut ids as *mut _ as *mut _, std::mem::size_of::<Ids>() as u32, std::ptr::null_mut());
+                let _ = QueryInformationJobObject(Some(self.0), JobObjectBasicProcessIdList, (&raw mut ids).cast(), size_of::<Ids>() as u32, None);
                 let first = &raw const ids.list.ProcessIdList as *const usize;
                 let processes: Vec<HANDLE> = (0..(ids.list.NumberOfProcessIdsInList as usize).min(16))
-                    .map(|i| OpenProcess(PROCESS_SYNCHRONIZE, 0, first.add(i).read() as u32)).filter(|h| !h.is_null()).collect();
-                TerminateJobObject(self.0, 1);
+                    .filter_map(|i| OpenProcess(PROCESS_SYNCHRONIZE, false, first.add(i).read() as u32).ok()).collect();
+                let _ = TerminateJobObject(self.0, 1);
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 for h in processes {
                     WaitForSingleObject(h, until.saturating_duration_since(std::time::Instant::now()).as_millis() as u32);
-                    CloseHandle(h);
+                    let _ = CloseHandle(h);
                 }
             }
         }
@@ -160,9 +152,8 @@ pub(crate) mod job {
         pub fn peak_memory(&self) -> usize {
             // SAFETY: the buffer is the struct this query fills, with its size.
             unsafe {
-                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                QueryInformationJobObject(self.0, JobObjectExtendedLimitInformation, &mut info as *mut _ as *mut _,
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32, std::ptr::null_mut());
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                let _ = QueryInformationJobObject(Some(self.0), JobObjectExtendedLimitInformation, (&raw mut info).cast(), size_of_val(&info) as u32, None);
                 info.PeakProcessMemoryUsed
             }
         }
@@ -170,31 +161,24 @@ pub(crate) mod job {
 
     /// Total and free memory of this PC, in bytes.
     pub fn ram() -> (u64, u64) {
-        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         // SAFETY: the struct says its own size, as the call asks for.
-        unsafe {
-            let mut m: MEMORYSTATUSEX = std::mem::zeroed();
-            m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-            GlobalMemoryStatusEx(&mut m);
-            (m.ullTotalPhys, m.ullAvailPhys)
-        }
+        let _ = unsafe { GlobalMemoryStatusEx(&mut m) };
+        (m.ullTotalPhys, m.ullAvailPhys)
     }
 
     pub fn confine(child: &std::process::Child, memory: usize, max_processes: u32) -> Result<Job, String> {
         use std::os::windows::io::AsRawHandle;
+        // SAFETY: `info` is the struct this call reads, with its size; `child` holds its handle open.
         unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() { return Err("CreateJobObject failed".into()); }
-            let job = Job(job);
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            let job = Job(CreateJobObjectW(None, None).map_err(|_| "CreateJobObject failed")?);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
             info.BasicLimitInformation.ActiveProcessLimit = max_processes;
             info.ProcessMemoryLimit = memory;
-            let ok = SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
-            if ok == 0 { return Err("SetInformationJobObject failed".into()); }
-            if AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) == 0 { return Err("AssignProcessToJobObject failed".into()); }
+            SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), size_of_val(&info) as u32).map_err(|_| "SetInformationJobObject failed")?;
+            AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())).map_err(|_| "AssignProcessToJobObject failed")?;
             Ok(job)
         }
     }

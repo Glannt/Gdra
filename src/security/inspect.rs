@@ -159,10 +159,9 @@ pub fn content(path: &Path, b: &[u8], f: &mut Vec<Finding>) {
     if let Some(what) = p.bomb.take() {
         hit(f, 60, "Decompression bomb", "Bom giải nén", what);
     }
-    if let Some((w, h)) = p.dims {
-        if w > 1_000_000 || h > 1_000_000 || w * h > 200_000_000 { // area is what costs memory; long sprite strips are normal
-            hit(f, 60, "Image size is a decompression bomb risk", "Kích thước ảnh có nguy cơ bom giải nén", format!("{w} × {h} px"));
-        }
+    // Area is what costs memory; long sprite strips are normal.
+    if let Some((w, h)) = p.dims && (w > 1_000_000 || h > 1_000_000 || w * h > 200_000_000) {
+        hit(f, 60, "Image size is a decompression bomb risk", "Kích thước ảnh có nguy cơ bom giải nén", format!("{w} × {h} px"));
     }
     if p.frames > 1_000 { hit(f, 60, "Too many animation frames", "Quá nhiều khung hình động", format!("{} frames", p.frames)); }
 
@@ -247,9 +246,7 @@ fn jpeg<'a>(b: &'a [u8], p: &mut Parsed<'a>) {
                     p.damaged.push("JPEG segment length runs past the end".into()); p.end = Some(b.len()); return;
                 };
                 let seg = &b[i + 2..i + len];
-                if matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
-                    if let (Some(h), Some(w)) = (be16(seg, 1), be16(seg, 3)) { p.dims = Some((w as u64, h as u64)); }
-                }
+                if matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC) && let (Some(h), Some(w)) = (be16(seg, 1), be16(seg, 3)) { p.dims = Some((w as u64, h as u64)); }
                 if m != 0xDA { p.meta.push(seg); }
                 if m == 0xFE || (m == 0xE1 && seg.starts_with(b"http://ns.adobe.com/xap/")) { p.texts.push(seg); }
                 i += len;
@@ -291,7 +288,7 @@ fn png<'a>(b: &'a [u8], p: &mut Parsed<'a>) {
             b"zTXt" | b"iCCP" => {
                 p.meta.push(data);
                 // keyword \0 method compressed
-                if let Some(z) = data.iter().position(|c| *c == 0) { if let Some(rest) = data.get(z + 2..) { inflate(p, rest, &name); } }
+                if let Some(z) = data.iter().position(|c| *c == 0) && let Some(rest) = data.get(z + 2..) { inflate(p, rest, &name); }
             }
             b"iTXt" => {
                 p.meta.push(data);
@@ -323,7 +320,7 @@ fn gif_blocks(b: &[u8], i: &mut usize) -> Option<()> {
 fn gif<'a>(b: &'a [u8], p: &mut Parsed<'a>) {
     p.dims = le16(b, 6).zip(le16(b, 8));
     let mut i = 13;
-    if let Some(flags) = b.get(10) { if flags & 0x80 != 0 { i += 3 << ((flags & 7) + 1); } }
+    if let Some(flags) = b.get(10) && flags & 0x80 != 0 { i += 3 << ((flags & 7) + 1); }
     loop {
         p.end = Some(i.min(b.len()));
         match b.get(i) {

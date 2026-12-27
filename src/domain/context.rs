@@ -1,6 +1,6 @@
 //! FileContext (SPEC §6.1): a snapshot of what the user picked. Each file's kind comes from its first 64 bytes
 //! (`capability::detect`), so the wheel offers what the file really is, not what its name says.
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind { Image, Pdf, Archive, Video, Audio, Document, Folder, Other }
@@ -38,5 +38,3 @@ impl FileContext {
 
 }
 
-/// Kind from the name alone (no file access), for paths that may not exist yet.
-pub fn kind_of(path: &Path) -> FileKind { super::capability::by_extension(path) }

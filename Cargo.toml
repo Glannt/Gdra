@@ -6,23 +6,18 @@ description = "Offline batch image compressor and converter"
 license = "MIT"
 
 [dependencies]
-resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] } # app icon; SVG input (text needs fonts, embedded images)
-eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "persistence"] }
-egui_extras = { version = "0.38.0", default-features = false, features = ["svg"] }
-rfd = "0.18.0"
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] } # SVG input: text needs fonts, and images can be embedded
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "avif", "bmp", "tiff", "gif", "ico", "tga", "qoi"] }
 webp = { version = "0.3.1", features = ["img"] }
 rayon = "1.11"
 anyhow = "1.0"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] } # draws the windows; resvg brings the same version
 av1oxide = "0.5"
-sys-locale = "0.3"
 sha2 = "0.10"
 crc32fast = "1.5"
 miniz_oxide = "0.8"
 memchr = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-tray-icon = "0.21"
 
 [[bin]] # shipped as Gdra.exe
 name = "gdra"
@@ -31,7 +26,6 @@ path = "src/main.rs"
 [[example]] # window_tests.rs packs it where it needs an FFmpeg
 name = "fake_ffmpeg"
 path = "tests/fake/ffmpeg.rs"
-
 
 [profile.release]
 opt-level = 3
@@ -97,10 +91,8 @@ opt-level = 3
 opt-level = 3
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_Globalization", "Win32_System_SystemInformation", "Win32_System_Console"] }
 windows-core = "0.62" # `#[implement]` needs it by name
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_DirectWrite", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading",
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading",
     "Wdk_System_SystemServices", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 accesskit = "0.25" # tells screen readers what is in our windows; asleep until one asks
 accesskit_windows = "0.35"

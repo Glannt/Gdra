@@ -121,8 +121,6 @@ impl TextEngine {
         self.lay_out(s, style, max_width, Align::Left, Overflow::Wrap).map_or((0.0, 0.0), |l| (l.w, l.h))
     }
 
-    /// Gives the memory of all layouts back, for when the last window closes. Layouts do not depend on the scale.
-    pub fn clear(&self) { *self.layouts.borrow_mut() = HashMap::new(); }
 
     /// Draws `s` in `r`, centred between its top and bottom. A text DirectWrite refuses is left out.
     pub(super) fn draw(&self, t: &mut Target, s: &str, style: Style, r: Rect, align: Align, overflow: Overflow) {

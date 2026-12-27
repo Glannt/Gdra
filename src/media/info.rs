@@ -14,7 +14,7 @@ pub fn read(path: &Path) -> Vec<Field> {
     out.push(("General", "Type", path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_else(|| "—".into())));
     out.push(("General", "Path", path.display().to_string()));
     if let Ok(m) = std::fs::metadata(path) {
-        out.push(("General", "Size", if m.is_dir() { "—".into() } else { format!("{} ({} bytes)", crate::utils::format::bytes(m.len()), m.len()) }));
+        out.push(("General", "Size", if m.is_dir() { "—".into() } else { format!("{} ({} bytes)", size(m.len()), m.len()) }));
         let when = |t: std::io::Result<std::time::SystemTime>| t.ok().map(stamp).unwrap_or_else(|| "—".into());
         out.push(("File system", "Created", when(m.created())));
         out.push(("File system", "Modified", when(m.modified())));
@@ -36,6 +36,15 @@ pub fn read(path: &Path) -> Vec<Field> {
         }
     }
     out
+}
+
+fn size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let n = bytes as f64;
+    if n >= KB * KB * KB { format!("{:.2} GB", n / (KB * KB * KB)) }
+    else if n >= KB * KB { format!("{:.2} MB", n / (KB * KB)) }
+    else if n >= KB { format!("{:.1} KB", n / KB) }
+    else { format!("{bytes} B") }
 }
 
 /// True for files whose streams File info should probe (content-based, not the extension).
@@ -183,6 +192,9 @@ pub fn parse_exif(b: &[u8]) -> Exif {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_sizes() { assert_eq!([512, 1024, 5 << 20, 3 << 30].map(size), ["512 B", "1.0 KB", "5.00 MB", "3.00 GB"]); }
 
     #[test]
     fn exif_fields_and_gps() {

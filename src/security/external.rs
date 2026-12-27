@@ -1,5 +1,5 @@
 //! Optional second opinion from the OS antivirus. Calls are serialised: each one starts a scanner process.
-use std::{path::{Path, PathBuf}, process::Command, sync::Mutex};
+use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command, sync::Mutex};
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -7,11 +7,7 @@ fn run(exe: &Path, args: &[&std::ffi::OsStr]) -> Option<i32> {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut cmd = Command::new(exe);
     cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash per file
-    }
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash per file
     cmd.output().ok()?.status.code()
 }
 

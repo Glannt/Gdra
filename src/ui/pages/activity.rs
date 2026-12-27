@@ -63,7 +63,6 @@ impl<'a> Shown<'a> {
             (Taken::NotAll, _) => l.tr("Partly undone", "Hoàn tác một phần").into(),
             (_, Status::Queued) if self.job.is_some_and(|j| j.needs_ffmpeg) => l.pick(NEEDS_FFMPEG).into(),
             (_, Status::Queued) => format!("{}, {}", l.tr("Waiting", "Đang chờ"), count(self.total, l)),
-            (_, Status::Validating) => l.tr("Checking files", "Đang kiểm tra tệp").into(),
             (_, Status::Running) => of(l.tr("Running", "Đang chạy"), self.job.map_or(0, |j| j.items.len())),
             (_, Status::Succeeded) => format!("{}, {}", l.tr("Done", "Xong"), count(self.total, l)),
             (_, Status::Partial) => of(l.tr("Partly done", "Xong một phần"), self.summary.done),
@@ -89,7 +88,7 @@ impl<'a> Shown<'a> {
     fn icon(&self, ui: &Ui) -> (char, Color) {
         let t = ui.theme;
         match self.status {
-            Status::Queued | Status::Validating => (WAITS, t.text),
+            Status::Queued => (WAITS, t.text),
             Status::Running => (RUNS, t.text),
             Status::Succeeded => (icon::CHECK, t.text),
             Status::Partial => (icon::WARNING, t.warning),

@@ -5,11 +5,11 @@ use crate::{domain::{context::{FileContext, Item}, reason::Reason, registry::Op,
 use std::{collections::VecDeque, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status { Queued, Validating, Running, Succeeded, Partial, Failed, Cancelled }
+pub enum Status { Queued, Running, Succeeded, Partial, Failed, Cancelled }
 
 impl Status {
-    /// Not finished yet: waiting, checking its files or working.
-    pub fn active(self) -> bool { matches!(self, Self::Queued | Self::Validating | Self::Running) }
+    /// Not finished yet: waiting or working.
+    pub fn active(self) -> bool { matches!(self, Self::Queued | Self::Running) }
 }
 
 /// What became of one input: the new file, or the text of a `Reason`.

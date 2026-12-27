@@ -8,7 +8,6 @@ pub mod sandbox;
 mod stego;
 
 use crate::domain::reason::Reason;
-use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
 
@@ -124,18 +123,6 @@ fn finish(findings: Vec<Finding>, sha256: String) -> ScanReport {
     ScanReport { verdict, score, findings, sha256 }
 }
 
-/// Scans files in parallel. Malicious ones are moved to quarantine and returned as entries; the others come back
-/// with their report, in order, and so does a malicious file that could not be moved.
-pub fn triage(files: Vec<PathBuf>, opts: &Options, quarantine_dir: &Path) -> (Vec<(PathBuf, ScanReport)>, Vec<quarantine::Entry>) {
-    let reports: Vec<ScanReport> = files.par_iter().map(|f| scan(f, opts)).collect();
-    let (mut kept, mut moved) = (Vec::new(), Vec::new());
-    for (file, report) in files.into_iter().zip(reports) {
-        if report.verdict == Verdict::Malicious && let Ok(entry) = quarantine::quarantine(&file, &report, quarantine_dir) { moved.push(entry); continue; }
-        kept.push((file, report));
-    }
-    (kept, moved)
-}
-
 /// `blocklist.txt` next to the quarantine folder: one SHA-256 per line, `#` starts a comment.
 pub fn load_blocklist(path: &Path) -> HashSet<String> {
     std::fs::read_to_string(path).unwrap_or_default().lines()
@@ -158,19 +145,8 @@ pub fn data_dir() -> PathBuf {
     roaming.map_or_else(|_| PathBuf::from(".gdra"), |p| p.join("Gdra").join("data"))
 }
 
-/// One CSV report for the queue and the quarantine (UTF-8 with BOM so Excel reads Vietnamese).
-/// Rows: file, status, score, sha256, reasons.
-pub fn report_csv(queue: &[(PathBuf, Option<ScanReport>)], quarantined: &[quarantine::Entry]) -> String {
-    csv(queue.iter().map(|(path, r)| {
-        let path = path.display().to_string();
-        match r {
-            None => [path, "not scanned".into(), String::new(), String::new(), String::new()],
-            Some(r) => [path, format!("{:?}", r.verdict).to_lowercase(), r.score.to_string(), r.sha256.clone(), said(r.findings.iter().map(|f| (f.en, f.detail.as_str())))],
-        }
-    }), quarantined)
-}
-
-/// The same from the cells of each file in the list.
+/// One CSV report for the images of the page (their cells) and the quarantine, UTF-8 with BOM so Excel reads Vietnamese.
+/// Columns: file, status, score, sha256, reasons.
 pub fn csv(queue: impl Iterator<Item = [String; 5]>, quarantined: &[quarantine::Entry]) -> String {
     let mut out = String::from("\u{FEFF}file,status,score,sha256,reasons\r\n");
     let moved = quarantined.iter().map(|e| [e.original.display().to_string(), "quarantined".into(), String::new(), e.sha256.clone(), said(e.reasons.iter().map(|(en, _, d)| (en.as_str(), d.as_str())))]);
@@ -189,23 +165,20 @@ fn csv_cell(s: &str) -> String {
 
 /// NTFS alternate data streams (`file.png:run.exe`): invisible in Explorer, kept when the file is copied on NTFS.
 /// Mark-of-the-web and sync-tool streams are normal; any other is noted, one holding a program is malicious.
-#[cfg(windows)]
 fn alternate_streams(path: &Path, f: &mut Vec<Finding>) {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::{FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA}};
+    use windows::{Win32::Storage::FileSystem::{FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA}, core::HSTRING};
     const NORMAL: &[&str] = &["Zone.Identifier", "SmartScreen", "AFP_AfpInfo", "AFP_Resource", "encryptable"];
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut names = Vec::new();
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    // SAFETY: `data` is the struct that both calls fill.
     unsafe {
-        let mut data: WIN32_FIND_STREAM_DATA = std::mem::zeroed();
-        let h = FindFirstStreamW(wide.as_ptr(), FindStreamInfoStandard, &mut data as *mut _ as *mut _, 0);
-        if h == INVALID_HANDLE_VALUE { return; }
+        let Ok(h) = FindFirstStreamW(&HSTRING::from(path), FindStreamInfoStandard, (&raw mut data).cast(), None) else { return };
         loop {
             let len = data.cStreamName.iter().position(|c| *c == 0).unwrap_or(data.cStreamName.len());
             names.push(String::from_utf16_lossy(&data.cStreamName[..len])); // ":name:$DATA"
-            if FindNextStreamW(h, &mut data as *mut _ as *mut _) == 0 { break; }
+            if FindNextStreamW(h, (&raw mut data).cast()).is_err() { break; }
         }
-        FindClose(h);
+        let _ = FindClose(h);
     }
     for full in names {
         let name = full.strip_suffix(":$DATA").unwrap_or(&full).trim_start_matches(':'); // "::$DATA" is the main stream
@@ -219,5 +192,3 @@ fn alternate_streams(path: &Path, f: &mut Vec<Finding>) {
         }
     }
 }
-#[cfg(not(windows))]
-fn alternate_streams(_: &Path, _: &mut Vec<Finding>) {}

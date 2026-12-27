@@ -113,7 +113,7 @@ fn of_job(j: &Job, l: Lang) -> Content {
     if !j.status.active() && j.undo_open(Duration::MAX) { buttons.push((("Undo", "Hoàn tác"), Act::Undo(j.id))); }
     if let Some(first) = good.first().filter(|_| !j.status.active()) { buttons.push((SHOW, Act::Reveal((*first).clone()))); }
     match j.status {
-        Status::Queued | Status::Validating | Status::Running => Content {
+        Status::Queued | Status::Running => Content {
             icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: if j.needs_ffmpeg { l.pick(NEEDS_FFMPEG).into() } else { j.current.as_deref().map(name).unwrap_or_default() }, done: Some(j.progress()),
             buttons: vec![(("Cancel", "Hủy"), Act::Cancel(j.id))],
         },

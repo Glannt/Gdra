@@ -1,7 +1,7 @@
 //! Nothing the user owns is ever lost: inputs are never replaced, files that already exist are kept or go to the
 //! Recycle Bin, and two dangerous files with the same content both survive quarantine.
-use image_converter::{domain::conversion::{ConversionSettings, OutputFormat}, engine::worker::{self, WorkerEvent}, security::{self, quarantine}};
-use std::path::{Path, PathBuf};
+use image_converter::{domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, output::Replace, reason::Reason}, ipc::{FromWorker, Work}, security::{self, quarantine}, worker::batch};
+use std::{path::{Path, PathBuf}, sync::Mutex};
 
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("gdra-loss-{name}-{}", std::process::id()));
@@ -20,12 +20,13 @@ fn picture(p: &Path, shade: u8) -> Vec<u8> {
 /// Runs one job of the Images page; results in input order.
 fn job(inputs: &[PathBuf], format: OutputFormat, out: &Path, replace: bool) -> Vec<Result<PathBuf, String>> {
     let settings = ConversionSettings { format, quality: 40, output_dir: Some(out.to_path_buf()), ..Default::default() };
-    let task = worker::start(inputs.to_vec(), settings, replace, 4);
-    let mut done = Vec::new();
-    for e in task.receiver.iter() {
-        if let WorkerEvent::Finished { input, result } = e { done.push((input, result.map(|r| r.output_path))); }
-    }
-    inputs.iter().map(|i| done.iter().find(|d| &d.0 == i).expect("every input is answered").1.clone()).collect()
+    let (kept, done) = (replace.then(|| Replace::new(inputs).unwrap()), Mutex::new(vec![None; inputs.len()]));
+    batch::run(&Work::Images { settings, replace }, &FileContext::new(inputs.to_vec()).items, kept.as_ref(), &false.into(), &|m| match m {
+        FromWorker::Done { item, output } => done.lock().unwrap()[item as usize] = Some(Ok(output)),
+        FromWorker::Failed { item, reason, detail } => done.lock().unwrap()[item as usize] = Some(Err(Reason::text(reason, &detail))),
+        _ => {}
+    });
+    done.into_inner().unwrap().into_iter().map(|r| r.expect("every input is answered")).collect()
 }
 
 fn no_temp_in(d: &Path) -> bool { std::fs::read_dir(d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".gdra")) }
@@ -45,7 +46,6 @@ fn source_is_never_replaced_when_the_output_folder_is_its_own() {
 }
 
 #[test]
-#[cfg(windows)]
 fn source_is_never_replaced_through_another_spelling_of_its_path() {
     let d = dir("Spelling");
     let src = d.join("Photo.JPG");
@@ -103,8 +103,7 @@ fn equal_dangerous_files_both_survive_quarantine() {
     let paths = ["one.png", "two.png", "three.png"].map(|n| d.join(n));
     for p in &paths { std::fs::write(p, &bytes).unwrap(); }
     let store = d.join("quarantine");
-    let (kept, moved) = security::triage(paths.to_vec(), &Default::default(), &store);
-    assert_eq!((kept.len(), moved.len()), (0, 3));
+    for p in &paths { quarantine::quarantine(p, &security::scan(p, &Default::default()), &store).unwrap(); }
     let listed = quarantine::list(&store);
     assert_eq!(listed.len(), 3, "each file has its own record");
     for e in &listed { quarantine::restore(e).unwrap(); }
@@ -131,7 +130,6 @@ fn replacing_keeps_one_result_and_recycles_the_old_one() {
 
 /// Without a Recycle Bin the earlier file would be gone for good, so it stays. A held-open file cannot go there.
 #[test]
-#[cfg(windows)]
 fn a_file_that_cannot_be_recycled_stays() {
     use std::os::windows::fs::OpenOptionsExt;
     let (d, out) = (dir("held"), dir("held-out"));

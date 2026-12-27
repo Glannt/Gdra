@@ -1,10 +1,11 @@
-//! Settings and history on disk: upgrade from v0.4.0, and nothing lost when a file is damaged, newer, read-only or was
+//! Settings and history on disk: upgrade from v0.4.1, and nothing lost when a file is damaged, newer, read-only or was
 //! being written when the PC stopped.
-use image_converter::{app::{history::History, store::{write_atomic, Notice, Store}}, domain::{context::FileContext, conversion::Compression,
-    jobs::{ItemResult, Jobs, Status}, preset, registry, settings::Window}};
-use std::{path::{Path, PathBuf}, sync::Arc};
+use image_converter::{app::{history::History, jobs::{ItemResult, Status}, store::{write_atomic, Notice, Store}}, domain::{conversion::Compression, preset, settings::Window}};
+use std::path::{Path, PathBuf};
 
+/// Both written by v0.4.1 itself; only the folder in the history is another.
 const RON: &str = include_str!("fixtures/app.ron");
+const JOBS: &str = include_str!("fixtures/jobs.tsv");
 
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("gdra-store-{name}-{}", std::process::id()));
@@ -24,7 +25,7 @@ fn set_read_only(p: &Path, on: bool) {
 }
 
 #[test]
-fn settings_of_v040_are_taken_over_once() {
+fn settings_of_v041_are_taken_over_once() {
     for (tag, ron) in [("lf", RON.replace("\r\n", "\n")), ("crlf", RON.replace("\r\n", "\n").replace('\n', "\r\n"))] {
         let d = dir(&format!("import-{tag}"));
         std::fs::write(d.join("app.ron"), &ron).unwrap();
@@ -42,7 +43,7 @@ fn settings_of_v040_are_taken_over_once() {
         assert!(s.module_on("wheel") && !s.module_on("menu"), "module defaults");
         let text = std::fs::read_to_string(d.join("settings.txt")).unwrap();
         assert!(!text.contains("glass_tint") && !text.contains("egui"));
-        assert_eq!(std::fs::read_to_string(d.join("app.ron")).unwrap(), ron, "app.ron stays for v0.4.0");
+        assert_eq!(std::fs::read_to_string(d.join("app.ron")).unwrap(), ron, "app.ron stays for v0.4.1");
         // From now on only settings.txt counts.
         std::fs::write(d.join("app.ron"), "{\"lang\": \"en\"}").unwrap();
         assert_eq!(Store::open(&d).settings(), store.settings());
@@ -110,7 +111,6 @@ fn a_file_of_a_newer_version_is_read_but_never_written() {
 }
 
 #[test]
-#[cfg(windows)]
 fn a_read_only_file_keeps_working_in_memory() {
     let d = dir("read-only");
     let text = "gdra-settings 1\nlang=vi\n";
@@ -127,7 +127,6 @@ fn a_read_only_file_keeps_working_in_memory() {
 }
 
 #[test]
-#[cfg(windows)]
 fn a_locked_file_is_not_written_over() {
     use std::os::windows::fs::OpenOptionsExt;
     let d = dir("locked");
@@ -200,25 +199,21 @@ fn history_lists_the_newest_200_and_keeps_the_rest_in_the_file() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// Both ways: today's job list reads what the new module writes, and the other way round.
+/// Both ways: what v0.4.1 wrote is read, and what is added looks the same.
 #[test]
-fn history_is_the_same_file_as_in_v040() {
-    let d = dir("history-both");
-    let (file, png) = (d.join("jobs.tsv"), d.join("a.png"));
-    image::RgbImage::new(4, 4).save(&png).unwrap();
-    let mut jobs = Jobs::new(Arc::new(|| {}));
-    jobs.load_history(file.clone(), 30);
-    let op = registry::all().find(|o| o.id == "convert.image.bmp").unwrap();
-    let id = jobs.submit(op, &FileContext::new([png.clone()]), None, String::new());
-    while !jobs.poll().contains(&id) { std::thread::sleep(std::time::Duration::from_millis(10)); }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let mut h = History::open(file.clone(), 30, now);
-    assert_eq!((h.entries()[0].op.as_str(), h.entries()[0].status), (op.id, Status::Succeeded));
-    assert_eq!(h.items(&h.entries()[0]).unwrap()[0].output, Ok(d.join("a.bmp")));
-    h.append(1, now, "action.zip", Status::Partial, 2, &[result("C:\\a", Ok("C:\\a.zip")), result("C:\\b", Err("Cancelled"))]).unwrap();
-    let mut old = Jobs::new(Arc::new(|| {}));
-    old.load_history(file, 30);
-    assert_eq!((old.list.len(), old.list[1].status, old.list[1].items.len()), (2, Status::Partial, 2));
+fn history_is_the_same_file_as_in_v041() {
+    let d = dir("history-v041");
+    let file = d.join("jobs.tsv");
+    let text = JOBS.replace("\r\n", "\n"); // git may have changed it
+    std::fs::write(&file, &text).unwrap();
+    let written: u64 = text.split('\t').next().unwrap().parse().unwrap();
+    let mut h = History::open(file.clone(), 30, written + 60);
+    let e = h.entries()[0].clone();
+    assert_eq!((e.op.as_str(), e.status, e.total), ("tool.image.grayscale", Status::Succeeded, 1));
+    let items = h.items(&e).unwrap();
+    assert_eq!(items, [result("C:\\Pictures\\Ảnh 1.png", Ok("C:\\Pictures\\Ảnh 1-demo.png"))]);
+    h.append(1, written, &e.op, e.status, e.total, &items).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text.repeat(2));
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -233,10 +228,9 @@ fn write_atomic_creates_the_folder_and_replaces() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// eframe chose the folder in v0.4.0; this test goes when eframe does.
 #[test]
-fn the_data_folder_is_the_one_of_v040() {
-    assert_eq!(Some(image_converter::security::data_dir()), eframe::storage_dir("Gdra"));
+fn the_data_folder_is_the_one_of_v041() {
+    assert_eq!(image_converter::security::data_dir(), PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("Gdra").join("data"));
 }
 
 /// Backup and antivirus programs read the file at any moment, and so does anyone who waits for a change.

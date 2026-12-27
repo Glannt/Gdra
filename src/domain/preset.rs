@@ -27,7 +27,6 @@ impl Preset {
 
 /// Built-in presets, shown until the user has saved a list.
 pub const DEFAULTS: &str = "Web|b|80|1920|1920\nEmail|300|75|1280|1280\nArchive|s|92|0|0";
-pub fn defaults() -> Vec<Preset> { load(DEFAULTS) }
 
 pub fn save(list: &[Preset]) -> String { list.iter().map(Preset::line).collect::<Vec<_>>().join("\n") }
 
@@ -40,7 +39,7 @@ mod tests {
 
     #[test]
     fn round_trip_and_bad_lines() {
-        let list = defaults();
+        let list = load(DEFAULTS);
         assert_eq!((list.len(), &list[1].compression, list[1].resize), (3, &Compression::TargetKb(300), Some((1280, 1280))));
         assert_eq!(load(&save(&list)), list);
         assert!(load("x|b|0|0|0\n|b|80|0|0\nonly|two\nok|z|80|0|0").is_empty(), "quality 0, empty name, short line, bad mode");

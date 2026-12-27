@@ -171,11 +171,6 @@ pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> 
     Ok(())
 }
 
-/// Those of `ops` that are offered in `mode` for this context, in their order.
-pub fn available(ops: impl Iterator<Item = Descriptor>, mode: Mode, ctx: &FileContext) -> Vec<Descriptor> {
-    ops.filter(|d| d.mode == mode && can_apply(d, ctx).is_ok()).collect()
-}
-
 /// Name suffix for tool outputs (en, vi); conversions keep the name and change the extension.
 pub fn suffix(op: Op) -> Text {
     match op {
@@ -207,7 +202,7 @@ mod tests {
 
     #[test]
     fn audio_items_for_audio_only() {
-        let ids = |c: &FileContext| available(all(), Mode::Convert, c).iter().map(|d| d.id).collect::<Vec<_>>();
+        let ids = |c: &FileContext| all().filter(|d| d.mode == Mode::Convert && can_apply(d, c).is_ok()).map(|d| d.id).collect::<Vec<_>>();
         assert_eq!(ids(&ctx(FileKind::Audio, "song.flac")), ["convert.audio.mp3", "convert.audio.wav"]);
         assert!(ids(&ctx(FileKind::Image, "a.png")).iter().all(|i| !i.contains("audio")));
         assert!(ids(&ctx(FileKind::Audio, "song.flac")).iter().all(|i| !i.contains("image")));

@@ -18,26 +18,22 @@ pub struct Plan<'a> {
     pub replace: Option<&'a Replace>,
 }
 
-#[derive(Debug, Clone)]
-pub struct Done { pub output_path: PathBuf, pub input_bytes: u64, pub output_bytes: u64 }
-
-pub fn run(input: &Path, plan: &Plan) -> Result<Done> {
+/// The result is the new file.
+pub fn run(input: &Path, plan: &Plan) -> Result<PathBuf> {
     let source = load(input)?;
-    let input_bytes = source.bytes.len() as u64;
     let (format, bytes) = encode(source, plan.settings, plan.edit, plan.keep_smaller)?;
     check(&bytes, format)?;
     std::fs::create_dir_all(plan.dir).with_context(|| format!("Cannot create {}", plan.dir.display()))?;
     let temp = Temp::new(plan.dir)?;
     std::fs::write(temp.path(), &bytes)?;
-    let output_path = match plan.replace {
+    Ok(match plan.replace {
         Some(r) => temp.publish_replacing(plan.dir, plan.stem, format.extension(), r)?,
         None => temp.publish(plan.dir, plan.stem, format.extension())?,
-    };
-    Ok(Done { output_path, input_bytes, output_bytes: bytes.len() as u64 })
+    })
 }
 
 /// `run` as the Images page needs it: into the chosen folder, or `converted` next to the input, under the same name.
-pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Replace>) -> Result<Done> {
+pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Replace>) -> Result<PathBuf> {
     let stem = input.file_stem().context("Input file has no file name")?.to_string_lossy();
     run(input, &Plan { settings, edit: None, dir: &settings.folder(input), stem: &stem, keep_smaller: true, replace })
 }

@@ -70,11 +70,11 @@ fn entry(res: &mut Vec<u8>, kind: u16, name: u16, data: &[u8], flags: u16) {
     res.extend(0u32.to_le_bytes()); // Version
     res.extend(0u32.to_le_bytes()); // Characteristics
     res.extend(data);
-    while res.len() % 4 != 0 { res.push(0); }
+    while !res.len().is_multiple_of(4) { res.push(0); }
 }
 
 /// THIRD-PARTY-LICENSES.txt (made by scripts/third-party-licenses.ps1), deflated into OUT_DIR so the exe carries the
-/// notices its open-source parts require; Settings › Advanced opens them. Missing file: an empty notice.
+/// notices its open-source parts require; General › About opens them. Missing file: an empty notice.
 fn licences() {
     let text = fs::read("THIRD-PARTY-LICENSES.txt").unwrap_or_default();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("licenses.deflate");

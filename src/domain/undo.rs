@@ -52,7 +52,6 @@ fn name(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string
 
 /// Moves a file or folder to the Recycle Bin. Where there is none (USB sticks, network drives, switched off) or the
 /// item does not fit, it is deleted for good with `or_delete`, else refused and left alone.
-#[cfg(windows)]
 pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
     use windows::{core::HSTRING, Win32::{System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, UI::Shell::*}};
     let run = || -> windows::core::Result<bool> {
@@ -77,11 +76,9 @@ pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
 }
 
 /// Windows tells only this callback whether an item will be recycled or deleted for good.
-#[cfg(windows)]
 #[windows::core::implement(windows::Win32::UI::Shell::IFileOperationProgressSink)]
 struct OnlyRecycle { or_delete: bool }
 
-#[cfg(windows)]
 #[allow(non_snake_case)] // names of the COM interface
 mod sink {
     use windows::{core::{Ref, Result, HRESULT, PCWSTR}, Win32::{Foundation::E_ABORT, UI::Shell::{IFileOperationProgressSink_Impl, IShellItem, TSF_DELETE_RECYCLE_IF_POSSIBLE}}};
@@ -108,9 +105,3 @@ mod sink {
     }
 }
 
-#[cfg(not(windows))]
-pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
-    // shortcut: no trash on other platforms yet; plain delete. Use the `trash` crate when non-Windows ships.
-    if !or_delete { return Err("No Recycle Bin".into()); }
-    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }.map_err(|e| e.to_string())
-}

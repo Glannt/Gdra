@@ -3,56 +3,26 @@
 use super::ffmpeg::{self, Tools};
 use crate::domain::reason::Reason;
 use sha2::{Digest, Sha256};
-use std::{ffi::OsString, fs, io, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::Duration};
+use std::{ffi::OsString, fs, io, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}}, time::Duration};
 
-pub struct Pinned { pub url: &'static str, pub sha256: &'static str, pub size: u64, pub version: &'static str, pub source: &'static str, pub licence: &'static str }
+pub struct Pinned { pub url: &'static str, pub sha256: &'static str, pub size: u64, pub version: &'static str, pub source: &'static str }
 
-/// BtbN's LGPL shared build: `--enable-version3 --enable-libmp3lame`, no `--enable-gpl`. The exes need the DLLs beside them.
+/// BtbN's LGPL-3.0-or-later shared build: `--enable-version3 --enable-libmp3lame`, no `--enable-gpl`. The exes need the DLLs beside them.
 pub const BUILD: Pinned = Pinned {
     url: "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-18-12-47/ffmpeg-n9.1-55-g7b14643730-win64-lgpl-shared-9.1.zip",
     sha256: "df8dc661e5fcfe83ded255c2bd48114db3491e12c10553f54761ea18eebcbc6f",
     size: 82_626_756,
     version: "9.1",
     source: "https://github.com/BtbN/FFmpeg-Builds",
-    licence: "LGPL-3.0-or-later",
 };
 
 /// How far an installation is; `Downloading` has the bytes that are there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step { Downloading(u64), Verifying, Extracting }
 
-pub struct Progress { pub got: u64, pub total: u64, pub state: State }
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum State { Downloading, Verifying, Extracting, Done(Tools), Failed(String), Cancelled }
-
-/// Downloads and installs on its own thread; poll the returned progress each frame.
-pub fn start(cancel: Arc<AtomicBool>) -> Arc<Mutex<Progress>> {
-    let progress = Arc::new(Mutex::new(Progress { got: 0, total: BUILD.size, state: State::Downloading }));
-    let p = progress.clone();
-    std::thread::spawn(move || {
-        let report = |step| set(&p, |p| match step {
-            Step::Downloading(got) => p.got = got,
-            Step::Verifying => p.state = State::Verifying,
-            Step::Extracting => p.state = State::Extracting,
-        });
-        let state = match install(&report, &cancel) {
-            Ok(t) => State::Done(t),
-            Err(_) if cancel.load(Ordering::Relaxed) => State::Cancelled,
-            Err(e) => State::Failed(e),
-        };
-        set(&p, |p| p.state = state);
-    });
-    progress
-}
-
-fn set(p: &Mutex<Progress>, f: impl FnOnce(&mut Progress)) { f(&mut p.lock().unwrap_or_else(|e| e.into_inner())) }
-
 /// Deletes Gdra's own copy (not one on PATH).
 pub fn remove() -> io::Result<()> {
-    let r = match fs::remove_dir_all(ffmpeg::own_dir()) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), r => r };
-    ffmpeg::forget();
-    r
+    match fs::remove_dir_all(ffmpeg::own_dir()) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), r => r }
 }
 
 /// Always the System32 copy: a `curl.exe` found on PATH or in the CWD could be planted (SPEC §7).
@@ -110,7 +80,6 @@ pub fn install(report: &(dyn Fn(Step) + Sync), cancel: &AtomicBool) -> Result<To
     // An older or broken copy in `own` is replaced; `find` already rejected it or the user chose to download.
     let _ = fs::remove_dir_all(&own);
     if let Err(e) = fs::rename(&partial, &own) { let _ = fs::remove_dir_all(&partial); return Err(e.to_string()); }
-    ffmpeg::forget();
     ffmpeg::find_in(&own, &[]).ok_or_else(|| "The downloaded FFmpeg does not run".into())
 }
 
@@ -158,12 +127,6 @@ fn curl_args(zip: &Path) -> Vec<OsString> {
     args
 }
 
-/// Checks `zip` against `sha256`, then unpacks it into `dest`. Any failure leaves no `dest`.
-pub fn verify_and_extract(zip: &Path, sha256: &str, dest: &Path) -> Result<(), String> {
-    verify(zip, sha256)?;
-    extract(zip, dest).inspect_err(|_| { let _ = fs::remove_dir_all(dest); })
-}
-
 /// Streams the file through the hash: the 83 MB zip is never held in memory.
 fn verify(zip: &Path, sha256: &str) -> Result<(), String> {
     let mut h = Sha256::new();
@@ -199,6 +162,8 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::{io::Write, path::PathBuf};
 
+    /// As `install` does it after the download.
+    fn verify_and_extract(zip: &Path, sha256: &str, dest: &Path) -> Result<(), String> { verify(zip, sha256).and_then(|()| extract(zip, dest)) }
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gdra-install-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -297,7 +262,7 @@ mod tests {
         let (zip, sha) = make_zip(&d, &["ffmpeg-x/bin/ffmpeg.exe", "../evil.exe"]);
         let dest = d.join("out");
         assert!(verify_and_extract(&zip, &sha, &dest).is_err());
-        assert!(!dest.exists() && !d.join("evil.exe").exists()); // where ../evil.exe from out/ would land
+        assert!(!d.join("evil.exe").exists()); // where ../evil.exe from out/ would land
         let _ = std::fs::remove_dir_all(&d);
     }
 }

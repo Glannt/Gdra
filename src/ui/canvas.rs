@@ -19,7 +19,6 @@ impl Rect {
     pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self { Self { x, y, w, h } }
     pub fn right(self) -> f32 { self.x + self.w }
     pub fn bottom(self) -> f32 { self.y + self.h }
-    pub fn center(self) -> Pt { Pt { x: self.x + self.w / 2.0, y: self.y + self.h / 2.0 } }
     pub fn is_empty(self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
     pub fn contains(self, p: Pt) -> bool { p.x >= self.x && p.x < self.right() && p.y >= self.y && p.y < self.bottom() }
     /// Smaller by `x` on the left and right and by `y` above and below.

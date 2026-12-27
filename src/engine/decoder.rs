@@ -2,9 +2,6 @@ use anyhow::{Context, Result};
 use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use std::{io::Read, path::Path};
 
-#[derive(Debug, Clone)]
-pub struct ImageInfo { pub width: u32, pub height: u32, pub color_type: String }
-
 fn has_ext(path: &Path, ext: &str) -> bool { path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) }
 
 fn read(path: &Path) -> Result<Vec<u8>> { std::fs::read(path).with_context(|| format!("Cannot open {}", path.display())) }
@@ -46,10 +43,8 @@ pub fn decode_bytes(path: &Path, bytes: &[u8]) -> Result<DynamicImage> {
     Ok(image)
 }
 
-/// Size of the decoded image (after EXIF orientation), read from the header where the format allows.
-pub fn dimensions(path: &Path) -> Result<(u32, u32)> { header(path).map(|(w, h, _)| (w, h)) }
-
-/// `dimensions`, and the bytes one decoded RGBA pixel takes: 4, or 8 and more for deep colours.
+/// Size of the decoded image (after EXIF orientation), read where the format allows without decoding, and the bytes one
+/// decoded RGBA pixel takes: 4, or 8 and more for deep colours.
 pub fn header(path: &Path) -> Result<(u32, u32, u32)> {
     if has_ext(path, "svg") { let s = svg_size(&svg_tree(path, &read(path)?)?); return Ok((s.0 as u32, s.1 as u32, 4)); }
     let mut head = Vec::new();
@@ -80,10 +75,12 @@ const SVG_MAX: f32 = 8192.0;
 fn svg_tree(path: &Path, data: &[u8]) -> Result<resvg::usvg::Tree> {
     use resvg::usvg;
     static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
-    let mut opt = usvg::Options::default();
-    opt.fontdb = FONTS.get_or_init(|| { let mut db = usvg::fontdb::Database::new(); db.load_system_fonts(); std::sync::Arc::new(db) }).clone();
-    // Only images embedded as data: URLs; an href to a local or remote file is never read.
-    opt.image_href_resolver = usvg::ImageHrefResolver { resolve_data: usvg::ImageHrefResolver::default_data_resolver(), resolve_string: Box::new(|_, _| None) };
+    let opt = usvg::Options {
+        fontdb: FONTS.get_or_init(|| { let mut db = usvg::fontdb::Database::new(); db.load_system_fonts(); std::sync::Arc::new(db) }).clone(),
+        // Only images embedded as data: URLs; an href to a local or remote file is never read.
+        image_href_resolver: usvg::ImageHrefResolver { resolve_data: usvg::ImageHrefResolver::default_data_resolver(), resolve_string: Box::new(|_, _| None) },
+        ..Default::default()
+    };
     usvg::Tree::from_data(data, &opt).map_err(|e| anyhow::anyhow!("Cannot read SVG {}: {e}", path.display()))
 }
 
@@ -108,14 +105,11 @@ fn reader(path: &Path) -> Result<ImageReader<std::io::BufReader<std::fs::File>>>
     ImageReader::open(path).with_context(|| format!("Cannot open {}", path.display()))?.with_guessed_format().context("Cannot detect image format")
 }
 
-pub fn inspect(path: &Path) -> Result<ImageInfo> {
-    let image = decode(path)?;
-    Ok(ImageInfo { width: image.width(), height: image.height(), color_type: format!("{:?}", image.color()) })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dimensions(path: &Path) -> Result<(u32, u32)> { header(path).map(|(w, h, _)| (w, h)) }
 
     fn dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("gdra-decoder-{name}-{}", std::process::id()));

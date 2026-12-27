@@ -174,7 +174,7 @@ mod tests {
         for f in OutputFormat::ALL { assert!(Settings::default().set("convert_format", f.extension()) || f.extension() == "webp", "{f:?}"); }
         assert_eq!(s.window(), None);
         assert!(s.module_on("images") && !s.module_on("menu"));
-        assert_eq!(crate::domain::preset::load(s.get("presets")), crate::domain::preset::defaults());
+        assert_eq!(s.get("presets"), crate::domain::preset::DEFAULTS);
     }
 
     #[test]

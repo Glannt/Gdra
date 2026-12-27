@@ -1,21 +1,19 @@
 use image::{ImageBuffer,Rgb};use std::time::{SystemTime,UNIX_EPOCH};
 use image_converter::engine::{decoder,pipeline};
 use image_converter::domain::conversion::{ConversionSettings,OutputFormat};
-#[test] fn decodes_png_dimensions(){let dir=std::env::temp_dir().join(format!("img-conv-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir_all(&dir).unwrap();let p=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&p).unwrap();let info=decoder::inspect(&p).unwrap();assert_eq!((info.width,info.height),(16,12));let _=std::fs::remove_dir_all(dir);}
-#[test] fn converts_to_webp(){let dir=std::env::temp_dir().join(format!("img-conv-out-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir_all(&dir).unwrap();let input=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&input).unwrap();let settings=ConversionSettings{format:OutputFormat::WebP,output_dir:Some(dir.join("out")),..Default::default()};let result=pipeline::convert(&input,&settings,None).unwrap();assert!(result.output_path.exists());let _=std::fs::remove_dir_all(dir);}
-#[test] fn preview_renders_webp_and_writes_nothing(){
-    use image_converter::engine::preview;
-    let dir=std::env::temp_dir().join(format!("img-conv-prev-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+fn len(p:&std::path::Path)->u64{std::fs::metadata(p).unwrap().len()}
+fn dimensions(p:&std::path::Path)->anyhow::Result<(u32,u32)>{decoder::header(p).map(|h|(h.0,h.1))}
+#[test] fn decodes_png_dimensions(){let dir=std::env::temp_dir().join(format!("img-conv-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir_all(&dir).unwrap();let p=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&p).unwrap();assert_eq!(dimensions(&p).unwrap(),(16,12));let _=std::fs::remove_dir_all(dir);}
+#[test] fn converts_to_webp(){let dir=std::env::temp_dir().join(format!("img-conv-out-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir_all(&dir).unwrap();let input=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&input).unwrap();let settings=ConversionSettings{format:OutputFormat::WebP,output_dir:Some(dir.join("out")),..Default::default()};let result=pipeline::convert(&input,&settings,None).unwrap();assert!(result.exists());let _=std::fs::remove_dir_all(dir);}
+#[test] fn a_size_limit_shrinks_and_keeps_the_shape(){
+    let dir=std::env::temp_dir().join(format!("img-conv-max-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let input=dir.join("p.png");
     ImageBuffer::from_fn(64,32,|x,y|Rgb([x as u8*4,y as u8*8,90u8])).save(&input).unwrap();
-    let s=ConversionSettings{max_width:Some(32),..Default::default()};
-    let out=preview::render(&input,&s).unwrap();
-    assert_eq!(out.original_size,(64,32));
-    assert_eq!(out.output_size,(32,16));
-    assert!(out.compressed.is_some() && out.output_bytes>0);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(),1,"nothing is written");
-    assert_eq!(preview::fit_within(4000,3000,Some(1920),Some(1080)),(1440,1080));
+    for (max,size) in [((Some(32),None),(32,16)),((Some(64),Some(8)),(16,8)),((Some(500),Some(500)),(64,32))]{
+        let s=ConversionSettings{max_width:max.0,max_height:max.1,output_dir:Some(dir.join("out")),..Default::default()};
+        assert_eq!(dimensions(&pipeline::convert(&input,&s,None).unwrap()).unwrap(),size,"{max:?}");
+    }
     let _=std::fs::remove_dir_all(dir);
 }
 #[test] fn compression_modes_shrink(){
@@ -29,18 +27,15 @@ use image_converter::domain::conversion::{ConversionSettings,OutputFormat};
     let out=encoder::encode(&img,&ConversionSettings{compression:Compression::TargetKb(kb as u32),..base}).unwrap();
     assert!(out.len()<=kb*1024);
 }
-#[test] fn avif_roundtrip_and_preview(){
-    use image_converter::engine::{decoder,preview};
+#[test] fn avif_roundtrip(){
     let dir=std::env::temp_dir().join(format!("img-conv-avif-{}",SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&dir).unwrap();
     let input=dir.join("a.png");
     ImageBuffer::from_fn(48,32,|x,y|Rgb([x as u8*5,y as u8*7,120u8])).save(&input).unwrap();
     let s=ConversionSettings{format:OutputFormat::Avif,output_dir:Some(dir.join("out")),..Default::default()};
     let out=pipeline::convert(&input,&s,None).unwrap();
-    assert_eq!(decoder::dimensions(&out.output_path).unwrap(),(48,32));
-    assert_eq!(decoder::decode(&out.output_path).unwrap().width(),48);
-    let p=preview::render(&input,&s).unwrap();
-    assert!(p.compressed.is_some());
+    assert_eq!(dimensions(&out).unwrap(),(48,32));
+    assert_eq!(decoder::decode(&out).unwrap().width(),48);
     let _=std::fs::remove_dir_all(dir);
 }
 /// Manual benchmark: IMG_BENCH=<image> cargo test --release --test engine_tests bench_big -- --ignored --nocapture
@@ -54,9 +49,9 @@ use image_converter::domain::conversion::{ConversionSettings,OutputFormat};
             let s=ConversionSettings{format,compression:mode,output_dir:Some(out.clone()),..Default::default()};
             let t=std::time::Instant::now();
             let r=pipeline::convert(&input,&s,None).unwrap();
-            let dec=image_converter::engine::decoder::decode(&r.output_path).unwrap();
-            println!("{:?} {:?}: {:.1} MB -> {:.2} MB ({:.1}%) in {:.1}s, decodes {}x{}",format,mode,size,r.output_bytes as f64/1048576.0,
-                r.output_bytes as f64/1048576.0/size*100.0,t.elapsed().as_secs_f32(),dec.width(),dec.height());
+            let dec=decoder::decode(&r).unwrap();
+            println!("{:?} {:?}: {:.1} MB -> {:.2} MB ({:.1}%) in {:.1}s, decodes {}x{}",format,mode,size,len(&r) as f64/1048576.0,
+                len(&r) as f64/1048576.0/size*100.0,t.elapsed().as_secs_f32(),dec.width(),dec.height());
         }
     }
     let _=std::fs::remove_dir_all(out);
@@ -68,12 +63,12 @@ use image_converter::domain::conversion::{ConversionSettings,OutputFormat};
     ImageBuffer::from_fn(300,200,|x,y|Rgb([x as u8,y as u8,128u8])).save(&input).unwrap();
     for f in OutputFormat::ALL{
         let out=pipeline::convert(&input,&ConversionSettings{format:f,output_dir:Some(dir.join("out")),..Default::default()},None).unwrap();
-        let (w,h)=decoder::dimensions(&out.output_path).unwrap_or_else(|e|panic!("{f:?}: {e}"));
+        let (w,h)=dimensions(&out).unwrap_or_else(|e|panic!("{f:?}: {e}"));
         assert_eq!((w,h),if f==OutputFormat::Ico{(256,171)}else{(300,200)},"{f:?}");
         // every output can be fed back in, and `Same` keeps the format
-        let again=pipeline::convert(&out.output_path,&ConversionSettings{output_dir:Some(dir.join("again")),..Default::default()},None).unwrap();
-        assert_eq!(again.output_path.extension(),out.output_path.extension(),"{f:?}");
-        assert!(again.output_bytes<=out.output_bytes,"{f:?} grew when compressed in place");
+        let again=pipeline::convert(&out,&ConversionSettings{output_dir:Some(dir.join("again")),..Default::default()},None).unwrap();
+        assert_eq!(again.extension(),out.extension(),"{f:?}");
+        assert!(len(&again)<=len(&out),"{f:?} grew when compressed in place");
     }
     let _=std::fs::remove_dir_all(dir);
 }

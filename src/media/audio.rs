@@ -8,7 +8,6 @@ pub enum AudioFormat { Mp3, Wav }
 
 impl AudioFormat {
     pub fn ext(self) -> &'static str { match self { Self::Mp3 => "mp3", Self::Wav => "wav" } }
-    pub fn label(self) -> &'static str { match self { Self::Mp3 => "MP3", Self::Wav => "WAV" } }
     pub fn muxer(self) -> &'static str { self.ext() }
     /// The codec a valid output must carry.
     fn codec(self) -> &'static str { match self { Self::Mp3 => "mp3", Self::Wav => "pcm_s16le" } }

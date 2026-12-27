@@ -1,7 +1,7 @@
 //! Find and run FFmpeg (ROADMAP decision C). Gdra's own copy in `%LOCALAPPDATA%\Gdra\ffmpeg\bin` wins over
 //! one on `PATH`. Every run is an argument vector in a Job Object (SPEC §7), so cancel or a hang kills the child.
 use super::probe::{self, Probe};
-use std::{ffi::OsString, io::Read, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{ffi::OsString, io::Read, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tools { pub ffmpeg: PathBuf, pub ffprobe: PathBuf, pub source: Source }
@@ -16,15 +16,11 @@ pub fn own_dir() -> PathBuf {
 
 pub fn find() -> Option<Tools> { find_in(&own_dir(), &path_dirs()) }
 
-static CACHE: std::sync::Mutex<Option<Option<Tools>>> = std::sync::Mutex::new(None);
-
-/// `find` once, then reuse: it costs ~100-200 ms, too much per item of a batch.
+/// `find` once in the life of a worker: it costs ~100-200 ms, too much per item of a batch.
 pub fn cached() -> Option<Tools> {
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(find).clone()
+    static FOUND: std::sync::OnceLock<Option<Tools>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(find).clone()
 }
-
-/// Drops the cached result so the next `cached` searches again (after install or remove).
-pub fn forget() { *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 
 fn path_dirs() -> Vec<PathBuf> { std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default() }
 
@@ -47,20 +43,14 @@ pub fn find_in(own: &Path, path_dirs: &[PathBuf]) -> Option<Tools> {
 pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool) -> Result<String, String> {
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn().map_err(|e| format!("Cannot start {}: {e}", exe.display()))?;
     // 2 processes: Scoop/Chocolatey put a shim exe on PATH that spawns the real ffmpeg.
     // shortcut: the child runs briefly before it joins the job, so a shim that spawns at once may leave the real binary outside it; add a suspended start if that matters.
-    #[cfg(windows)]
-    let _job = match crate::security::sandbox::job::confine(&child, 1 << 30, 2) {
+    let job = match crate::security::sandbox::job::confine(&child, 1 << 30, 2) {
         Ok(j) => j,
         Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e); }
     };
-    // shortcut: no memory or process cap outside Windows (needs setrlimit via libc); timeout and cancel still apply.
     let drain = |p: Option<Box<dyn Read + Send>>, cap: usize, keep_end: bool| std::thread::spawn(move || {
         let (buf, over) = p.map_or((Vec::new(), false), |p| read_bounded(p, cap, keep_end));
         (String::from_utf8_lossy(&buf).into_owned(), over)
@@ -73,8 +63,7 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
             else if start.elapsed() > timeout { Some(format!("Timed out after {} s", timeout.as_secs_f64())) }
             else { None };
         if let Some(why) = stop {
-            #[cfg(windows)]
-            _job.kill_all();
+            job.kill_all();
             let _ = child.kill(); let _ = child.wait(); return Err(why);
         }
         match child.try_wait() {
@@ -141,14 +130,6 @@ pub fn probe_within(t: &Tools, input: &Path, timeout: Duration, cancel: &AtomicB
 mod tests {
     use super::*;
     use std::{ffi::OsString, path::PathBuf, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
-
-    #[test]
-    fn forget_then_cached_agrees_with_find() {
-        forget();
-        assert_eq!(cached(), find());
-        assert_eq!(cached(), find(), "second call reuses the stored result");
-        forget();
-    }
 
     /// The PATH dir that holds a working ffmpeg, found the same way `find` does (no env overrides).
     fn path_tools() -> Option<Tools> {
@@ -217,7 +198,6 @@ mod tests {
 
     /// Like a Chocolatey/Scoop shim: `cmd` starts the program that really holds the output file. Right after a cancel
     /// that file must be free to delete, or `output::Temp` leaves a `.gdra-*.tmp` behind (seen on CI).
-    #[cfg(windows)]
     #[test]
     fn cancel_frees_the_file_a_shims_child_holds() {
         let d = tmp("shim");

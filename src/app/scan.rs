@@ -87,7 +87,7 @@ impl Scan {
 
     /// Dangerous files the user must hear of. Only when the scan is over, so that there is one question for all.
     pub fn news(&self) -> Vec<&Entry> {
-        if self.run.is_some() { return Vec::new(); }
+        if self.is_running() { return Vec::new(); }
         let fresh: HashSet<&PathBuf> = self.fresh.iter().collect();
         self.entries.iter().filter(|e| fresh.contains(&e.stored)).collect()
     }
@@ -118,7 +118,7 @@ impl App {
     }
 
     fn start_scan(&mut self) {
-        if self.scan.run.is_some() {
+        if self.scan.is_running() {
             if !self.images.is_scanning() { self.scan.cancel(); } // the list was cleared
             return;
         }

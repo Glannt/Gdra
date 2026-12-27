@@ -164,6 +164,16 @@ fn blocklisted_hash_is_caught() {
     assert_verdict(&security::scan(&p, &opts), Verdict::Malicious, "blocklist");
 }
 
+/// What a scan of the page does with each file: dangerous ones go to quarantine.
+fn triage(files: &[PathBuf], store: &Path) -> (Vec<(PathBuf, Verdict)>, Vec<quarantine::Entry>) {
+    let (mut kept, mut moved) = (Vec::new(), Vec::new());
+    for f in files {
+        let report = security::scan(f, &Options::default());
+        if report.verdict == Verdict::Malicious { moved.push(quarantine::quarantine(f, &report, store).unwrap()); } else { kept.push((f.clone(), report.verdict)); }
+    }
+    (kept, moved)
+}
+
 #[test]
 fn triage_quarantines_and_restores() {
     let d = workdir("triage");
@@ -174,10 +184,10 @@ fn triage_quarantines_and_restores() {
     std::fs::write(&odd, encoded(ImageFormat::Png)).unwrap();
     let files = vec![good, evil.clone(), odd.clone()];
     let qdir = d.join("quarantine");
-    let (kept, moved) = security::triage(files, &Options::default(), &qdir);
+    let (kept, moved) = triage(&files, &qdir);
 
     assert_eq!(kept.len(), 2);
-    assert_eq!(kept.iter().find(|f| f.0 == odd).unwrap().1.verdict, Verdict::Suspicious);
+    assert_eq!(kept.iter().find(|f| f.0 == odd).unwrap().1, Verdict::Suspicious);
     assert_eq!(moved.len(), 1);
     assert!(!evil.exists(), "malicious file must leave its folder");
     let listed = quarantine::list(&qdir);
@@ -194,7 +204,7 @@ fn triage_quarantines_and_restores() {
     assert_eq!(std::fs::read(&evil).unwrap(), evil_bytes, "restore must give back the exact bytes");
     assert!(quarantine::list(&qdir).is_empty());
 
-    let (_, moved) = security::triage(vec![evil.clone()], &Options::default(), &qdir);
+    let (_, moved) = triage(std::slice::from_ref(&evil), &qdir);
     quarantine::delete(&moved[0]).unwrap();
     assert!(!evil.exists() && std::fs::read_dir(&qdir).unwrap().next().is_none(), "deleted for good, with its record");
     assert!(quarantine::delete(&moved[0]).is_err());
@@ -211,9 +221,9 @@ fn compressing_a_suspicious_file_never_copies_its_payload() {
     std::fs::write(&input, [encoded(ImageFormat::Png), junk].concat()).unwrap();
     assert_eq!(security::scan(&input, &Options::default()).verdict, Verdict::Suspicious);
     let out = pipeline::convert(&input, &ConversionSettings { output_dir: Some(d.join("out")), ..Default::default() }, None).unwrap();
-    let bytes = std::fs::read(&out.output_path).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
     assert!(memchr::memmem::find(&bytes, MARK.as_bytes()).is_none(), "output must be rebuilt from pixels only");
-    assert_eq!(security::scan(&out.output_path, &Options::default()).verdict, Verdict::Clean);
+    assert_eq!(security::scan(&out, &Options::default()).verdict, Verdict::Clean);
 }
 
 /// Needs Windows Defender; run with `cargo test -- --ignored defender`. Uses a clean image, so it only
@@ -457,13 +467,12 @@ fn archive_disguised_as_phone_preview_is_caught() {
 
 #[test]
 fn csv_report_defuses_formula_file_names() {
-    let evil = PathBuf::from("=HYPERLINK(\"http://x\",\"open\").png");
-    let csv = security::report_csv(&[(evil, None)], &[]);
+    let evil = ["=HYPERLINK(\"http://x\",\"open\").png", "", "", "", ""].map(String::from);
+    let csv = security::csv(std::iter::once(evil), &[]);
     let line = csv.lines().nth(1).unwrap();
     assert!(line.starts_with("\"'=HYPERLINK(\"\"http://x\"\",\"\"open\"\").png\""), "{line}");
 }
 
-#[cfg(windows)]
 #[test]
 fn executable_in_alternate_data_stream_is_caught() {
     // NTFS lets a file carry hidden named streams; `photo.png:run.exe` is invisible in Explorer.
