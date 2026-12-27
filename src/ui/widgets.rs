@@ -1,10 +1,11 @@
 //! The controls of the design. Each takes its box and answers what the user did; none keeps state of its own.
 use super::{
-    canvas::{Color, Pixels, Pt, Rect},
+    canvas::{Color, Pt, Rect},
     core::{Id, Key, Response, Role, Ui, visible_rows},
     text::{Align, Overflow, Style},
     theme::Theme,
 };
+use crate::domain::pixels::Pixels;
 
 /// Code points of Segoe Fluent Icons, the same in Segoe MDL2 Assets.
 pub mod icon {
@@ -525,14 +526,15 @@ pub fn info_bar(ui: &mut Ui, id: Id, text: &str, button_label: &str, error: bool
 /// Two pictures of one image over each other with a divider at `split` (0 to 1) of the box; the answer is where the user
 /// moved it. Each has a badge in its lower corner. Without a second picture the first fills the box.
 pub fn compare(ui: &mut Ui, id: Id, r: Rect, before: (&Pixels, &str), after: Option<(&Pixels, &str)>, split: f32) -> f32 {
+    let size = |p: &Pixels| (p.width() as f32, p.height() as f32);
     let u = ui.node(id, r, if after.is_some() { Role::Slider } else { Role::Image }, ui.lang.tr("Compare", "So sánh"), before.1);
     ui.tag((split.to_bits(), after.map(|a| a.1)));
     let t = ui.theme;
     let x = if after.is_some() { r.x + r.w * split } else { r.right() };
     if let Some(c) = ui.canvas() {
-        c.image(before.0, fit(before.0.size(), r), r.cut_right(r.right() - x));
+        c.image(before.0, fit(size(before.0), r), r.cut_right(r.right() - x));
         if let Some((img, _)) = after {
-            c.image(img, fit(img.size(), r), r.cut_left(x - r.x));
+            c.image(img, fit(size(img), r), r.cut_left(x - r.x));
             const WHITE: Color = Color::new(0xFFFFFF, 100);
             c.fill(Rect::new(x - 1.0, r.y, 2.0, r.h), 0.0, WHITE);
             c.dot(Pt { x, y: r.y + r.h / 2.0 }, 28.0, WHITE);

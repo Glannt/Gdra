@@ -3,9 +3,10 @@
 pub mod batch;
 mod clipboard;
 mod dialog;
+mod preview;
 
 use crate::{domain::{output::Replace, reason::Reason, undo::{self, Undo}}, ipc::{self, FromWorker, Task, ToWorker, MAX_ITEMS}, media::info};
-use std::{io::{self, Read, Write}, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
+use std::{io::{self, Read, Write}, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}};
 
 pub const ARG: &str = "--worker";
 /// Exit codes: a panic (as in the scan worker), and input or output that broke off.
@@ -19,8 +20,10 @@ pub fn main() -> i32 {
     let Ok(Some(Input { task, items, replace, undo })) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
+    let (ask, asked) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = io::stdin().read(&mut [0]); // nothing more is sent, so this ends when the resident closes the pipe or dies
+        // Only a preview is sent more, so for the others this ends when the resident closes the pipe or dies.
+        while let Ok(Some(ToWorker::Settings(s))) = ToWorker::read(&mut io::stdin()) { if ask.send(s).is_err() { break; } }
         stop.store(true, Ordering::Relaxed);
     });
     let out = Mutex::new(io::stdout());
@@ -41,6 +44,10 @@ pub fn main() -> i32 {
             Some(Err(detail)) => send(FromWorker::Failed { item: 0, reason: Reason::Other, detail }),
             None => {} // nothing on it that can be a file
         },
+        Task::Preview(path, area) => {
+            batch::set_threads();
+            preview::run(&path, area, &asked, &send);
+        }
         Task::Undo => for (i, u) in undo.iter().enumerate() {
             send(match undo::apply(u) {
                 Ok(()) => FromWorker::Done { item: i as u32, output: u.output().into() },

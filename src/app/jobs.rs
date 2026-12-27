@@ -37,6 +37,8 @@ pub struct Job {
     pub items: Vec<ItemResult>,
     /// The file that was started last.
     pub current: Option<PathBuf>,
+    /// Files that were started; one that is tried again counts again.
+    pub started: usize,
     pub undo: Vec<Undo>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
@@ -54,7 +56,7 @@ pub enum News { Ended(u64), Undone(Undone) }
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, undo: Vec::new(), finished: None, undone: Taken::No, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
@@ -139,7 +141,7 @@ impl Jobs {
             let running = self.running.as_ref().map(|r| r.0);
             let job = self.list.iter_mut().find(|j| Some(j.id) == running);
             match (event, job, running) {
-                (Event::Started(file), Some(j), _) => j.current = Some(file),
+                (Event::Started(file), Some(j), _) => (j.current, j.started) = (Some(file), j.started + 1),
                 (Event::Item(result, undo), Some(j), _) => { j.items.push(result); j.undo.extend(undo); }
                 (Event::Ended, _, Some(id)) => { self.running = None; self.finish(id); news.push(News::Ended(id)); self.start_next(); }
                 (Event::Undo(id, answer), ..) => news.extend(self.undo_answer(id, answer).map(News::Undone)),

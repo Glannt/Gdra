@@ -1,5 +1,6 @@
 //! Shapes, text and pictures in one band of a window's bitmap. Coordinates are DIPs of the window; the canvas knows the
 //! monitor's scale and puts every edge on a whole pixel.
+use crate::domain::pixels::Pixels;
 use super::text::{Align, Overflow, Style, Target, TextEngine, weights};
 use std::ops::Range;
 use tiny_skia::{FillRule, FilterQuality, Paint, Path, PathBuilder, Pattern, PixmapMut, PixmapRef, SpreadMode, Transform};
@@ -76,17 +77,6 @@ impl Color {
 pub struct Radius { pub top: f32, pub bottom: f32 }
 impl From<f32> for Radius { fn from(r: f32) -> Self { Self { top: r, bottom: r } } }
 
-/// A picture: premultiplied BGRA rows without padding.
-pub struct Pixels { width: u32, height: u32, data: Vec<u8> }
-
-impl Pixels {
-    /// `None` when `data` is too short for the size.
-    pub fn new(width: u32, height: u32, data: Vec<u8>) -> Option<Self> {
-        PixmapRef::from_bytes(&data, width, height)?;
-        Some(Self { width, height, data })
-    }
-    pub fn size(&self) -> (f32, f32) { (self.width as f32, self.height as f32) }
-}
 
 pub struct Canvas<'a> {
     /// `width` pixels per row; the first pixel is `origin` of the window.
@@ -204,8 +194,8 @@ impl<'a> Canvas<'a> {
     /// The picture stretched over `dst`, but only the part inside `clip`.
     pub fn image(&mut self, img: &Pixels, dst: Rect, clip: Rect) {
         let (Some(to), Some(part)) = (self.snap(dst), self.snap(dst.intersect(clip)).and_then(skia)) else { return };
-        let Some(source) = PixmapRef::from_bytes(&img.data, img.width, img.height) else { return };
-        let fit = Transform::from_row(to.w / img.width as f32, 0.0, 0.0, to.h / img.height as f32, to.x, to.y);
+        let Some(source) = PixmapRef::from_bytes(img.data(), img.width(), img.height()) else { return };
+        let fit = Transform::from_row(to.w / img.width() as f32, 0.0, 0.0, to.h / img.height() as f32, to.x, to.y);
         let shader = Pattern::new(source, SpreadMode::Pad, FilterQuality::Bilinear, 1.0, fit);
         if let Some((mut px, t)) = self.target() { px.fill_rect(part, &Paint { shader, ..Paint::default() }, t, None); }
     }

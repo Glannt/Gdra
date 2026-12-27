@@ -18,10 +18,7 @@ pub fn run(work: &Work, items: &[Item], replace: Option<&Replace>, cancel: &Atom
         send(FromWorker::Started(0));
         return answer(0, archive::zip(items));
     }
-    // Half of the logical cores, shared by the files and by the AVIF encoder inside one file.
-    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2));
-    // Deep stacks: while a thread waits for its part of an AVIF it may take the next file.
-    let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(8 << 20).build_global();
+    let threads = set_threads();
     // The job object allows 8 processes, and an FFmpeg behind a shim takes 2.
     let limit = if matches!(work, Work::Op { op: Op::Audio(_), .. }) { threads.min(3) } else { threads };
     let budget = (512 * MB).min(ram().1 / 4);
@@ -59,6 +56,14 @@ pub fn run(work: &Work, items: &[Item], replace: Option<&Replace>, cancel: &Atom
             ended.notify_one();
         });
     });
+}
+
+/// Half of the logical cores, shared by the files and by the AVIF encoder inside one file.
+pub fn set_threads() -> usize {
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2));
+    // Deep stacks: while a thread waits for its part of an AVIF it may take the next file.
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(8 << 20).build_global();
+    threads
 }
 
 /// Files being worked on and the memory they were given.

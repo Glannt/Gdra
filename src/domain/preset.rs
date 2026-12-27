@@ -7,7 +7,7 @@ pub struct Preset { pub name: String, pub compression: Compression, pub quality:
 
 impl Preset {
     /// A typed name without the characters that separate fields and lines.
-    pub fn clean_name(name: &str) -> String { name.trim().replace(['|', '\n', '\r'], " ") }
+    pub fn clean_name(name: &str) -> String { name.replace(['|', '\n', '\r'], " ").trim().into() }
 
     /// One line: `name|mode|quality|w|h` (mode: b, s or a size in KB; w = h = 0 means no resize).
     fn line(&self) -> String {

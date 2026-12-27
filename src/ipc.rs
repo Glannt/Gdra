@@ -1,10 +1,16 @@
 //! Messages between Gdra and its workers, over the worker's stdin and stdout. A frame is `u32 length | u8 tag | payload`
 //! (little endian, the length counts the tag). A worker may have been taken over by a hostile file, so every length is
 //! checked before memory is reserved, and anything odd is an error, never a panic.
-use crate::domain::{context::{FileKind, Item}, conversion::{Compression, ConversionSettings, OutputFormat}, reason::Reason, registry::{self, EditParams, Op}, undo::Undo};
+use crate::domain::{context::{FileKind, Item}, conversion::{Compression, ConversionSettings, OutputFormat}, pixels::Pixels, reason::Reason, registry::{self, EditParams, Op}, undo::Undo};
 use std::{ffi::OsString, io::{self, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 
 const MAX_FRAME: usize = 128 << 10;
+/// The same for a picture: 1920 x 1080 and a little.
+const MAX_PICTURE: usize = 9 << 20;
+/// Tag of the only message that may be so large.
+const PICTURE: u8 = 7;
+/// Longest side of a preview; with the shapes a preview has it fits in a frame.
+pub const MAX_AREA: (u32, u32) = (1920, 1080);
 /// Characters kept of one text, such as an error detail or a metadata value.
 const MAX_TEXT: usize = 500;
 /// Files in one job.
@@ -20,6 +26,8 @@ pub enum Task {
     Clipboard(PathBuf),
     /// Takes back what follows as `ToWorker::Undo`.
     Undo,
+    /// Shows this file as it is and as each `ToWorker::Settings` makes it, in pictures of at most this size.
+    Preview(PathBuf, (u32, u32)),
 }
 
 /// What a batch does to its files.
@@ -59,6 +67,19 @@ pub enum ToWorker {
     Undo(Undo),
     /// No more input: start. From now on the end of stdin means "cancel".
     Go,
+    /// For a preview, after `Go`.
+    Settings(ConversionSettings),
+}
+
+/// The original of a preview or its result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub result: bool,
+    /// Of the whole image, of which `pixels` is a small copy.
+    pub size: (u32, u32),
+    /// Of the file.
+    pub bytes: u64,
+    pub pixels: Pixels,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,9 +92,13 @@ pub enum FromWorker {
     Field([String; 3]),
     Picked(PathBuf),
     End,
+    Picture(Picture),
 }
 
 struct Out(Vec<u8>);
+
+/// Most bytes in a frame with this tag.
+fn most(tag: u8) -> usize { if tag == PICTURE { MAX_PICTURE } else { MAX_FRAME } }
 
 impl Out {
     fn u8(&mut self, v: u8) { self.0.push(v); }
@@ -96,11 +121,11 @@ impl Out {
         self.u8(v.is_some() as u8);
         if let Some(v) = v { put(self, v); }
     }
-    fn send(&self, w: &mut dyn Write) -> io::Result<()> {
-        if self.0.len() - 4 > MAX_FRAME { return Err(io::ErrorKind::InvalidInput.into()); }
-        let mut frame = (self.0.len() as u32 - 4).to_le_bytes().to_vec();
-        frame.extend(&self.0[4..]);
-        w.write_all(&frame)
+    fn send(mut self, w: &mut dyn Write) -> io::Result<()> {
+        let len = self.0.len() - 4;
+        if len > most(self.0[4]) { return Err(io::ErrorKind::InvalidInput.into()); }
+        self.0[..4].copy_from_slice(&(len as u32).to_le_bytes());
+        w.write_all(&self.0)
     }
 }
 
@@ -138,11 +163,14 @@ fn receive<T>(r: &mut impl Read, parse: impl FnOnce(u8, &mut In) -> Option<T>) -
     r.read_exact(&mut len[1..])?;
     let len = u32::from_le_bytes(len) as usize;
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
-    if len == 0 || len > MAX_FRAME { return Err(bad()); }
-    let mut frame = vec![0; len];
+    if len == 0 || len > MAX_PICTURE { return Err(bad()); }
+    let mut tag = [0];
+    r.read_exact(&mut tag)?;
+    if len > most(tag[0]) { return Err(bad()); }
+    let mut frame = vec![0; len - 1];
     r.read_exact(&mut frame)?;
-    let mut payload = In(&frame[1..]);
-    let message = parse(frame[0], &mut payload).filter(|_| payload.0.is_empty());
+    let mut payload = In(&frame);
+    let message = parse(tag[0], &mut payload).filter(|_| payload.0.is_empty());
     message.map(Some).ok_or_else(bad)
 }
 
@@ -173,6 +201,8 @@ impl ToWorker {
             Self::Go => frame(7),
             Self::Task(Task::Clipboard(folder)) => { let mut o = frame(8); o.path(folder); o }
             Self::Task(Task::Undo) => frame(9),
+            Self::Task(Task::Preview(p, area)) => { let mut o = frame(11); o.path(p); o.u32(area.0); o.u32(area.1); o }
+            Self::Settings(s) => { let mut o = frame(12); put_settings(&mut o, s); o }
             Self::Undo(u) => {
                 let mut o = frame(10);
                 let (from, path, size, modified) = match u { Undo::Created { path, size, modified } => (None, path, size, modified), Undo::Moved { from, to, size, modified } => (Some(from), to, size, modified) };
@@ -207,6 +237,8 @@ impl ToWorker {
                 let modified = i.some(In::u64)?.map(|t| SystemTime::UNIX_EPOCH + Duration::from_nanos(t));
                 Self::Undo(match from { Some(from) => Undo::Moved { from, to: path, size, modified }, None => Undo::Created { path, size, modified } })
             }
+            11 => Self::Task(Task::Preview(i.path()?, (i.u32()?, i.u32()?))),
+            12 => Self::Settings(get_settings(i)?),
             _ => return None,
         }))
     }
@@ -221,6 +253,16 @@ impl FromWorker {
             Self::Field(f) => { let mut o = frame(4); for s in f { o.text(s); } o }
             Self::Picked(p) => { let mut o = frame(5); o.path(p); o }
             Self::End => frame(6),
+            Self::Picture(p) => {
+                let mut o = frame(PICTURE);
+                o.0.reserve(p.pixels.data().len() + 25);
+                o.u8(p.result as u8);
+                for v in [p.size.0, p.size.1] { o.u32(v); }
+                o.u64(p.bytes);
+                for v in [p.pixels.width(), p.pixels.height()] { o.u32(v); }
+                o.0.extend(p.pixels.data());
+                o
+            }
         };
         o.send(w)
     }
@@ -233,6 +275,8 @@ impl FromWorker {
             4 => Self::Field([i.text()?, i.text()?, i.text()?]),
             5 => Self::Picked(i.path()?),
             6 => Self::End,
+            PICTURE => Self::Picture(Picture { result: i.flag()?, size: (i.u32()?, i.u32()?), bytes: i.u64()?,
+                pixels: { let (w, h) = (i.u32()?, i.u32()?); Pixels::new(w, h, i.take(i.0.len())?.to_vec())? } }),
             _ => return None,
         }))
     }
@@ -289,10 +333,12 @@ mod tests {
             ToWorker::Task(Task::Info(odd.clone())), ToWorker::Task(Task::Pick(Pick { folder: true, title: "Chọn".into(), owner: u64::MAX })),
             ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go,
             ToWorker::Task(Task::Clipboard(odd.clone())), ToWorker::Task(Task::Undo),
+            ToWorker::Task(Task::Preview(odd.clone(), (460, 195))), ToWorker::Settings(ConversionSettings { format: OutputFormat::Avif, max_height: Some(9), ..Default::default() }),
             ToWorker::Undo(Undo::Created { path: odd.clone(), size: u64::MAX, modified: None }),
             ToWorker::Undo(Undo::Moved { from: odd.clone(), to: "D:\\đích\\a".into(), size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(1_790_000_000_123_456_700)) })]);
         let from = vec![FromWorker::Started(u32::MAX), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Other, detail: "ổ đĩa đầy".into() },
-            FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd), FromWorker::End];
+            FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd), FromWorker::End,
+            FromWorker::Picture(Picture { result: true, size: (4000, 3000), bytes: 1 << 40, pixels: Pixels::new(3, 2, vec![7; 24]).unwrap() })];
         (to, from)
     }
 
@@ -324,7 +370,19 @@ mod tests {
     /// A reader that fails the test when more is asked for than a frame may hold.
     struct Bounded<'a>(&'a [u8]);
     impl Read for Bounded<'_> {
-        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { assert!(b.len() <= MAX_FRAME, "{} bytes reserved", b.len()); self.0.read(b) }
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { assert!(b.len() <= MAX_PICTURE, "{} bytes reserved", b.len()); self.0.read(b) }
+    }
+
+    #[test]
+    fn a_picture_is_the_only_large_frame_and_must_be_whole() {
+        let (w, h) = MAX_AREA;
+        let picture = |w: u32, h: u32, len: usize| [&[1][..], &[0; 16], &w.to_le_bytes(), &h.to_le_bytes(), &vec![0; len]].concat();
+        let read = |tag: u8, payload: &[u8]| FromWorker::read(&mut Bounded(&[&(payload.len() as u32 + 1).to_le_bytes()[..], &[tag], payload].concat())).map_err(|e| e.kind());
+        let largest = picture(w, h, (w * h * 4) as usize);
+        assert!(matches!(read(PICTURE, &largest), Ok(Some(FromWorker::Picture(p))) if (p.pixels.width(), p.pixels.height()) == MAX_AREA));
+        assert_eq!(read(2, &largest), Err(io::ErrorKind::InvalidData), "refused before anything is reserved");
+        for bad in [picture(2, 2, 15), picture(2, 2, 17), picture(0, 0, 0), picture(u32::MAX, u32::MAX, 4), picture(1, 1, 4)[..22].to_vec()] { assert_eq!(read(PICTURE, &bad), Err(io::ErrorKind::InvalidData)); }
+        assert_eq!(read(PICTURE, &[&picture(1, 1, 0)[..], &[9, 9, 9, 0]].concat()), Err(io::ErrorKind::InvalidData), "colours above their alpha");
     }
 
     #[test]
@@ -332,7 +390,7 @@ mod tests {
         let read = |b: &[u8]| FromWorker::read(&mut Bounded(b)).map_err(|e| e.kind());
         let frame = |tag: u8, payload: &[u8]| [&(payload.len() as u32 + 1).to_le_bytes()[..], &[tag], payload].concat();
         assert_eq!(read(&[0xFF; 5]), Err(io::ErrorKind::InvalidData), "4 GB");
-        assert_eq!(read(&(MAX_FRAME as u32 + 1).to_le_bytes()), Err(io::ErrorKind::InvalidData));
+        assert_eq!(read(&(MAX_PICTURE as u32 + 1).to_le_bytes()), Err(io::ErrorKind::InvalidData));
         assert_eq!(read(&[0; 4]), Err(io::ErrorKind::InvalidData), "no tag");
         assert_eq!(read(&[9, 0]), Err(io::ErrorKind::UnexpectedEof), "cut off");
         for (tag, payload) in [(0, &b""[..]), (99, b""), (1, b"abc"), (6, b"x"), (3, b"\0\0\0\0\xFF\0\0\0\0"), (5, b"\0\0\0\0"), (5, b"\x01\0\0\0\0\0"),

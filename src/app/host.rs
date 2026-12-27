@@ -1,9 +1,9 @@
 //! Runs worker processes for the resident: starts one, feeds it, follows its answers, stops it when asked or when it
 //! hangs, and goes on in a new one when a file brings it down. One thread per task drives this, so nothing here blocks
 //! a window. Nothing a worker says is trusted.
-use crate::{domain::{context::Item, output::{remove_any, temp_prefix}, reason::Reason}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}, security::sandbox::job::{self, ram}, worker};
+use crate::{domain::{context::Item, conversion::ConversionSettings, output::{remove_any, temp_prefix}, reason::Reason}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}, security::sandbox::job::{self, ram}, worker};
 use std::{collections::{HashSet, VecDeque}, io::{self, BufReader, BufWriter, ErrorKind, Write}, os::windows::process::CommandExt, path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio}, sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+    process::{ChildStdin, Command, Stdio}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}, mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender}}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
 /// A cancelled worker may finish what it is doing for this long, then it is ended.
 const GRACE: Duration = Duration::from_millis(800);
@@ -11,10 +11,14 @@ const GRACE: Duration = Duration::from_millis(800);
 pub const SILENCE: Duration = Duration::from_secs(600);
 /// File information; FFprobe itself gets 10 s.
 const INFO_SILENCE: Duration = Duration::from_secs(12);
+/// One encode of a preview, at the slowest settings of a large image.
+const PREVIEW_SILENCE: Duration = Duration::from_secs(120);
 const STACK: usize = 256 << 10;
 
 enum Signal {
     Cancel,
+    /// For the worker, which has its input already.
+    Say(ToWorker),
     /// The worker has all its input. Dropping this pipe tells it to stop.
     Fed(ChildStdin),
     Frame(FromWorker),
@@ -33,7 +37,7 @@ impl Handle {
     fn start(run: impl FnOnce(Line) + Send + 'static) -> io::Result<Self> {
         let (signals, rx) = sync_channel(256);
         let tx = signals.clone();
-        let thread = thread::Builder::new().stack_size(STACK).spawn(move || run(Line { tx, rx, cancelled: false }))?;
+        let thread = thread::Builder::new().stack_size(STACK).spawn(move || run(Line { tx, rx, cancelled: false, grace: GRACE }))?;
         Ok(Self { signals, thread })
     }
 }
@@ -42,7 +46,7 @@ impl Handle {
 enum Exit { Finished, Crashed, BadFrame, Silent, NotStarted(String) }
 
 /// The signals of one task, for all the workers it needs.
-struct Line { tx: SyncSender<Signal>, rx: Receiver<Signal>, cancelled: bool }
+struct Line { tx: SyncSender<Signal>, rx: Receiver<Signal>, cancelled: bool, /** How long a cancelled worker may go on. */ grace: Duration }
 
 impl Line {
     /// One worker from start to end; also returns its process id. `take` gets each answer and refuses impossible ones.
@@ -86,7 +90,7 @@ impl Line {
     fn follow(&mut self, job: &job::Job, silence: Option<Duration>, take: &mut dyn FnMut(FromWorker) -> bool) -> Exit {
         let after = |d: Duration| Some(Instant::now() + d);
         let mut input = None;
-        let mut deadline = if self.cancelled { after(GRACE) } else { silence.and_then(after) };
+        let mut deadline = if self.cancelled { after(self.grace) } else { silence.and_then(after) };
         let mut exit = None;
         loop {
             let signal = match deadline {
@@ -95,7 +99,12 @@ impl Line {
             };
             match signal {
                 Ok(Signal::Cancel) if self.cancelled => {}
-                Ok(Signal::Cancel) => { self.cancelled = true; input = None; if exit.is_none() { deadline = after(GRACE); } }
+                Ok(Signal::Cancel) => { self.cancelled = true; input = None; if exit.is_none() { deadline = after(self.grace); } }
+                Ok(Signal::Say(m)) => if let Some(pipe) = &mut input {
+                    // Never blocks: it is small, and the worker reads at once. One that has just ended is seen below.
+                    let _ = m.write(pipe);
+                    if exit.is_none() { deadline = silence.and_then(after); }
+                },
                 Ok(Signal::Fed(pipe)) => if !self.cancelled { input = Some(pipe); },
                 Ok(Signal::Frame(_)) if matches!(exit, Some(Exit::Finished | Exit::BadFrame)) => {}
                 Ok(Signal::Frame(FromWorker::End)) => { exit = Some(Exit::Finished); input = None; deadline = after(GRACE); }
@@ -202,7 +211,56 @@ impl Batch {
     }
 }
 
-/// Runs any task but a batch: `input` follows the task, `each` gets the answers as they come, `done` whether all came.
+/// A worker that shows one file with the settings it is told.
+pub struct Preview { handle: Handle, /** Answers it still may give. */ due: Arc<AtomicU32> }
+
+impl Preview {
+    /// `each` gets the original, then one picture or `Failed` for these settings and for each `ask`. The worker goes by itself after some idle seconds; `done` runs last.
+    pub fn start(exe: PathBuf, path: PathBuf, area: (u32, u32), settings: ConversionSettings, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Self> {
+        let due = Arc::new(AtomicU32::new(2));
+        let left = due.clone();
+        let handle = Handle::start(move |mut line| {
+            line.grace = Duration::ZERO; // it writes no file, and its result is of no use
+            let feed = |w: &mut dyn Write| {
+                ToWorker::Task(Task::Preview(path, area)).write(w)?;
+                ToWorker::Go.write(w)?;
+                ToWorker::Settings(settings).write(w)
+            };
+            let (exit, _) = line.session(&exe, Some(PREVIEW_SILENCE), feed, |m| {
+                let fits = match &m {
+                    FromWorker::Picture(p) => p.pixels.width() <= area.0 && p.pixels.height() <= area.1,
+                    FromWorker::Failed { .. } => true,
+                    _ => false,
+                };
+                let fits = fits && left.try_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok();
+                if fits { each(m); }
+                fits
+            });
+            done(outcome(exit, line.cancelled));
+        })?;
+        Ok(Self { handle, due })
+    }
+
+    /// Only when the last answer is there.
+    pub fn ask(&self, settings: ConversionSettings) {
+        self.due.fetch_add(1, Relaxed);
+        let _ = self.handle.signals.send(Signal::Say(ToWorker::Settings(settings)));
+    }
+    /// Ends the worker at once.
+    pub fn cancel(&self) { self.handle.cancel(); }
+}
+
+fn outcome(exit: Exit, cancelled: bool) -> Result<(), Reason> {
+    match exit {
+        Exit::Finished => Ok(()),
+        _ if cancelled => Err(Reason::Cancelled),
+        Exit::Silent => Err(Reason::TookTooLong),
+        Exit::Crashed => Err(Reason::Crashed),
+        Exit::BadFrame | Exit::NotStarted(_) => Err(Reason::Internal),
+    }
+}
+
+/// Runs any other task: `input` follows the task, `each` gets the answers as they come, `done` whether all came.
 pub fn ask(exe: PathBuf, task: Task, input: Vec<ToWorker>, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Handle> {
     Handle::start(move |mut line| {
         let silence = matches!(task, Task::Info(_)).then_some(INFO_SILENCE); // a dialog waits for the user, the others for the disk
@@ -215,12 +273,6 @@ pub fn ask(exe: PathBuf, task: Task, input: Vec<ToWorker>, mut each: impl FnMut(
             if fits { each(m); }
             fits
         });
-        done(match exit {
-            Exit::Finished => Ok(()),
-            _ if line.cancelled => Err(Reason::Cancelled),
-            Exit::Silent => Err(Reason::TookTooLong),
-            Exit::Crashed => Err(Reason::Crashed),
-            Exit::BadFrame | Exit::NotStarted(_) => Err(Reason::Internal),
-        });
+        done(outcome(exit, line.cancelled));
     })
 }

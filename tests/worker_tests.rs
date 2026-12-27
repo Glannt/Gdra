@@ -1,6 +1,6 @@
 //! The job pipeline as the resident uses it: real worker processes (`gdra --worker`, no window), started through `app`.
 //! Faults come from files named crash, panic, garbage or hang (debug builds, see `worker::batch`).
-use image_converter::{app::{App, history::History, host, jobs::{Job, Jobs, News, Status, Taken}},
+use image_converter::{app::{App, history::History, host, images::State, jobs::{Job, Jobs, News, Status, Taken}, preview::{Preview, Request}},
     domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, reason::Reason, registry::{self, Op}},
     ipc::{FromWorker, Task, Work}};
 use std::{collections::HashSet, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, mpsc}, time::{Duration, Instant}};
@@ -331,4 +331,118 @@ fn measure() {
     wait(&mut j, id);
     println!("AVIF cancelled in {:?}", t.elapsed());
     assert!(no_temp_in(&d));
+}
+
+// ---- the preview
+
+fn preview() -> Preview { Preview::new(gdra(), Arc::new(|| {})) }
+fn until(p: &mut Preview, what: &str, mut f: impl FnMut(&Preview) -> bool) {
+    let t = Instant::now();
+    while !f(p) {
+        p.poll();
+        assert!(t.elapsed() < Duration::from_secs(30), "waited for {what}: {:?}", p.error);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+fn request(path: &Path, quality: u8, area: (u32, u32)) -> Request {
+    Request { path: path.into(), settings: ConversionSettings { format: OutputFormat::WebP, quality, ..Default::default() }, area }
+}
+
+#[test]
+fn a_preview_shows_what_the_job_makes_and_writes_nothing() {
+    let d = dir("preview");
+    let file = picture(&d.join("a.png"), 3);
+    let mut p = preview();
+    let r = request(&file, 60, (32, 100));
+    p.show(r.clone());
+    assert!(p.is_busy());
+    until(&mut p, "the result", |p| !p.is_busy());
+    let s = p.shown.as_ref().unwrap();
+    assert_eq!((s.original.size, s.original.pixels.width(), s.original.pixels.height()), ((64, 48), 32, 24));
+    let result = &s.result.as_ref().unwrap().1;
+    assert_eq!((result.size, result.pixels.width()), ((64, 48), 32));
+    assert_eq!(names(&d).len(), 1);
+    let sizes = p.sizes(&file, &r.settings).unwrap();
+    let mut j = jobs(&d);
+    let id = run(&mut j, Work::Images { settings: r.settings.clone(), replace: false }, std::slice::from_ref(&file));
+    let made = result_file(wait(&mut j, id), &file);
+    assert_eq!(sizes, (std::fs::metadata(&file).unwrap().len(), std::fs::metadata(made).unwrap().len()), "the same encoder");
+    assert_eq!(p.sizes(&file, &ConversionSettings { quality: 61, ..r.settings.clone() }), None, "other settings");
+    p.clear();
+    assert!(p.shown.is_none() && !p.is_busy());
+}
+fn result_file(job: &Job, input: &Path) -> PathBuf { result(job, input).clone().unwrap() }
+
+#[test]
+fn only_the_last_wish_is_answered_and_an_idle_worker_is_used_again() {
+    let d = dir("wishes");
+    let (a, b) = (picture(&d.join("a.png"), 3), picture(&d.join("b.png"), 90));
+    let mut p = preview();
+    for q in 1..=9 { p.show(request(&a, q * 10, (64, 64))); p.poll(); }
+    until(&mut p, "the last", |p| !p.is_busy());
+    assert!(p.sizes(&a, &request(&a, 90, (0, 0)).settings).is_some() && p.error.is_none());
+    // Idle: the next one is asked of the same worker, and after its 3 seconds of a new one.
+    for wait in [0, 3100] {
+        std::thread::sleep(Duration::from_millis(wait));
+        p.show(request(&a, 20 + (wait / 100) as u8, (64, 64)));
+        assert!(p.shown.is_some(), "the old picture stays");
+        until(&mut p, "again", |p| !p.is_busy());
+        assert!(p.sizes(&a, &request(&a, 20 + (wait / 100) as u8, (0, 0)).settings).is_some(), "{:?}", p.error);
+    }
+    p.show(request(&b, 50, (64, 64)));
+    until(&mut p, "the other file", |p| !p.is_busy());
+    assert_eq!(p.shown.as_ref().unwrap().path, b);
+}
+
+#[test]
+fn a_file_without_a_preview_says_why() {
+    let d = dir("no-preview");
+    let (good, bad) = (picture(&d.join("a.png"), 3), d.join("bad.png"));
+    std::fs::write(&bad, b"not a picture").unwrap();
+    let mut p = preview();
+    p.show(request(&good, 50, (64, 64)));
+    until(&mut p, "the good one", |p| !p.is_busy());
+    p.show(request(&bad, 50, (64, 64)));
+    until(&mut p, "the reason", |p| !p.is_busy());
+    assert!(p.error.is_some() && p.shown.is_none(), "and no picture of another file");
+    p.show(request(&good, 50, (64, 64)));
+    assert_eq!(p.error, None);
+    until(&mut p, "the good one again", |p| p.shown.as_ref().is_some_and(|s| s.result.is_some()));
+}
+
+#[test]
+fn the_page_runs_its_list_as_a_job() {
+    let d = dir("page");
+    let mut files = pictures(&d, &["a.png", "b.png", "c.png"]);
+    std::fs::write(d.join("bad.png"), b"not a picture").unwrap();
+    files.insert(1, d.join("bad.png"));
+    let mut a = App::open(&d.root.join("data"), gdra(), Arc::new(|| {}));
+    a.images.folder = Some(d.join("out"));
+    a.add_images(vec![d.files.clone()]);
+    let t = Instant::now();
+    let until = |a: &mut App, f: fn(&App) -> bool| while !f(a) {
+        a.jobs.poll();
+        a.images.poll(&a.jobs.list);
+        assert!(t.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    until(&mut a, |a| !a.images.is_adding());
+    assert_eq!(a.images.rows.len(), 4);
+    a.convert_images(false).unwrap();
+    assert_eq!(a.convert_images(false), None, "one job at a time");
+    until(&mut a, |a| !a.images.is_running());
+    let ended = a.images.ended.clone().unwrap();
+    assert_eq!((ended.good, ended.total, ended.folder), (3, 4, Some(d.join("out"))));
+    for r in &a.images.rows {
+        let name = r.path.file_name().unwrap();
+        match &r.state {
+            State::Done { bytes } => assert_eq!(*bytes, std::fs::metadata(d.join("out").join(name)).unwrap().len()),
+            State::Failed(_) => assert_eq!(name, "bad.png"),
+            other => panic!("{name:?} {other:?}"),
+        }
+    }
+    a.images.selected = Some(0);
+    a.convert_images(true).unwrap();
+    until(&mut a, |a| !a.images.is_running());
+    assert_eq!(names(&d.join("out")).len(), 4, "the second result of one file got a free name");
 }

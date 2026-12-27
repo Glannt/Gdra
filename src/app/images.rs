@@ -1,0 +1,428 @@
+//! The Images page without its looks: the list of files, the options, the job that works on the list and what became of
+//! every file.
+use super::{App, jobs::Job, preview::Preview};
+use crate::{domain::{context::{FileContext, FileKind}, conversion::{Compression, ConversionSettings, OutputFormat, is_supported_image}, preset::{self, Preset}, settings::Settings, undo::Undo}, ipc::{MAX_ITEMS, Work, item}};
+use std::{collections::HashSet, path::{Path, PathBuf}, sync::{Arc, mpsc}};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    Waiting,
+    Scanning,
+    /// The scan found something odd; it is converted all the same.
+    Suspicious,
+    Working,
+    Done { bytes: u64 },
+    /// The text of a `Reason`.
+    Failed(Box<str>),
+    /// The job was cancelled before its turn.
+    Skipped,
+}
+
+/// Small, because there may be many.
+pub struct Row { pub path: Box<Path>, pub bytes: u64, pub state: State }
+
+/// What was not put on the list since the user last looked.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Refused { pub not_images: usize, pub known: usize, /** More than one job may have. */ pub too_many: usize }
+
+/// The rows `first..first + total` are the files of this job, in this order.
+struct Run { job: u64, first: usize, total: usize, /** Results taken in. */ seen: usize, good: usize, /** Row after the last result. */ next: usize, saved: i64 }
+
+/// How the last job of this page went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ended { pub good: usize, pub total: usize, /** Bytes; negative when the results are larger. */ pub saved: i64, /** Of the first result. */ pub folder: Option<PathBuf> }
+
+/// Files that were found in what the user gave.
+struct Added { files: Vec<(Box<Path>, u64)>, refused: Refused, folders: bool }
+
+pub struct Images {
+    pub rows: Vec<Row>,
+    pub selected: Option<usize>,
+    /// Largest width and height of the results, when they are limited.
+    pub limit: Option<(u32, u32)>,
+    /// Where the results go instead of `converted` beside each file.
+    pub folder: Option<PathBuf>,
+    pub preview: Preview,
+    pub refused: Refused,
+    pub ended: Option<Ended>,
+    /// Files are being dragged over the window.
+    pub dragged: bool,
+    run: Option<Run>,
+    /// Threads that look for files.
+    adding: usize,
+    tx: mpsc::Sender<Added>,
+    rx: mpsc::Receiver<Added>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Every file in `paths` and in the folders among them. Decodes and opens nothing.
+fn collect(paths: Vec<PathBuf>, recursive: bool) -> Added {
+    let mut a = Added { files: Vec::new(), refused: Refused::default(), folders: false };
+    let take = |a: &mut Added, path: PathBuf, bytes: u64| {
+        if !is_supported_image(&path) { a.refused.not_images += 1; } else if a.files.len() == MAX_ITEMS { a.refused.too_many += 1; } else { a.files.push((path.into(), bytes)); }
+    };
+    let mut folders = Vec::new();
+    for path in paths {
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => { a.folders = true; folders.push(path); }
+            Ok(m) => take(&mut a, path, m.len()),
+            Err(_) => a.refused.not_images += 1,
+        }
+        while let Some(folder) = folders.pop() {
+            let mut inner = Vec::new();
+            for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                // Links to folders are not followed, so there is no way round in a circle.
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => if recursive { inner.push(e.path()); },
+                    Ok(t) if t.is_file() => take(&mut a, e.path(), e.metadata().map_or(0, |m| m.len())),
+                    _ => {}
+                }
+            }
+            folders.extend(inner.into_iter().rev());
+        }
+    }
+    a
+}
+
+/// Bytes a file will have, judged by one that went from `sample.0` to `sample.1`.
+fn estimate(bytes: u64, sample: (u64, u64), compression: Compression) -> u64 {
+    let out = (bytes as f64 * sample.1 as f64 / sample.0.max(1) as f64).round() as u64;
+    match compression { Compression::TargetKb(kb) => out.min(kb as u64 * 1024), _ => out }
+}
+
+impl Images {
+    /// `exe`, `notify`: see `App::open`.
+    pub fn new(exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { rows: Vec::new(), selected: None, limit: None, folder: None, preview: Preview::new(exe, notify.clone()), refused: Refused::default(), ended: None, dragged: false, run: None, adding: 0, tx, rx, notify }
+    }
+
+    /// Looks for images in these files and folders on another thread; `poll` puts them on the list.
+    pub fn add(&mut self, paths: Vec<PathBuf>, recursive: bool) {
+        if paths.is_empty() { return; }
+        let (tx, notify) = (self.tx.clone(), self.notify.clone());
+        let look = move || { let _ = tx.send(collect(paths, recursive)); notify(); };
+        if std::thread::Builder::new().name("add".into()).spawn(look).is_ok() { self.adding += 1; }
+    }
+    pub fn is_adding(&self) -> bool { self.adding > 0 }
+
+    /// Takes in found files and the news of the job; call after `notify`.
+    pub fn poll(&mut self, jobs: &[Job]) {
+        while let Ok(a) = self.rx.try_recv() { self.adding -= 1; self.merge(a); }
+        self.follow(jobs);
+        self.preview.poll();
+    }
+
+    fn merge(&mut self, a: Added) {
+        self.refused.not_images += a.refused.not_images;
+        self.refused.too_many += a.refused.too_many;
+        let before = self.rows.len();
+        let mut known: HashSet<Box<Path>> = HashSet::with_capacity(before + a.files.len());
+        known.extend(self.rows.iter().map(|r| r.path.clone()));
+        self.rows.reserve_exact(a.files.len().min(MAX_ITEMS - before));
+        for (path, bytes) in a.files {
+            if known.contains(&path) { self.refused.known += 1; continue; }
+            if self.rows.len() == MAX_ITEMS { self.refused.too_many += 1; continue; }
+            known.insert(path.clone());
+            self.rows.push(Row { path, bytes, state: State::Waiting });
+        }
+        let added = self.rows.len() - before;
+        if added > 0 { self.ended = None; }
+        // One image that was dropped is previewed at once; of many the user picks one.
+        if added == 1 && !a.folders && self.selected.is_none() { self.selected = Some(before); }
+    }
+
+    /// The rows cannot be changed while a job works on them.
+    pub fn is_running(&self) -> bool { self.run.is_some() }
+    /// The job that works on the list.
+    pub fn job(&self) -> Option<u64> { self.run.as_ref().map(|r| r.job) }
+
+    pub fn remove(&mut self, i: usize) {
+        if self.is_running() || i >= self.rows.len() { return; }
+        self.rows.remove(i);
+        self.ended = None;
+        self.selected = match self.selected {
+            Some(s) if s == i => (!self.rows.is_empty()).then(|| i.min(self.rows.len() - 1)),
+            Some(s) if s > i => Some(s - 1),
+            s => s,
+        };
+        if self.selected.is_none() { self.preview.clear(); }
+    }
+
+    /// Empties the list; the files stay.
+    pub fn clear(&mut self) {
+        if self.is_running() { return; }
+        (self.rows, self.selected, self.ended, self.refused) = (Vec::new(), None, None, Refused::default());
+        self.preview.clear();
+    }
+
+    pub fn bytes(&self) -> u64 { self.rows.iter().map(|r| r.bytes).sum() }
+
+    /// Bytes of all files now and, as far as the preview tells, after the job. `None` when no preview used these settings.
+    pub fn estimate(&self, settings: &ConversionSettings) -> Option<(u64, u64)> {
+        let sample = self.preview.sizes(&self.rows.get(self.selected?)?.path, settings)?;
+        Some(self.rows.iter().fold((0, 0), |sum, r| (sum.0 + r.bytes, sum.1 + estimate(r.bytes, sample, settings.compression))))
+    }
+
+    /// `only`: this row, else all.
+    fn files(&self, only: Option<usize>) -> (usize, FileContext) {
+        let first = only.unwrap_or(0);
+        let rows = if only.is_some() { self.rows.get(first..=first) } else { self.rows.get(..) }.unwrap_or_default();
+        (first, FileContext { items: rows.iter().map(|r| item(r.path.to_path_buf(), FileKind::Image)).collect() })
+    }
+
+    fn began(&mut self, job: u64, first: usize, total: usize) {
+        for r in &mut self.rows[first..first + total] { r.state = State::Waiting; }
+        self.ended = None;
+        self.run = Some(Run { job, first, total, seen: 0, good: 0, next: first, saved: 0 });
+    }
+
+    fn follow(&mut self, jobs: &[Job]) {
+        let Some(run) = &mut self.run else { return };
+        let Some(job) = jobs.iter().find(|j| j.id == run.job) else { self.run = None; return };
+        let rows = &mut self.rows[run.first..run.first + run.total];
+        for i in &job.items[run.seen..] {
+            run.seen += 1;
+            // Results come nearly in the order of the rows, so the search is short.
+            let start = run.next - run.first;
+            let Some(at) = (start..run.total).chain(0..start).find(|n| *rows[*n].path == *i.input) else { continue };
+            run.next = run.first + (at + 1) % run.total;
+            rows[at].state = match &i.output {
+                Ok(_) => {
+                    let bytes = match job.undo.get(run.good) { Some(Undo::Created { size, .. } | Undo::Moved { size, .. }) => *size, None => 0 };
+                    run.good += 1;
+                    run.saved += rows[at].bytes as i64 - bytes as i64;
+                    State::Done { bytes }
+                }
+                Err(_) if !i.failed() => State::Skipped,
+                Err(e) => State::Failed(e.as_str().into()),
+            };
+        }
+        // They are started in order.
+        for r in rows.iter_mut().take(job.started).filter(|r| r.state == State::Waiting) { r.state = State::Working; }
+        if job.status.active() { return; }
+        let folder = job.items.iter().find_map(|i| i.output.as_ref().ok()?.parent().map(Path::to_path_buf));
+        self.ended = Some(Ended { good: run.good, total: run.total, saved: run.saved, folder });
+        self.run = None;
+    }
+}
+
+/// The saved options of the page, without what lasts only until Gdra ends.
+fn saved(s: &Settings) -> ConversionSettings {
+    let format = if s.flag("keep_format") { OutputFormat::Same } else { OutputFormat::ALL.into_iter().find(|f| f.extension() == s.get("convert_format")).unwrap_or(OutputFormat::WebP) };
+    ConversionSettings { format, quality: s.int("quality") as u8, avif_speed: s.int("avif_speed") as u8, compression: Compression::from_code(s.get("compression")).unwrap_or(Compression::Balanced), ..Default::default() }
+}
+
+impl App {
+    pub fn image_settings(&self) -> ConversionSettings {
+        let limit = self.images.limit;
+        ConversionSettings { output_dir: self.images.folder.clone(), max_width: limit.map(|l| l.0), max_height: limit.map(|l| l.1), ..saved(self.store.settings()) }
+    }
+
+    /// Changes an option of the page.
+    pub fn set_image(&mut self, name: &str, value: &str) {
+        self.store.set(name, value);
+        self.images.ended = None; // the bar shows the estimate again
+    }
+
+    pub fn add_images(&mut self, paths: Vec<PathBuf>) { self.images.add(paths, self.store.settings().flag("recursive")); }
+
+    pub fn presets(&self) -> Vec<Preset> { preset::load(self.store.settings().get("presets")) }
+
+    /// The options as a preset has them.
+    fn as_preset(&self, name: String) -> Preset {
+        let s = saved(self.store.settings());
+        Preset { name, compression: s.compression, quality: s.quality, resize: self.images.limit }
+    }
+    /// The preset that says what the options say.
+    pub fn preset(&self, all: &[Preset]) -> Option<usize> { all.iter().position(|p| *p == self.as_preset(p.name.clone())) }
+
+    pub fn use_preset(&mut self, p: &Preset) {
+        self.set_image("compression", &p.compression.code());
+        self.set_image("quality", &p.quality.to_string());
+        self.images.limit = p.resize;
+    }
+    /// Saves the options under this name, in the place of one that has it.
+    pub fn save_preset(&mut self, name: &str) {
+        let new = self.as_preset(Preset::clean_name(name));
+        if new.name.is_empty() { return; }
+        let mut all = self.presets();
+        match all.iter_mut().find(|p| p.name == new.name) { Some(p) => *p = new, None => all.push(new) }
+        self.store.set("presets", &preset::save(&all));
+    }
+    pub fn delete_preset(&mut self, i: usize) {
+        let mut all = self.presets();
+        if i < all.len() { all.remove(i); }
+        self.store.set("presets", &preset::save(&all));
+    }
+
+    /// Starts the job for the whole list or only the selected row; the answer is its number.
+    pub fn convert_images(&mut self, only_selected: bool) -> Option<u64> {
+        if self.images.is_running() || only_selected && self.images.selected.is_none() { return None; }
+        let (first, files) = self.images.files(self.images.selected.filter(|_| only_selected));
+        let total = files.items.len();
+        let work = Work::Images { settings: self.image_settings(), replace: self.store.settings().flag("replace_results") };
+        let id = self.jobs.submit(work, files)?;
+        self.images.began(id, first, total);
+        Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::jobs::{ItemResult, Status};
+
+    /// Files and folders of one test.
+    struct Dir(PathBuf);
+    impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    fn dir(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("gdra-images-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn list(names: &[&str]) -> Images {
+        let mut i = Images::new(PathBuf::new(), Arc::new(|| {}));
+        i.merge(found(names, true));
+        i
+    }
+    fn found(names: &[&str], folders: bool) -> Added { Added { files: names.iter().map(|n| (Path::new(n).into(), 1000)).collect(), refused: Refused::default(), folders } }
+    fn names(i: &Images) -> Vec<String> { i.rows.iter().map(|r| r.path.display().to_string()).collect() }
+
+    #[test]
+    fn folders_are_searched_and_the_rest_is_counted() {
+        let d = dir("collect");
+        std::fs::create_dir_all(d.0.join("in/deep")).unwrap();
+        for f in ["a.PNG", "b.txt", "in/c.jpg", "in/deep/d.svg", "in/deep/e.exe"] { std::fs::write(d.0.join(f), b"12345").unwrap(); }
+        let got = |paths: &[&str], deep| {
+            let a = collect(paths.iter().map(|p| d.0.join(p)).collect(), deep);
+            (a.files.iter().map(|f| (f.0.strip_prefix(&d.0).unwrap().to_string_lossy().replace('\\', "/"), f.1)).collect::<Vec<_>>(), a.refused.not_images, a.folders)
+        };
+        let is = |names: &[&str]| names.iter().map(|n| (n.to_string(), 5)).collect::<Vec<_>>();
+        assert_eq!(got(&["a.PNG", "b.txt", "gone.png"], true), (is(&["a.PNG"]), 2, false));
+        assert_eq!(got(&["in", "a.PNG"], true), (is(&["in/c.jpg", "in/deep/d.svg", "a.PNG"]), 1, true));
+        assert_eq!(got(&["in"], false), (is(&["in/c.jpg"]), 0, true));
+    }
+
+    #[test]
+    fn a_file_is_listed_once_and_one_alone_is_selected() {
+        let mut i = list(&[]);
+        i.merge(found(&["a.png"], false));
+        assert_eq!(i.selected, Some(0), "one file");
+        i.merge(found(&["b.png", "a.png", "b.png"], false));
+        assert_eq!((names(&i), i.refused.known, i.selected), (vec!["a.png".into(), "b.png".into()], 2, Some(0)));
+        assert_eq!(list(&["a.png"]).selected, None, "from a folder");
+        let mut i = list(&[]);
+        i.merge(found(&["a.png", "b.png"], false));
+        assert_eq!(i.selected, None, "of two the user picks one");
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_file() {
+        let mut i = list(&["a", "b", "c", "d"]);
+        i.selected = Some(2);
+        i.remove(0);
+        assert_eq!(i.selected, Some(1));
+        i.remove(2);
+        assert_eq!(i.selected, Some(1));
+        i.remove(1);
+        assert_eq!((i.selected, names(&i)), (Some(0), vec!["b".to_string()]), "the one that took its place, so Delete can be pressed again");
+        i.remove(5);
+        i.remove(0);
+        assert_eq!((i.selected, i.rows.len()), (None, 0));
+    }
+
+    #[test]
+    fn ten_thousand_files_are_small_and_quick() {
+        let many: Vec<String> = (0..10_000).map(|n| format!(r"D:\Pictures\2026\Holiday at the lake\DSC_{n:05}.png")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let t = std::time::Instant::now();
+        let mut i = list(&many);
+        i.merge(found(&many, true));
+        assert!(t.elapsed().as_millis() < 200, "{:?}", t.elapsed());
+        assert_eq!((i.rows.len(), i.refused.known), (10_000, 10_000));
+        assert!(size_of::<Row>() <= 48);
+    }
+
+    #[test]
+    fn the_estimate_goes_by_the_sample_and_never_over_the_target() {
+        assert_eq!([1000, 3000].map(|b| estimate(b, (100, 40), Compression::Balanced)), [400, 1200]);
+        assert_eq!([1000, 3000].map(|b| estimate(b, (100, 40), Compression::TargetKb(1))), [400, 1024]);
+        assert_eq!(estimate(0, (0, 40), Compression::Balanced), 0);
+    }
+
+    fn job(id: u64, started: usize, results: &[(&str, Result<u64, &str>)], total: usize, status: Status) -> Job {
+        let mut j = Job::new(id, Work::Images { settings: Default::default(), replace: false }, total);
+        j.items = results.iter().map(|(n, r)| ItemResult { input: n.into(), output: r.map(|_| Path::new(r"D:\out").join(n)).map_err(String::from) }).collect();
+        j.undo = results.iter().filter_map(|(n, r)| Some(Undo::Created { path: n.into(), size: r.ok()?, modified: None })).collect();
+        (j.started, j.status) = (started, status);
+        j
+    }
+
+    #[test]
+    fn every_row_follows_its_file_through_the_job() {
+        let mut i = list(&["a", "b", "c", "d", "e"]);
+        i.began(7, 0, 5);
+        i.merge(found(&["f"], false)); // added while it runs
+        i.follow(&[job(7, 3, &[("b", Ok(100))], 5, Status::Running)]);
+        use State::*;
+        let states = |i: &Images| i.rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>();
+        assert_eq!(states(&i), [Working, Done { bytes: 100 }, Working, Waiting, Waiting, Waiting]);
+        i.remove(0);
+        i.clear();
+        assert_eq!((i.rows.len(), i.job()), (6, Some(7)), "nothing is removed meanwhile");
+        let end = [("b", Ok(100)), ("a", Err("Output failed validation")), ("c", Ok(1500)), ("d", Err("Cancelled")), ("e", Err("Cancelled"))];
+        i.follow(&[job(7, 4, &end, 5, Status::Cancelled)]);
+        assert_eq!(states(&i), [Failed("Output failed validation".into()), Done { bytes: 100 }, Done { bytes: 1500 }, Skipped, Skipped, Waiting]);
+        assert_eq!((i.ended.clone(), i.is_running()), (Some(Ended { good: 2, total: 5, saved: 400, folder: Some(r"D:\out".into()) }), false));
+        i.follow(&[]);
+        i.merge(found(&["g"], false));
+        assert_eq!(i.ended, None, "a new list");
+    }
+
+    #[test]
+    fn a_job_for_one_row_changes_only_that() {
+        let mut i = list(&["a", "b", "c"]);
+        i.rows[0].state = State::Done { bytes: 5 };
+        assert_eq!(i.files(Some(1)).1.items.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b"]);
+        i.began(1, 1, 1);
+        i.follow(&[job(1, 1, &[("b", Ok(10))], 1, Status::Succeeded)]);
+        assert_eq!(i.rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>(), [State::Done { bytes: 5 }, State::Done { bytes: 10 }, State::Waiting]);
+        i.began(2, 0, 3);
+        i.follow(&[]);
+        assert!(!i.is_running(), "a job that is gone does not hold the list");
+    }
+
+    #[test]
+    fn presets_are_applied_saved_replaced_and_deleted() {
+        let d = dir("presets");
+        let mut a = App::open(&d.0, PathBuf::new(), Arc::new(|| {}));
+        let all = a.presets();
+        assert_eq!(a.preset(&all), None, "quality 85 is none of them");
+        a.use_preset(&all[1]);
+        let s = a.image_settings();
+        assert_eq!((s.compression, s.quality, s.max_width, s.max_height, a.preset(&all)), (Compression::TargetKb(300), 75, Some(1280), Some(1280), Some(1)));
+        a.set_image("quality", "70");
+        assert_eq!(a.preset(&all), None);
+        a.save_preset(" Email ");
+        assert_eq!((a.presets().len(), a.presets()[1].quality, a.preset(&a.presets())), (3, 70, Some(1)), "the same name is replaced");
+        a.save_preset(" | ");
+        a.save_preset("");
+        a.delete_preset(1);
+        a.delete_preset(9);
+        assert_eq!(a.presets().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Web", "Archive"]);
+    }
+
+    #[test]
+    fn the_format_comes_from_the_settings() {
+        let d = dir("format");
+        let mut a = App::open(&d.0, PathBuf::new(), Arc::new(|| {}));
+        assert_eq!(a.image_settings(), ConversionSettings::default());
+        a.set_image("keep_format", "0");
+        a.set_image("convert_format", "avif");
+        assert_eq!(a.image_settings().format, OutputFormat::Avif);
+        assert_eq!(a.convert_images(false), None, "nothing to do");
+        assert_eq!(a.convert_images(true), None);
+    }
+}

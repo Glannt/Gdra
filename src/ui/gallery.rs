@@ -1,6 +1,7 @@
 //! Every control in every state on one page, for `--shot gallery`. Its upper half has the layout of "Controls, every
 //! state" in the mockup, so that the two pictures can be laid over each other.
-use super::{canvas::{Pixels, Rect}, core::{Id, Ui, UiState}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use crate::domain::pixels::Pixels;
+use super::{canvas::Rect, core::{Id, Ui, UiState}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::app::App;
 
 pub const SIZE: (f32, f32) = (838.0, 1392.0);

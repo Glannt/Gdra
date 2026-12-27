@@ -1,12 +1,15 @@
 //! The resident application: settings, jobs and history, and the commands that windows, wheel and menu give. No window code.
 pub mod history;
 pub mod host;
+pub mod images;
 pub mod import_ron;
 pub mod jobs;
+pub mod preview;
 pub mod store;
 
 use crate::{domain::{context::FileContext, registry::{self, Descriptor}}, ipc::Work, win::keys::{Combo, Shortcut}};
 use history::History;
+use images::Images;
 use jobs::Jobs;
 use std::{path::{Path, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use store::Store;
@@ -58,6 +61,7 @@ pub struct Windows { pub starts_gdra: bool, pub transparency: bool }
 pub struct App {
     pub store: Store,
     pub jobs: Jobs,
+    pub images: Images,
     /// The data folder.
     pub dir: PathBuf,
     pub windows: Windows,
@@ -73,7 +77,7 @@ impl App {
     pub fn open(dir: &Path, exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let store = Store::open(dir);
         let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now());
-        Self { store, jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, commands: Vec::new(), notify }
+        Self { store, images: Images::new(exe.clone(), notify.clone()), jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, commands: Vec::new(), notify }
     }
 
     pub fn later(&mut self, c: Command) { self.commands.push(c); (self.notify)(); }

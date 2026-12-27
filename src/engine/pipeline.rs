@@ -4,7 +4,7 @@ use super::{decoder, edit, encoder};
 use crate::{domain::{conversion::{Compression, ConversionSettings, OutputFormat}, output::{Replace, Temp}, reason::Reason, registry::EditParams}, security::{self, Verdict}};
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, ImageFormat};
-use std::path::{Path, PathBuf};
+use std::{borrow::Cow, path::{Path, PathBuf}};
 
 pub struct Plan<'a> {
     pub settings: &'a ConversionSettings,
@@ -43,15 +43,15 @@ pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Rep
 }
 
 /// An input that passed the scan, with its pixels.
-pub struct Source {
-    pub image: DynamicImage,
-    pub bytes: Vec<u8>,
+pub struct Source<'a> {
+    pub image: Cow<'a, DynamicImage>,
+    pub bytes: Cow<'a, [u8]>,
     clean: bool,
-    path: PathBuf,
+    path: &'a Path,
 }
 
 /// The built-in scan runs on the bytes that are decoded: a file judged malicious never reaches a decoder.
-pub fn load(input: &Path) -> Result<Source> {
+pub fn load(input: &Path) -> Result<Source<'_>> {
     let cannot_read = || format!("Cannot read {}", input.display());
     ensure!(std::fs::metadata(input).with_context(cannot_read)?.len() <= security::MAX_BYTES, Reason::TooLarge.key());
     let bytes = std::fs::read(input).with_context(cannot_read)?;
@@ -59,10 +59,15 @@ pub fn load(input: &Path) -> Result<Source> {
     if report.verdict == Verdict::Malicious {
         bail!(Reason::Blocked.text(&report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; ")));
     }
-    Ok(Source { image: decoder::decode_bytes(input, &bytes)?, bytes, clean: report.verdict == Verdict::Clean, path: input.to_path_buf() })
+    Ok(Source { image: Cow::Owned(decoder::decode_bytes(input, &bytes)?), bytes: bytes.into(), clean: report.verdict == Verdict::Clean, path: input })
 }
 
-impl Source {
+impl Source<'_> {
+    /// For another `encode` of the same input.
+    pub fn share(&self) -> Source<'_> {
+        Source { image: Cow::Borrowed(&self.image), bytes: Cow::Borrowed(&self.bytes), clean: self.clean, path: self.path }
+    }
+
     /// The file really holds this format, not only by its name (an SVG counts as PNG by name).
     fn is(&self, format: OutputFormat) -> bool {
         match image::guess_format(&self.bytes) {
@@ -74,10 +79,10 @@ impl Source {
 
 /// The finished bytes and their format. With `keep_smaller`, compressing into the same format at the same size never
 /// grows the file: the original bytes are returned instead. Only for files that scan clean, because the re-encoded
-/// output is the safe (payload-free) copy.
-pub fn encode(source: Source, settings: &ConversionSettings, edit: Option<&EditParams>, keep_smaller: bool) -> Result<(OutputFormat, Vec<u8>)> {
+/// output is the safe (payload-free) copy. Pixels that are no longer needed are freed on the way.
+pub fn encode<'a>(source: Source<'a>, settings: &ConversionSettings, edit: Option<&EditParams>, keep_smaller: bool) -> Result<(OutputFormat, Cow<'a, [u8]>)> {
     let mut settings = settings.clone();
-    if settings.format == OutputFormat::Same { settings.format = OutputFormat::of_path(&source.path); }
+    if settings.format == OutputFormat::Same { settings.format = OutputFormat::of_path(source.path); }
     // A size target never allows an output bigger than the input.
     if let Compression::TargetKb(kb) = settings.compression {
         settings.compression = Compression::TargetKb(kb.min((source.bytes.len() / 1024).max(1) as u32));
@@ -85,12 +90,12 @@ pub fn encode(source: Source, settings: &ConversionSettings, edit: Option<&EditP
     let may_keep = keep_smaller && source.clean && edit.is_none() && source.is(settings.format);
     let Source { mut image, bytes: original, .. } = source;
     let size = (image.width(), image.height());
-    if let Some(p) = edit { image = edit::apply(image, p); }
+    if let Some(p) = edit { image = Cow::Owned(edit::apply(image.into_owned(), p)); }
     let (max_w, max_h) = (settings.max_width.unwrap_or(u32::MAX), settings.max_height.unwrap_or(u32::MAX));
-    if image.width() > max_w || image.height() > max_h { image = image.thumbnail(max_w, max_h); }
+    if image.width() > max_w || image.height() > max_h { image = Cow::Owned(image.thumbnail(max_w, max_h)); }
     let bytes = encoder::encode(&image, &settings)?;
     let keep = may_keep && bytes.len() > original.len() && size == (image.width(), image.height());
-    Ok((settings.format, if keep { original } else { bytes }))
+    Ok((settings.format, if keep { original } else { bytes.into() }))
 }
 
 /// The result must open again before anything is published. Runs after the input pixels are freed.

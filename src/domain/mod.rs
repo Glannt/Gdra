@@ -4,6 +4,7 @@ pub mod conversion;
 pub mod jobs;
 pub mod modules;
 pub mod output;
+pub mod pixels;
 pub mod preset;
 pub mod reason;
 pub mod registry;
