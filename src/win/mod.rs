@@ -8,6 +8,7 @@ pub mod process;
 pub mod shell;
 pub mod system;
 pub mod tray;
+pub mod verb;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 

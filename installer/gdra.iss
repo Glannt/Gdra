@@ -72,11 +72,18 @@ Filename: "{app}\Gdra.exe"; Description: "Launch Gdra"; Flags: nowait postinstal
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  // Starts Gdra for the Explorer menu (domain/menu.rs); it is there only while the menu is on.
+  MenuKey = 'Software\Classes\CLSID\{A029D91A-A736-4D6C-8FB9-BF48ACC5A90D}\LocalServer32';
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Cmd: String;
+  Code: Integer;
 begin
+  // Gdra knows every key of its Explorer menu, so it removes them itself, before its file goes. The portable exe may own them.
+  if (CurUninstallStep = usUninstall) and RegQueryStringValue(HKCU, MenuKey, '', Cmd) and
+     (Pos(Lowercase(ExpandConstant('"{app}\Gdra.exe"')), Lowercase(Cmd)) = 1) then
+    Exec(ExpandConstant('{app}\Gdra.exe'), '--remove-menu', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if CurUninstallStep = usPostUninstall then
   begin
     // Remove the startup entry only if it points at this copy (the portable exe may own it).

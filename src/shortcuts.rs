@@ -1,9 +1,9 @@
 //! What happens after a shortcut, a drag to the wheel or a button of a notice: ask Explorer, open the wheel, start the
 //! job, say what became of it. Runs on the thread of the resident; slow questions go to a thread or worker of their own,
 //! whose answers come back through `later`.
-use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, Item}, reason::Reason, registry::{self, Descriptor, Op}},
+use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, Item}, menu, modules, reason::Reason, registry::{self, Descriptor, Op}},
     ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, editor::Editor, ffmpeg::Prompt, i18n::Lang, info::FileInfo, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
-    win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system}};
+    win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system, verb::Call}};
 use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
 
@@ -198,12 +198,24 @@ fn examined(n: u32, files: FileContext) {
     }
 }
 
+/// An item of the Explorer menu was chosen. Explorer waits for the end of this, so the rest comes later.
+pub fn called(c: Call) {
+    later(move || {
+        let Some(id) = menu::chosen(&c.verb) else { return };
+        // Explorer may still show the menu from before a module went off.
+        let action = window::app(|a| modules::ops(|m| a.module_on(m.id)).find(|d| d.id == id)).flatten();
+        if action.is_none() && !(id == menu::WHEEL && window::app(|a| a.module_on("wheel")) == Some(true)) { return; }
+        let done = move |files| match action { Some(d) => run(&d, files), None => open_wheel(c.at, Some(files)) };
+        if !shell::ask(Query::Examine(c.paths), move |f| later(move || done(f.files))) { say(Notice::NoFit("")); }
+    });
+}
+
 pub fn picked(d: Descriptor, files: Option<FileContext>) {
     match files { Some(f) => run(&d, f), None => DROPPED.with_borrow_mut(|w| w.push((DRAG.get(), d))) }
 }
 
 fn run(d: &Descriptor, files: FileContext) {
-    if registry::can_apply(d, &files).is_err() { return say(Notice::NoFit); }
+    if let Err(why) = registry::can_apply(d, &files) { return say(Notice::NoFit(why)); }
     let first = files.items[0].path.clone();
     let lines = |f: fn(&Item) -> String| files.items.iter().map(f).collect::<Vec<_>>().join("\r\n");
     match d.op {
@@ -235,7 +247,7 @@ fn start_job(d: &Descriptor, files: FileContext, to: Option<PathBuf>) {
     let vietnamese = window::lang() == Lang::Vi;
     match window::app(|a| a.run(d, files, to, vietnamese)) {
         Some(Ok(id)) => started(id),
-        Some(Err(_)) => say(Notice::NoFit),
+        Some(Err(why)) => say(Notice::NoFit(why)),
         None => {}
     }
 }

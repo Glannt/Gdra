@@ -71,7 +71,7 @@ fn folder(front: isize) -> Option<PathBuf> {
     in_view(front, |v| unsafe { v.GetFolder().map(|i| path_of(&i)) }).flatten().filter(|p| p.is_dir())
 }
 
-fn path_of(item: &IShellItem) -> Option<PathBuf> {
+pub(super) fn path_of(item: &IShellItem) -> Option<PathBuf> {
     // SAFETY: the name is ours to free, once it is copied.
     unsafe {
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?; // fails for the Recycle Bin and other places without files

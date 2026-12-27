@@ -20,8 +20,8 @@ pub enum Notice {
     NoFolder(String),
     Copied(Text),
     Wheel { on: bool },
-    /// The chosen action cannot be done with the files.
-    NoFit,
+    /// The chosen action cannot be done with the files, for this reason of `registry::can_apply`.
+    NoFit(&'static str),
     /// So many dangerous files went to quarantine; this is one of them.
     Quarantined(usize, String),
     /// The table of the scan was saved here, or why not.
@@ -52,7 +52,8 @@ impl Notice {
             Self::NothingToSave => say(INFO, l.tr("Nothing to save", "Không có gì để lưu"), l.tr("Copy an image or text first.", "Hãy sao chép ảnh hoặc chữ trước.").into()),
             Self::NoFolder(keys) => say(INFO, l.tr("No folder in front", "Chưa mở thư mục nào"), [l.tr("Open a folder in Explorer, then press ", "Mở một thư mục trong Explorer rồi nhấn lại "), keys, l.tr(" again.", ".")].concat()),
             Self::Copied(what) => say(icon::CHECK, l.pick(*what), String::new()),
-            Self::NoFit => say(icon::FAILED, l.tr("Not done", "Không thực hiện"), l.tr("This action does not fit all these files.", "Thao tác này không hợp với tất cả tệp này.").into()),
+            Self::NoFit(registry::SAME_FORMAT) => say(INFO, l.tr("Nothing to convert", "Không cần chuyển đổi"), l.tr("Already in this format.", "Tệp đã ở định dạng này.").into()),
+            Self::NoFit(_) => say(icon::FAILED, l.tr("Not done", "Không thực hiện"), l.tr("This action does not fit all these files.", "Thao tác này không hợp với tất cả tệp này.").into()),
             Self::Quarantined(n, first) => Content { buttons: vec![(("Review", "Xem lại"), Act::Review)], ..say(SHIELD, &super::dialog::quarantined(*n, l), and_more(first.clone(), *n, l)) },
             Self::Report(Ok(path)) => Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::CHECK, l.tr("Report saved", "Đã lưu báo cáo"), name(path)) },
             Self::Report(Err(why)) => say(icon::FAILED, l.tr("Report not saved", "Chưa lưu được báo cáo"), why.clone()),

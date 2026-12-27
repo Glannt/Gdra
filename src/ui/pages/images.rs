@@ -6,7 +6,7 @@ use std::path::Path;
 
 pub const ICON: char = '\u{EB9F}';
 const ADD: char = '\u{E710}';
-const FOLDER: char = '\u{E8B7}';
+pub const FOLDER: char = '\u{E8B7}';
 const BIN: char = '\u{E74D}';
 const SAVE: char = '\u{E74E}';
 pub const SHIELD: char = '\u{EA18}';

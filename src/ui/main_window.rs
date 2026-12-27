@@ -1,5 +1,5 @@
 //! The main window: navigation at the left, one page at the right. To add a page, add a row to `PAGES`.
-use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, audio, files, general, images, scan, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, audio, files, general, images, menu, scan, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{App, Command, store::Notice}, domain::{modules::MODULES, registry::Text, settings::Window}};
 
 pub const KEY: &str = "main";
@@ -25,8 +25,8 @@ static PAGES: &[Page] = &[
     Page { id: "audio", icon: audio::ICON, name: None, purpose: ("Convert audio files and read their details.", "Chuyển đổi tệp âm thanh và xem thông tin của chúng."), draw: |_, ui, app| audio::ui(ui, app) },
     Page { id: "files", icon: files::ICON, name: None, purpose: ("Everyday file actions, and a shortcut that turns the clipboard into a file.", "Thao tác tệp hằng ngày và phím tắt lưu clipboard thành tệp."), draw: |_, ui, app| files::ui(ui, app) },
     Page { id: "scan", icon: scan::ICON, name: None, purpose: ("Checks images for hidden code before Gdra opens them.", "Kiểm tra mã ẩn trong ảnh trước khi Gdra mở."), draw: |_, ui, app| scan::ui(ui, app) },
-    Page { id: "wheel", icon: '\u{E7C9}', name: None, purpose: ("Drag files in Explorer, tap a key, drop on an action.", "Kéo tệp trong Explorer, bấm một phím, thả vào thao tác."), draw: |main, ui, app| wheel::ui(&mut main.wheel, ui, app) },
-    Page { id: "menu", icon: '\u{E8FD}', name: None, purpose: ("Gdra actions when you right-click a file.", "Thao tác của Gdra khi bấm chuột phải vào tệp."), draw: |_, _, _| {} },
+    Page { id: "wheel", icon: wheel::ICON, name: None, purpose: ("Drag files in Explorer, tap a key, drop on an action.", "Kéo tệp trong Explorer, bấm một phím, thả vào thao tác."), draw: |main, ui, app| wheel::ui(&mut main.wheel, ui, app) },
+    Page { id: "menu", icon: menu::ICON, name: None, purpose: ("Gdra actions when you right-click a file.", "Thao tác của Gdra khi bấm chuột phải vào tệp."), draw: |_, ui, app| menu::ui(ui, app) },
     Page { id: "activity", icon: '\u{E81C}', name: Some(("Activity", "Hoạt động")), purpose: ("What Gdra has done and is doing now.", "Những việc Gdra đã làm và đang làm."), draw: |main, ui, app| activity::ui(&mut main.activity, ui, app) },
     Page { id: "general", icon: '\u{E713}', name: Some(("General", "Cài đặt chung")), purpose: ("", ""), draw: |_, ui, app| general::ui(ui, app) },
 ];
@@ -119,10 +119,16 @@ fn show(main: &mut MainWindow, ui: &mut Ui, app: &mut App, page: &Page, pad: f32
     });
 }
 
-/// What went wrong with the settings file.
+/// What went wrong with the Explorer menu or the settings file.
 fn notice(ui: &mut Ui, app: &mut App) {
-    let Some(n) = app.store.notice.clone() else { return };
     let l = ui.lang;
+    if let Some(why) = &app.menu_error {
+        let text = format!("{}: {why}", l.tr("Could not add the Explorer menu", "Không thêm được menu Explorer"));
+        if info_bar(ui, ID.at(101), &text, "", true).is_some() { app.menu_error = None; }
+        ui.space(12.0);
+        return;
+    }
+    let Some(n) = app.store.notice.clone() else { return };
     let open = l.tr("Open folder", "Mở thư mục");
     let (text, button) = match n {
         Notice::Damaged(_) => (l.tr("The settings file was damaged, so Gdra started with default settings. A copy of the old file was kept.", "Tệp cài đặt bị hỏng nên Gdra dùng cài đặt mặc định. Bản cũ vẫn được giữ lại."), open),

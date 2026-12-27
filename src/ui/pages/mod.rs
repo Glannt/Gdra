@@ -4,6 +4,7 @@ pub mod audio;
 pub mod files;
 pub mod general;
 pub mod images;
+pub mod menu;
 pub mod scan;
 pub mod wheel;
 

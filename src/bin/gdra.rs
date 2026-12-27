@@ -11,6 +11,7 @@ fn main() {
         Some(image_converter::ui::shot::ARG) => image_converter::ui::shot::main(args.skip(1)),
         Some(worker::ARG) => worker::main(),
         Some(sandbox::WORKER_ARG) => sandbox::worker_main(&args.nth(1).map(std::path::PathBuf::from).unwrap_or_default()),
+        Some(resident::REMOVE_MENU) => resident::remove_menu(),
         _ => resident::main(args),
     };
     std::process::exit(code);

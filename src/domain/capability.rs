@@ -4,6 +4,9 @@
 use super::context::FileKind;
 use std::path::Path;
 
+/// Extensions of the audio files that get audio operations.
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "m4a", "wav", "wma", "flac", "ogg", "opus"];
+
 /// Bytes read from the start of each file. Enough for every signature below; cheap even for thousands of files.
 const HEAD: usize = 64;
 
@@ -62,7 +65,7 @@ pub fn by_extension(path: &Path) -> FileKind {
         "pdf" => FileKind::Pdf,
         "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" => FileKind::Archive,
         "mp4" | "mkv" | "wmv" | "mov" | "avi" | "webm" => FileKind::Video,
-        "mp3" | "m4a" | "wav" | "wma" | "flac" | "ogg" | "opus" => FileKind::Audio,
+        e if AUDIO_EXTENSIONS.contains(&e) => FileKind::Audio,
         "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "txt" | "rtf" => FileKind::Document,
         _ => FileKind::Other,
     }

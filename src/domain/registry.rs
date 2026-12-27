@@ -150,6 +150,9 @@ pub fn id_of(op: Op) -> &'static str {
     all().find(|d| d.op == op || matches!((d.op, op), (Op::Edit(_), Op::Edit(_)))).map_or("", |d| d.id)
 }
 
+/// What `can_apply` says when every file already is what it would become.
+pub const SAME_FORMAT: &str = "Already in this format";
+
 /// Ok, or why the operation is not offered (shown for diagnostics, never as a dead button).
 pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> {
     if ctx.is_empty() { return Err("No files"); }
@@ -160,10 +163,10 @@ pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> 
         return Err("Only .zip archives");
     }
     if let Op::Convert(f) = d.op && ctx.items.iter().all(|i| OutputFormat::of_path(&i.path) == f) {
-        return Err("Already in this format"); // SPEC §S03: no source = target no-op
+        return Err(SAME_FORMAT); // SPEC §S03: no source = target no-op
     }
     if let Op::Audio(f) = d.op && ctx.items.iter().all(|i| AudioFormat::of_path(&i.path) == Some(f)) {
-        return Err("Already in this format");
+        return Err(SAME_FORMAT);
     }
     Ok(())
 }

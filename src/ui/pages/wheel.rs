@@ -4,6 +4,7 @@ use crate::{app::App, domain::{modules, registry::{self, Descriptor, Mode}}, ui:
 
 const ID: Id = Id::new("wheel");
 const ROW: f32 = 40.0;
+pub const ICON: char = '\u{E7C9}';
 const HANDLE: char = '\u{E76F}';
 const MODES: [Mode; 3] = [Mode::Convert, Mode::Tools, Mode::Actions];
 /// Value of `wheel_season` for each item of the list on screen: off, by the calendar, then the four seasons.
@@ -29,7 +30,7 @@ fn opening(state: &mut State, ui: &mut Ui, app: &mut App) {
     let l = ui.lang;
     heading(ui, l.tr("Opening", "Cách mở"), false);
     ui.card(ID.at(0), &mut |ui| {
-        let row = Row { icon: Some('\u{E7C9}'), name: l.tr("While dragging", "Khi đang kéo"), help: l.tr("Tap this key while you drag. Tap again for the next ring.", "Bấm phím này khi đang kéo. Bấm nữa để sang vòng kế."), ..Row::default() };
+        let row = Row { icon: Some(ICON), name: l.tr("While dragging", "Khi đang kéo"), help: l.tr("Tap this key while you drag. Tap again for the next ring.", "Bấm phím này khi đang kéo. Bấm nữa để sang vòng kế."), ..Row::default() };
         let key = [keys::name(app.store.settings().int("trigger"))];
         keys_row(ui, ID.at(1), &row, app, None, &key, "");
         let row = Row { icon: Some('\u{E765}'), name: l.pick(Shortcut::Wheel.label()), help: l.tr("Nothing selected: uses the files you copied.", "Chưa chọn gì thì dùng tệp vừa sao chép."), ..Row::default() };

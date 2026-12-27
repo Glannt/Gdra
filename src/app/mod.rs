@@ -102,6 +102,8 @@ pub struct App {
     pub recorded: Option<Combo>,
     /// The text that was put on the clipboard last.
     pub copied: Option<String>,
+    /// Why the Explorer menu could not be written.
+    pub menu_error: Option<String>,
     exe: PathBuf,
     commands: Vec<Command>,
     notify: Arc<dyn Fn() + Send + Sync>,
@@ -113,7 +115,7 @@ impl App {
     pub fn open(dir: &Path, exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let store = Store::open(dir);
         let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now());
-        Self { store, images: Images::new(exe.clone(), notify.clone()), scan: Scan::new(dir, exe.clone(), notify.clone()), ffmpeg: Ffmpeg::new(exe.clone(), notify.clone()), jobs: Jobs::new(exe.clone(), history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, copied: None, exe, commands: Vec::new(), notify }
+        Self { store, images: Images::new(exe.clone(), notify.clone()), scan: Scan::new(dir, exe.clone(), notify.clone()), ffmpeg: Ffmpeg::new(exe.clone(), notify.clone()), jobs: Jobs::new(exe.clone(), history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, copied: None, menu_error: None, exe, commands: Vec::new(), notify }
     }
 
     /// Takes in what other threads and processes did; call after `notify`.

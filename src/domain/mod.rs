@@ -2,6 +2,7 @@ pub mod capability;
 pub mod context;
 pub mod conversion;
 pub mod jobs;
+pub mod menu;
 pub mod modules;
 pub mod output;
 pub mod pixels;

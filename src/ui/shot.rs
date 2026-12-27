@@ -30,6 +30,9 @@ fn scene(name: &str, dir: &Path) -> Scene {
     app.store.set("page", name.split('-').next().unwrap_or(name));
     if name == "activity-jobs" { jobs(&mut app); }
     if name.starts_with("scan") { scan(&mut app, name); }
+    if name.starts_with("menu-") { app.store.set("module.menu", "1"); }
+    if name == "menu-failed" { app.menu_error = Some("Access is denied.".into()); app.store.set("module.menu", "0"); }
+    if name == "menu-part" { app.store.set("module.audio", "0"); app.store.set("module.wheel", "0"); }
     if let Some(what) = name.strip_prefix("audio") { ffmpeg(&mut app, what.trim_start_matches('-')); }
     let mut main = MainWindow::default();
     if let Some(what) = name.strip_prefix("images-") { images(&mut app, &mut main, what); }
@@ -325,7 +328,7 @@ mod tests {
     #[test]
     fn every_text_of_the_main_window_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
-        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "scan", "scan-none", "scan-run", "audio", "audio-down", "audio-check", "audio-failed", "audio-own", "audio-busy", "audio-path"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
+        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "scan", "scan-none", "scan-run", "audio", "audio-down", "audio-check", "audio-failed", "audio-own", "audio-busy", "audio-path", "menu", "menu-on", "menu-failed", "menu-part"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
             let (mut view, _) = scene(page, &dir);
             let mut state = UiState::default();
             // As high as it takes to see the whole page.
