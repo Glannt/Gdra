@@ -37,6 +37,25 @@ strip = true
 opt-level = 3
 [profile.dev.package.tiny-skia-path]
 opt-level = 3
+# The same for the codecs: the engine tests take 6 s instead of 23.
+[profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.av1oxide]
+opt-level = 3
+[profile.dev.package.ravif]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
