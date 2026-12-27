@@ -190,12 +190,12 @@ fn remove_metadata_drops_exif() {
     seg.extend_from_slice(&tiff);
     jpg.splice(2..2, seg);
     std::fs::write(d.join("gps.jpg"), &jpg).unwrap();
-    let before = image_converter::domain::info::read(&d.join("gps.jpg"));
+    let before = image_converter::media::info::read(&d.join("gps.jpg"));
     assert!(before.iter().any(|f| f.1 == "Location (GPS)" && f.2 == "Present"));
     let mut jobs = Jobs::new(Arc::new(|| {}));
     let id = jobs.submit(op("tool.image.strip_metadata"), &FileContext::new([d.join("gps.jpg")]), None, "clean".into());
     assert_eq!(wait(&mut jobs, id), Status::Succeeded);
-    let after = image_converter::domain::info::read(&d.join("gps-clean.jpg"));
+    let after = image_converter::media::info::read(&d.join("gps-clean.jpg"));
     assert!(after.iter().any(|f| f.1 == "EXIF block" && f.2 == "None"), "{after:?}");
     assert_eq!(std::fs::read(d.join("gps.jpg")).unwrap(), jpg, "original untouched");
 }
@@ -218,14 +218,14 @@ fn editor_params_resize_rotate_and_reject_bad_values() {
 
 #[test]
 fn clipboard_text_and_image_become_new_files() {
-    use image_converter::domain::exec;
+    use image_converter::files::transfer;
     let d = dir("clip");
-    let (a, _) = exec::save_clipboard_text("PIXELFORGE-TEST xin chào", &d).unwrap();
-    let (b, _) = exec::save_clipboard_text("again", &d).unwrap();
+    let a = transfer::save_clipboard_text("PIXELFORGE-TEST xin chào", &d).unwrap();
+    let b = transfer::save_clipboard_text("again", &d).unwrap();
     assert_eq!(a.file_name().unwrap(), "Clipboard text.txt");
     assert_eq!(b.file_name().unwrap(), "Clipboard text (2).txt");
     assert!(std::fs::read_to_string(&a).unwrap().ends_with("xin chào"));
-    let (i, _) = exec::save_clipboard_image(&image::RgbaImage::new(3, 2), &d).unwrap();
+    let i = transfer::save_clipboard_image(&image::RgbaImage::new(3, 2), &d).unwrap();
     assert_eq!(image::image_dimensions(i).unwrap(), (3, 2));
 }
 

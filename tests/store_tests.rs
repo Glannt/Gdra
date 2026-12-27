@@ -225,3 +225,9 @@ fn write_atomic_creates_the_folder_and_replaces() {
     assert_eq!(names(&d.join("sub")), ["f.txt"]);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// eframe chose the folder in v0.4.0; this test goes when eframe does.
+#[test]
+fn the_data_folder_is_the_one_of_v040() {
+    assert_eq!(Some(image_converter::security::data_dir()), eframe::storage_dir("Gdra"));
+}

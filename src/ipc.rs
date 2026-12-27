@@ -1,0 +1,329 @@
+//! Messages between Gdra and its workers, over the worker's stdin and stdout. A frame is `u32 length | u8 tag | payload`
+//! (little endian, the length counts the tag). A worker may have been taken over by a hostile file, so every length is
+//! checked before memory is reserved, and anything odd is an error, never a panic.
+use crate::domain::{context::{FileKind, Item}, conversion::{Compression, ConversionSettings, OutputFormat}, reason::Reason, registry::{self, EditParams, Op}};
+use std::{ffi::OsString, io::{self, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}};
+
+const MAX_FRAME: usize = 128 << 10;
+/// Characters kept of one text, such as an error detail or a metadata value.
+const MAX_TEXT: usize = 500;
+/// Files in one job.
+pub const MAX_ITEMS: usize = 100_000;
+
+/// What one worker process is for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Task { Batch(Work), Info(PathBuf), Pick(Pick) }
+
+/// What a batch does to its files.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Work {
+    /// `dest`: the folder picked for Copy to and Move to. `suffix`: for the names of tool results, already translated.
+    Op { op: Op, dest: Option<PathBuf>, suffix: String },
+    /// The Images page. `replace`: earlier results may go to the Recycle Bin.
+    Images { settings: ConversionSettings, replace: bool },
+}
+
+impl Work {
+    /// Where the result of `input` goes.
+    pub fn folder(&self, input: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Op { op: Op::CopyTo | Op::MoveTo, dest, .. } => dest.clone(),
+            Self::Op { .. } => input.parent().map(Path::to_path_buf),
+            Self::Images { settings, .. } => Some(settings.folder(input)),
+        }
+    }
+    /// Its name in the job history.
+    pub fn id(&self) -> &'static str { match self { Self::Op { op, .. } => registry::id_of(*op), Self::Images { .. } => "image.batch" } }
+    /// All files give one result.
+    pub fn is_aggregate(&self) -> bool { matches!(self, Self::Op { op: Op::Zip, .. }) }
+}
+
+/// A file dialog: one folder, or any number of images.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick { pub folder: bool, pub title: String, /** Window handle the dialog belongs to. */ pub owner: u64 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToWorker {
+    Task(Task),
+    /// A file that "replace earlier results" must leave alone.
+    Keep(PathBuf),
+    Item(PathBuf, FileKind),
+    /// No more input: start. From now on the end of stdin means "cancel".
+    Go,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FromWorker {
+    /// Items are counted from 0 in the order they were sent.
+    Started(u32),
+    Done { item: u32, output: PathBuf },
+    Failed { item: u32, reason: Reason, detail: String },
+    /// One line of file information: section, name, value.
+    Field([String; 3]),
+    Picked(PathBuf),
+    End,
+}
+
+struct Out(Vec<u8>);
+
+impl Out {
+    fn u8(&mut self, v: u8) { self.0.push(v); }
+    fn u32(&mut self, v: u32) { self.0.extend(v.to_le_bytes()); }
+    fn u64(&mut self, v: u64) { self.0.extend(v.to_le_bytes()); }
+    fn text(&mut self, s: &str) {
+        let end = s.char_indices().nth(MAX_TEXT).map_or(s.len(), |(i, _)| i);
+        self.u32(end as u32);
+        self.0.extend(&s.as_bytes()[..end]);
+    }
+    /// UTF-16 as Windows has it, so a name with half a surrogate pair survives.
+    fn path(&mut self, p: &Path) {
+        let at = self.0.len();
+        self.u32(0);
+        for c in p.as_os_str().encode_wide() { self.0.extend(c.to_le_bytes()); }
+        let units = (self.0.len() - at - 4) as u32 / 2;
+        self.0[at..at + 4].copy_from_slice(&units.to_le_bytes());
+    }
+    fn some<T>(&mut self, v: Option<T>, put: impl FnOnce(&mut Self, T)) {
+        self.u8(v.is_some() as u8);
+        if let Some(v) = v { put(self, v); }
+    }
+    fn send(&self, w: &mut dyn Write) -> io::Result<()> {
+        if self.0.len() - 4 > MAX_FRAME { return Err(io::ErrorKind::InvalidInput.into()); }
+        let mut frame = (self.0.len() as u32 - 4).to_le_bytes().to_vec();
+        frame.extend(&self.0[4..]);
+        w.write_all(&frame)
+    }
+}
+
+struct In<'a>(&'a [u8]);
+
+impl<'a> In<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (head, rest) = self.0.split_at_checked(n)?;
+        self.0 = rest;
+        Some(head)
+    }
+    fn u8(&mut self) -> Option<u8> { self.take(1).map(|b| b[0]) }
+    fn flag(&mut self) -> Option<bool> { match self.u8()? { 0 => Some(false), 1 => Some(true), _ => None } }
+    fn u32(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?)) }
+    fn u64(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
+    fn text(&mut self) -> Option<String> {
+        let n = self.u32()? as usize;
+        if n > MAX_TEXT * 4 { return None; }
+        std::str::from_utf8(self.take(n)?).ok().map(str::to_string)
+    }
+    fn path(&mut self) -> Option<PathBuf> {
+        let bytes = (self.u32()? as usize).checked_mul(2)?;
+        let units: Vec<u16> = self.take(bytes)?.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+        (!units.is_empty() && !units.contains(&0)).then(|| OsString::from_wide(&units).into())
+    }
+    fn some<T>(&mut self, get: impl FnOnce(&mut Self) -> Option<T>) -> Option<Option<T>> {
+        if self.flag()? { get(self).map(Some) } else { Some(None) }
+    }
+}
+
+/// The next frame, `None` when the other side closed the pipe between two frames.
+fn receive<T>(r: &mut impl Read, parse: impl FnOnce(u8, &mut In) -> Option<T>) -> io::Result<Option<T>> {
+    let mut len = [0; 4];
+    if r.read(&mut len[..1])? == 0 { return Ok(None); }
+    r.read_exact(&mut len[1..])?;
+    let len = u32::from_le_bytes(len) as usize;
+    let bad = || io::Error::from(io::ErrorKind::InvalidData);
+    if len == 0 || len > MAX_FRAME { return Err(bad()); }
+    let mut frame = vec![0; len];
+    r.read_exact(&mut frame)?;
+    let mut payload = In(&frame[1..]);
+    let message = parse(frame[0], &mut payload).filter(|_| payload.0.is_empty());
+    message.map(Some).ok_or_else(bad)
+}
+
+/// A frame to fill: room for the length, then the tag.
+fn frame(tag: u8) -> Out { Out(vec![0, 0, 0, 0, tag]) }
+
+impl ToWorker {
+    pub fn write(&self, w: &mut dyn Write) -> io::Result<()> {
+        let o = match self {
+            Self::Task(Task::Batch(Work::Op { op, dest, suffix })) => {
+                let mut o = frame(1);
+                o.text(registry::id_of(*op));
+                if let Op::Edit(p) = op { put_edit(&mut o, p); }
+                o.some(dest.as_deref(), Out::path);
+                o.text(suffix);
+                o
+            }
+            Self::Task(Task::Batch(Work::Images { settings, replace })) => {
+                let mut o = frame(2);
+                put_settings(&mut o, settings);
+                o.u8(*replace as u8);
+                o
+            }
+            Self::Task(Task::Info(p)) => { let mut o = frame(3); o.path(p); o }
+            Self::Task(Task::Pick(p)) => { let mut o = frame(4); o.u8(p.folder as u8); o.text(&p.title); o.u64(p.owner); o }
+            Self::Keep(p) => { let mut o = frame(5); o.path(p); o }
+            Self::Item(p, kind) => { let mut o = frame(6); o.path(p); o.u8(*kind as u8); o }
+            Self::Go => frame(7),
+        };
+        o.send(w)
+    }
+
+    pub fn read(r: &mut impl Read) -> io::Result<Option<Self>> {
+        receive(r, |tag, i| Some(match tag {
+            1 => {
+                let id = i.text()?;
+                let mut op = registry::all().find(|d| d.id == id)?.op;
+                if let Op::Edit(p) = &mut op { *p = get_edit(i)?; }
+                Self::Task(Task::Batch(Work::Op { op, dest: i.some(In::path)?, suffix: i.text()? }))
+            }
+            2 => Self::Task(Task::Batch(Work::Images { settings: get_settings(i)?, replace: i.flag()? })),
+            3 => Self::Task(Task::Info(i.path()?)),
+            4 => Self::Task(Task::Pick(Pick { folder: i.flag()?, title: i.text()?, owner: i.u64()? })),
+            5 => Self::Keep(i.path()?),
+            6 => { let p = i.path()?; let kind = i.u8()?; Self::Item(p, FileKind::ALL.into_iter().find(|k| *k as u8 == kind)?) }
+            7 => Self::Go,
+            _ => return None,
+        }))
+    }
+}
+
+impl FromWorker {
+    pub fn write(&self, w: &mut dyn Write) -> io::Result<()> {
+        let o = match self {
+            Self::Started(n) => { let mut o = frame(1); o.u32(*n); o }
+            Self::Done { item, output } => { let mut o = frame(2); o.u32(*item); o.path(output); o }
+            Self::Failed { item, reason, detail } => { let mut o = frame(3); o.u32(*item); o.u8(*reason as u8); o.text(detail); o }
+            Self::Field(f) => { let mut o = frame(4); for s in f { o.text(s); } o }
+            Self::Picked(p) => { let mut o = frame(5); o.path(p); o }
+            Self::End => frame(6),
+        };
+        o.send(w)
+    }
+
+    pub fn read(r: &mut impl Read) -> io::Result<Option<Self>> {
+        receive(r, |tag, i| Some(match tag {
+            1 => Self::Started(i.u32()?),
+            2 => Self::Done { item: i.u32()?, output: i.path()? },
+            3 => Self::Failed { item: i.u32()?, reason: Reason::from_code(i.u8()?)?, detail: i.text()? },
+            4 => Self::Field([i.text()?, i.text()?, i.text()?]),
+            5 => Self::Picked(i.path()?),
+            6 => Self::End,
+            _ => return None,
+        }))
+    }
+}
+
+/// The input of a batch as the worker needs it.
+pub fn item(path: PathBuf, kind: FileKind) -> Item {
+    Item { name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path, kind }
+}
+
+fn put_edit(o: &mut Out, p: &EditParams) {
+    for v in [p.scale_pct as u32, p.max_side, p.rotate as u32] { o.u32(v); }
+    for v in [p.flip_h as u8, p.flip_v as u8, p.gray as u8, p.quality] { o.u8(v); }
+    o.text(p.format.extension());
+}
+
+fn get_edit(i: &mut In) -> Option<EditParams> {
+    Some(EditParams { scale_pct: i.u32()?.try_into().ok()?, max_side: i.u32()?, rotate: i.u32()?.try_into().ok()?,
+        flip_h: i.flag()?, flip_v: i.flag()?, gray: i.flag()?, quality: i.u8()?, format: get_format(i)? })
+}
+
+fn get_format(i: &mut In) -> Option<OutputFormat> {
+    let ext = i.text()?;
+    std::iter::once(OutputFormat::Same).chain(OutputFormat::ALL).find(|f| f.extension() == ext)
+}
+
+fn put_settings(o: &mut Out, s: &ConversionSettings) {
+    o.text(s.format.extension());
+    o.u8(s.quality);
+    o.u8(s.avif_speed);
+    o.some(s.output_dir.as_deref(), Out::path);
+    o.some(s.max_width, Out::u32);
+    o.some(s.max_height, Out::u32);
+    o.text(&s.compression.code());
+}
+
+fn get_settings(i: &mut In) -> Option<ConversionSettings> {
+    Some(ConversionSettings { format: get_format(i)?, quality: i.u8()?, avif_speed: i.u8()?, output_dir: i.some(In::path)?,
+        max_width: i.some(In::u32)?, max_height: i.some(In::u32)?, compression: Compression::from_code(&i.text()?)? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> (Vec<ToWorker>, Vec<FromWorker>) {
+        let odd: PathBuf = OsString::from_wide(&[0x43, 0x3A, 0x5C, 0xD800, 0x1EA3]).into(); // half a surrogate pair
+        let work = |op, dest: Option<&str>| ToWorker::Task(Task::Batch(Work::Op { op, dest: dest.map(PathBuf::from), suffix: "xoay".into() }));
+        let edit = EditParams { scale_pct: 250, max_side: 70_000, rotate: 270, flip_v: true, quality: 7, format: OutputFormat::WebP, ..Default::default() };
+        let settings = ConversionSettings { format: OutputFormat::Avif, quality: 3, output_dir: Some(odd.clone()), max_width: Some(9), compression: Compression::TargetKb(300), ..Default::default() };
+        let mut to: Vec<_> = registry::all().map(|d| work(d.op, None)).collect();
+        to.extend([work(Op::MoveTo, Some("D:\\đích")), work(Op::Edit(edit), None),
+            ToWorker::Task(Task::Batch(Work::Images { settings, replace: true })), ToWorker::Task(Task::Batch(Work::Images { settings: Default::default(), replace: false })),
+            ToWorker::Task(Task::Info(odd.clone())), ToWorker::Task(Task::Pick(Pick { folder: true, title: "Chọn".into(), owner: u64::MAX })),
+            ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go]);
+        let from = vec![FromWorker::Started(u32::MAX), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Other, detail: "ổ đĩa đầy".into() },
+            FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd), FromWorker::End];
+        (to, from)
+    }
+
+    fn bytes() -> (Vec<u8>, Vec<u8>) {
+        let (to, from) = all();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for m in &to { m.write(&mut a).unwrap(); }
+        for m in &from { m.write(&mut b).unwrap(); }
+        (a, b)
+    }
+
+    #[test]
+    fn every_message_reads_back() {
+        let ((to, from), (a, b)) = (all(), bytes());
+        let (mut a, mut b) = (&a[..], &b[..]);
+        for m in &to { assert_eq!(ToWorker::read(&mut a).unwrap().as_ref(), Some(m)); }
+        for m in &from { assert_eq!(FromWorker::read(&mut b).unwrap().as_ref(), Some(m)); }
+        assert_eq!((ToWorker::read(&mut a).unwrap(), FromWorker::read(&mut b).unwrap()), (None, None), "a closed pipe is not an error");
+    }
+
+    #[test]
+    fn long_texts_are_cut_and_long_paths_refused() {
+        let mut b = Vec::new();
+        FromWorker::Failed { item: 0, reason: Reason::Blocked, detail: "ả".repeat(200_000) }.write(&mut b).unwrap();
+        assert!(matches!(FromWorker::read(&mut &b[..]).unwrap(), Some(FromWorker::Failed { detail, .. }) if detail == "ả".repeat(MAX_TEXT)));
+        assert!(ToWorker::Keep("x".repeat(MAX_FRAME).into()).write(&mut Vec::new()).is_err());
+    }
+
+    /// A reader that fails the test when more is asked for than a frame may hold.
+    struct Bounded<'a>(&'a [u8]);
+    impl Read for Bounded<'_> {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { assert!(b.len() <= MAX_FRAME, "{} bytes reserved", b.len()); self.0.read(b) }
+    }
+
+    #[test]
+    fn bad_frames_are_errors() {
+        let read = |b: &[u8]| FromWorker::read(&mut Bounded(b)).map_err(|e| e.kind());
+        let frame = |tag: u8, payload: &[u8]| [&(payload.len() as u32 + 1).to_le_bytes()[..], &[tag], payload].concat();
+        assert_eq!(read(&[0xFF; 5]), Err(io::ErrorKind::InvalidData), "4 GB");
+        assert_eq!(read(&(MAX_FRAME as u32 + 1).to_le_bytes()), Err(io::ErrorKind::InvalidData));
+        assert_eq!(read(&[0; 4]), Err(io::ErrorKind::InvalidData), "no tag");
+        assert_eq!(read(&[9, 0]), Err(io::ErrorKind::UnexpectedEof), "cut off");
+        for (tag, payload) in [(0, &b""[..]), (99, b""), (1, b"abc"), (6, b"x"), (3, b"\0\0\0\0\xFF\0\0\0\0"), (5, b"\0\0\0\0"), (5, b"\x01\0\0\0\0\0"),
+            (5, b"\xFF\xFF\xFF\xFFab"), (4, b"\x01\0\0\0\xFF"), (4, b"\xFF\xFF\xFF\xFF")] {
+            assert_eq!(read(&frame(tag, payload)), Err(io::ErrorKind::InvalidData), "{tag} {payload:?}");
+        }
+    }
+
+    /// Changed, cut and random bytes give messages or errors, never a panic or a large reservation.
+    #[test]
+    fn fuzz() {
+        let (a, b) = bytes();
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as usize % n };
+        for round in 0..20_000 {
+            let mut bytes = match round % 3 { 0 => a.clone(), 1 => b.clone(), _ => (0..rnd(200)).map(|_| rnd(256) as u8).collect() };
+            for _ in 0..rnd(6) { if !bytes.is_empty() { let i = rnd(bytes.len()); bytes[i] = rnd(256) as u8; } }
+            bytes.truncate(rnd(bytes.len() + 1));
+            let (mut x, mut y) = (Bounded(&bytes), Bounded(&bytes));
+            while let Ok(Some(_)) = ToWorker::read(&mut x) {}
+            while let Ok(Some(_)) = FromWorker::read(&mut y) {}
+        }
+    }
+}

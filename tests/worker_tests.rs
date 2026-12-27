@@ -1,0 +1,311 @@
+//! The job pipeline as the resident uses it: real worker processes (`gdra --worker`, no window), started through `app`.
+//! Faults come from files named crash, panic, garbage or hang (debug builds, see `worker::batch`).
+use image_converter::{app::{App, history::History, host, jobs::{Job, Jobs, Status}},
+    domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, reason::Reason, registry::{self, Op}},
+    ipc::{FromWorker, Task, Work}};
+use std::{collections::HashSet, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, mpsc}, time::{Duration, Instant}};
+
+/// A folder for the files of one test, deleted at its end. The history lies beside it, so tests can count the files.
+struct Dir { root: PathBuf, files: PathBuf }
+impl std::ops::Deref for Dir { type Target = PathBuf; fn deref(&self) -> &PathBuf { &self.files } }
+impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); } }
+
+fn dir(name: &str) -> Dir {
+    let root = std::env::temp_dir().join(format!("gdra-worker-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("files")).unwrap();
+    Dir { files: root.join("files"), root }
+}
+
+fn gdra() -> PathBuf { env!("CARGO_BIN_EXE_gdra").into() }
+
+fn jobs(d: &Dir) -> Jobs {
+    // SAFETY: Windows guards its environment with a lock, and every test sets the same value.
+    unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") };
+    Jobs::new(gdra(), History::open(d.root.join("jobs.tsv"), 30, 0), Arc::new(|| {}))
+}
+
+fn picture(p: &Path, shade: u8) -> PathBuf {
+    image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8 ^ shade, (x * y) as u8])).save(p).unwrap();
+    p.to_path_buf()
+}
+fn pictures(d: &Path, names: &[&str]) -> Vec<PathBuf> { names.iter().enumerate().map(|(i, n)| picture(&d.join(n), i as u8 * 25)).collect() }
+
+fn op(op: Op) -> Work { Work::Op { op, dest: None, suffix: "new".into() } }
+fn images(format: OutputFormat, out: &Path, replace: bool) -> Work {
+    Work::Images { settings: ConversionSettings { format, output_dir: Some(out.into()), ..Default::default() }, replace }
+}
+
+fn wait(j: &mut Jobs, id: u64) -> &Job {
+    let t = Instant::now();
+    while j.list.iter().any(|j| j.id == id && j.status.active()) {
+        j.poll();
+        assert!(t.elapsed() < Duration::from_secs(60), "job hung");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    j.list.iter().find(|j| j.id == id).unwrap()
+}
+fn run(j: &mut Jobs, work: Work, files: &[PathBuf]) -> u64 { let id = j.submit(work, FileContext::new(files.to_vec())).unwrap(); wait(j, id); id }
+fn result<'a>(job: &'a Job, input: &Path) -> &'a Result<PathBuf, String> {
+    let mut all = job.items.iter().filter(|i| i.input == input);
+    let first = &all.next().expect("every input is answered").output;
+    assert!(all.next().is_none(), "and only once");
+    first
+}
+fn names(d: &Path) -> HashSet<String> { std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() }
+fn no_temp_in(d: &Path) -> bool { names(d).iter().all(|n| !n.starts_with(".gdra-")) }
+
+#[test]
+fn gdra_without_a_mode_does_nothing_and_a_worker_without_a_task_ends() {
+    assert!(Command::new(gdra()).status().unwrap().success());
+    for input in [&b""[..], b"\xFF\xFF\xFF\xFF\x01", b"\x01\0\0\0\x07"] {
+        let mut c = Command::new(gdra()).arg("--worker").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut c.stdin.take().unwrap(), input).unwrap();
+        let out = c.wait_with_output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{input:?}");
+    }
+}
+
+#[test]
+fn results_of_a_batch_never_replace_an_input_or_each_other() {
+    for replace in [false, true] {
+        let d = dir("same");
+        let inputs = pictures(&d, &["a.png", "a.jpg"]);
+        let before: Vec<_> = inputs.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        let mut j = jobs(&d);
+        for (format, total) in [(OutputFormat::WebP, 4), (OutputFormat::Jpeg, 6)] {
+            let id = run(&mut j, images(format, &d, replace), &inputs);
+            let job = j.list.iter().find(|j| j.id == id).unwrap();
+            assert_eq!(job.status, Status::Succeeded, "{:?}", job.items);
+            assert_eq!(names(&d).len(), total, "{format:?}, replace {replace}: two inputs, two results each");
+        }
+        assert_eq!(inputs.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>(), before);
+    }
+}
+
+/// The second worker must know what the first one made.
+#[test]
+fn a_crash_does_not_make_a_job_replace_its_own_results() {
+    let (d, out) = (dir("again"), dir("again-out"));
+    let inputs = pictures(&d, &["a.png", "a.jpg", "a.bmp", "crash.png", "a.gif", "a.tiff", "a.tga", "a.qoi"]);
+    let mut j = jobs(&d);
+    let id = run(&mut j, images(OutputFormat::WebP, &out, true), &inputs);
+    let made: HashSet<_> = wait(&mut j, id).items.iter().filter_map(|i| i.output.clone().ok()).collect();
+    assert_eq!((made.len(), names(&out).len()), (7, 7), "{made:?}");
+}
+
+#[test]
+fn a_fault_fails_only_its_own_file() {
+    for (fault, reason) in [("crash", Reason::Crashed), ("panic", Reason::Crashed), ("garbage", Reason::Internal)] {
+        let d = dir(fault);
+        let bad = format!("{fault}.png");
+        let inputs = pictures(&d, &["a.png", &bad, "b.png", "c.png", "d.png", "e.png", "f.png", "g.png", "h.png", "i.png"]);
+        let mut j = jobs(&d);
+        let id = run(&mut j, op(Op::Convert(OutputFormat::Jpeg)), &inputs);
+        let job = wait(&mut j, id);
+        assert_eq!((job.status, job.items.len()), (Status::Partial, 10));
+        for p in &inputs {
+            let r = result(job, p);
+            if p.ends_with(&bad) { assert_eq!(r.as_ref().unwrap_err(), reason.key()); } else { assert_eq!(r.as_ref().unwrap(), &p.with_extension("jpg")); }
+        }
+        assert!(no_temp_in(&d));
+    }
+}
+
+#[test]
+fn cancel_ends_the_job_within_a_second_and_leaves_no_temp_file() {
+    let d = dir("cancel");
+    let inputs = pictures(&d, &["a.png", "hang.png", "b.png"]);
+    let mut j = jobs(&d);
+    let id = j.submit(op(Op::Convert(OutputFormat::Jpeg)), FileContext::new(inputs.clone())).unwrap();
+    let after = j.submit(op(Op::Grayscale), FileContext::new(inputs[..1].to_vec())).unwrap();
+    let t = Instant::now();
+    while no_temp_in(&d) || j.list[0].items.len() < 2 { j.poll(); assert!(t.elapsed() < Duration::from_secs(20)); std::thread::sleep(Duration::from_millis(5)); }
+    let t = Instant::now();
+    j.cancel(id);
+    let job = wait(&mut j, id);
+    let took = t.elapsed();
+    println!("cancelled in {took:?}");
+    assert!(took < Duration::from_millis(1200), "{took:?}");
+    assert_eq!(job.status, Status::Cancelled);
+    assert_eq!(result(job, &inputs[1]).as_ref().unwrap_err(), Reason::Cancelled.key());
+    assert!(result(job, &inputs[0]).is_ok() && result(job, &inputs[2]).is_ok(), "finished files count");
+    assert!(no_temp_in(&d), "{:?}", names(&d));
+    assert_eq!(wait(&mut j, after).status, Status::Succeeded, "the next job runs");
+}
+
+#[test]
+fn a_silent_worker_is_given_up() {
+    let d = dir("silent");
+    let inputs = pictures(&d, &["a.png", "hang.png", "b.png"]);
+    let mut j = jobs(&d);
+    j.silence = Duration::from_secs(2);
+    let id = run(&mut j, op(Op::Convert(OutputFormat::Jpeg)), &inputs);
+    let job = wait(&mut j, id);
+    assert_eq!((job.status, job.items.len()), (Status::Partial, 3));
+    assert_eq!(result(job, &inputs[1]).as_ref().unwrap_err(), Reason::TookTooLong.key());
+    assert!(no_temp_in(&d));
+}
+
+#[test]
+fn jobs_run_in_order_and_a_waiting_one_can_be_cancelled() {
+    let d = dir("order");
+    let inputs = pictures(&d, &["a.png", "b.png", "c.png"]);
+    let mut j = jobs(&d);
+    let ids: Vec<_> = [OutputFormat::Jpeg, OutputFormat::Bmp, OutputFormat::Gif, OutputFormat::Tga].map(|f| j.submit(op(Op::Convert(f)), FileContext::new(inputs.clone())).unwrap()).into();
+    assert_eq!(j.list.iter().map(|j| j.status).collect::<Vec<_>>(), [Status::Running, Status::Queued, Status::Queued, Status::Queued]);
+    j.cancel(ids[2]);
+    let mut ended = Vec::new();
+    let t = Instant::now();
+    while ended.len() < 3 {
+        ended.extend(j.poll());
+        assert!(j.list.iter().filter(|j| j.status == Status::Running).count() <= 1);
+        assert!(t.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(ended, [ids[0], ids[1], ids[3]]);
+    assert_eq!(j.list.iter().map(|j| j.status).collect::<Vec<_>>(), [Status::Succeeded, Status::Succeeded, Status::Cancelled, Status::Succeeded]);
+    assert!(!d.join("a.gif").exists() && d.join("a.tga").exists());
+    assert_eq!(j.history.entries().iter().map(|e| e.op.as_str()).collect::<Vec<_>>(), ["convert.image.tga", "convert.image.bmp", "convert.image.jpg", "convert.image.gif"]);
+}
+
+#[test]
+fn stop_ends_all_jobs() {
+    let d = dir("stop");
+    let inputs = pictures(&d, &["hang.png", "a.png"]);
+    let mut j = jobs(&d);
+    for _ in 0..2 { j.submit(op(Op::Grayscale), FileContext::new(inputs.clone())).unwrap(); }
+    std::thread::sleep(Duration::from_millis(500));
+    j.stop();
+    assert!(j.list.iter().all(|j| j.status == Status::Cancelled));
+    assert!(no_temp_in(&d));
+}
+
+#[test]
+fn a_dangerous_image_is_blocked_and_stays_where_it_is() {
+    let d = dir("evil");
+    // Harmless marker payload: a PNG with a ZIP appended (polyglot).
+    let p = picture(&d.join("cat.png"), 0);
+    let mut bytes = std::fs::read(&p).unwrap();
+    bytes.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x05\0\0\0a.txtPIXELFORGE-TEST");
+    std::fs::write(&p, &bytes).unwrap();
+    let mut j = jobs(&d);
+    for work in [op(Op::Convert(OutputFormat::Jpeg)), images(OutputFormat::WebP, &d, true)] {
+        let id = run(&mut j, work, std::slice::from_ref(&p));
+        let job = wait(&mut j, id);
+        assert_eq!(job.status, Status::Failed);
+        let (reason, detail) = Reason::parse(job.items[0].output.as_ref().unwrap_err());
+        assert!(reason == Reason::Blocked && !detail.is_empty());
+    }
+    assert_eq!(names(&d), HashSet::from(["cat.png".to_string()]));
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+}
+
+#[test]
+fn stale_files_fail_and_retry_runs_only_the_failed_ones() {
+    let d = dir("retry");
+    let inputs = pictures(&d, &["good.png", "gone.png", "bad.png"]);
+    std::fs::write(&inputs[2], b"PIXELFORGE-TEST not an image").unwrap();
+    let files = FileContext::new(inputs.clone());
+    std::fs::remove_file(&inputs[1]).unwrap();
+    let mut j = jobs(&d);
+    let id = j.submit(op(Op::Convert(OutputFormat::Jpeg)), files).unwrap();
+    let job = wait(&mut j, id);
+    assert_eq!(job.status, Status::Partial);
+    assert_eq!(result(job, &inputs[1]).as_ref().unwrap_err(), Reason::Changed.key());
+    picture(&inputs[2], 0);
+    let again = j.retry(id).unwrap();
+    let job = wait(&mut j, again);
+    assert_eq!((job.status, job.total), (Status::Succeeded, 1), "gone.png is dropped");
+    assert_eq!(j.retry(again), None);
+}
+
+#[test]
+fn file_actions_run_in_the_worker_and_can_be_undone() {
+    let (d, dest) = (dir("move"), dir("move-dest"));
+    let inputs = pictures(&d, &["a.png", "b.png"]);
+    std::fs::write(dest.join("a.png"), b"theirs").unwrap();
+    let mut j = jobs(&d);
+    let id = run(&mut j, Work::Op { op: Op::MoveTo, dest: Some(dest.clone()), suffix: String::new() }, &inputs);
+    assert_eq!(result(wait(&mut j, id), &inputs[0]).as_ref().unwrap(), &dest.join("a (2).png"));
+    assert!(names(&d).is_empty());
+    assert_eq!(j.undo(id), Ok(2));
+    assert!(j.undo(id).is_err(), "once");
+    assert_eq!((names(&d).len(), std::fs::read(dest.join("a.png")).unwrap()), (2, b"theirs".to_vec()));
+    let id = run(&mut j, op(Op::Zip), &inputs);
+    let job = wait(&mut j, id);
+    assert_eq!((job.total, job.items[0].output.as_ref().unwrap()), (1, &d.join("Archive.zip")));
+}
+
+/// The destination is inside the copied folder: the copy must not copy itself.
+#[test]
+fn a_folder_can_be_copied_into_itself() {
+    let d = dir("inside");
+    std::fs::create_dir_all(d.join("f/sub")).unwrap();
+    std::fs::write(d.join("f/x.txt"), "x").unwrap();
+    let mut j = jobs(&d);
+    let id = run(&mut j, Work::Op { op: Op::CopyTo, dest: Some(d.join("f")), suffix: String::new() }, &[d.join("f")]);
+    assert_eq!(wait(&mut j, id).status, Status::Succeeded);
+    assert_eq!(names(&d.join("f/f")), HashSet::from(["x.txt".to_string(), "sub".to_string()]));
+}
+
+#[test]
+fn a_missing_program_fails_the_job() {
+    let d = dir("no-exe");
+    let inputs = pictures(&d, &["a.png", "b.png"]);
+    let mut j = Jobs::new(d.join("none.exe"), History::open(d.join("jobs.tsv"), 30, 0), Arc::new(|| {}));
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    let job = wait(&mut j, id);
+    assert_eq!((job.status, job.items.len()), (Status::Failed, 2));
+    assert_eq!(Reason::parse(job.items[0].output.as_ref().unwrap_err()).0, Reason::Internal);
+}
+
+#[test]
+fn file_information_comes_from_a_worker() {
+    let d = dir("info");
+    let p = picture(&d.join("a.png"), 0);
+    let (tx, rx) = mpsc::channel();
+    let (fields, end) = (tx.clone(), tx);
+    let handle = host::ask(gdra(), Task::Info(p), move |m| { let _ = fields.send(Ok(m)); }, move |r| { let _ = end.send(Err(r)); }).unwrap();
+    let all: Vec<_> = rx.iter().take_while(|m| m != &Err(Ok(()))).collect();
+    assert!(all.contains(&Ok(FromWorker::Field(["Image", "Dimensions", "64 × 48 px"].map(String::from)))), "{all:?}");
+    handle.stop();
+}
+
+#[test]
+fn app_checks_the_files_and_names_results_in_the_users_language() {
+    let (d, data) = (dir("app"), dir("app-data"));
+    let p = picture(&d.join("a.png"), 0);
+    let mut app = App::open(&data, gdra(), Arc::new(|| {}));
+    let get = |id: &str| registry::all().find(|d| d.id == id).unwrap();
+    let files = || FileContext::new([p.clone()]);
+    assert_eq!(app.run(&get("convert.image.png"), files(), None, true), Err("Already in this format"));
+    let id = app.run(&get("tool.image.grayscale"), files(), None, true).unwrap();
+    wait(&mut app.jobs, id);
+    app.store.set("english_suffix", "1");
+    let id = app.run(&get("tool.image.grayscale"), files(), None, true).unwrap();
+    wait(&mut app.jobs, id);
+    assert_eq!(names(&d), HashSet::from(["a.png", "a-xám.png", "a-gray.png"].map(String::from)));
+    assert_eq!(App::open(&data, gdra(), Arc::new(|| {})).jobs.history.entries().len(), 2);
+}
+
+/// Manual: `cargo test --release --test worker_tests measure -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn measure() {
+    let d = dir("measure");
+    let src = d.join("big.jpg");
+    let mut seed = 1u32;
+    image::RgbImage::from_fn(4000, 3000, |x, y| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); let n = (seed >> 28) as u8; image::Rgb([(x / 16) as u8 ^ n, (y / 12) as u8 ^ n, ((x + y) / 28) as u8 ^ n]) }).save(&src).unwrap();
+    let mut j = jobs(&d);
+    let t = Instant::now();
+    run(&mut j, op(Op::Convert(OutputFormat::WebP)), std::slice::from_ref(&src));
+    println!("12 MP JPG ({} KB) to WebP: {:?}", std::fs::metadata(&src).unwrap().len() / 1024, t.elapsed());
+    let id = j.submit(op(Op::Convert(OutputFormat::Avif)), FileContext::new([src])).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let t = Instant::now();
+    j.cancel(id);
+    wait(&mut j, id);
+    println!("AVIF cancelled in {:?}", t.elapsed());
+    assert!(no_temp_in(&d));
+}

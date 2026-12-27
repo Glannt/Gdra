@@ -1,0 +1,62 @@
+//! `Gdra.exe --worker`: one task, then exit. It reads the task from stdin, answers on stdout (see `ipc`) and never opens
+//! a window, except for the file dialog it is asked for. Everything that needs much memory or may crash runs here.
+pub mod batch;
+mod dialog;
+
+use crate::{domain::output::Replace, ipc::{self, FromWorker, Task, ToWorker, MAX_ITEMS}, media::info};
+use std::{io::{self, Read, Write}, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
+
+pub const ARG: &str = "--worker";
+/// Exit codes: a panic (as in the scan worker), and input or output that broke off.
+const PANICKED: i32 = 4;
+const BAD_PIPE: i32 = 5;
+
+/// Runs the task; the result is the exit code.
+pub fn main() -> i32 {
+    // Debug builds would go on with one thread less; release builds abort. Both must look the same to the resident.
+    std::panic::set_hook(Box::new(|_| exit(PANICKED)));
+    let Ok(Some((task, items, keep))) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        let _ = io::stdin().read(&mut [0]); // nothing more is sent, so this ends when the resident closes the pipe or dies
+        stop.store(true, Ordering::Relaxed);
+    });
+    let out = Mutex::new(io::stdout());
+    let send = |m: FromWorker| {
+        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+        if m.write(&mut *out).and_then(|()| out.flush()).is_err() { exit(BAD_PIPE); }
+    };
+    match task {
+        Task::Batch(work) => batch::run(&work, &items, keep.as_ref(), &cancel, &send),
+        Task::Info(path) => {
+            let field = |(section, name, value): info::Field| send(FromWorker::Field([section.into(), name.into(), value]));
+            info::read(&path).into_iter().for_each(field);
+            if info::is_media(&path) { info::media(&path, &cancel).into_iter().for_each(field); }
+        }
+        Task::Pick(p) => dialog::pick(&p).into_iter().for_each(|p| send(FromWorker::Picked(p))),
+    }
+    send(FromWorker::End);
+    0
+}
+
+type Input = (Task, Vec<crate::domain::context::Item>, Option<Replace>);
+
+/// Everything up to `Go`. `None` when the resident went away first.
+fn read_task(r: &mut impl Read) -> io::Result<Option<Input>> {
+    let bad = || io::Error::from(io::ErrorKind::InvalidData);
+    let Some(ToWorker::Task(task)) = ToWorker::read(r)? else { return Err(bad()) };
+    let (mut items, mut keep) = (Vec::new(), Vec::new());
+    loop {
+        match ToWorker::read(r)? {
+            None => return Ok(None),
+            Some(ToWorker::Item(path, kind)) if items.len() < MAX_ITEMS => items.push(ipc::item(path, kind)),
+            // Every input and at most one result of each.
+            Some(ToWorker::Keep(path)) if keep.len() < 2 * MAX_ITEMS => keep.push(path),
+            Some(ToWorker::Go) => break,
+            Some(_) => return Err(bad()),
+        }
+    }
+    let replace = if keep.is_empty() { None } else { Replace::new(&keep) };
+    Ok(Some((task, items, replace)))
+}

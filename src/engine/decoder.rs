@@ -47,25 +47,30 @@ pub fn decode_bytes(path: &Path, bytes: &[u8]) -> Result<DynamicImage> {
 }
 
 /// Size of the decoded image (after EXIF orientation), read from the header where the format allows.
-pub fn dimensions(path: &Path) -> Result<(u32, u32)> {
-    if has_ext(path, "svg") { let s = svg_size(&svg_tree(path, &read(path)?)?); return Ok((s.0 as u32, s.1 as u32)); }
+pub fn dimensions(path: &Path) -> Result<(u32, u32)> { header(path).map(|(w, h, _)| (w, h)) }
+
+/// `dimensions`, and the bytes one decoded RGBA pixel takes: 4, or 8 and more for deep colours.
+pub fn header(path: &Path) -> Result<(u32, u32, u32)> {
+    if has_ext(path, "svg") { let s = svg_size(&svg_tree(path, &read(path)?)?); return Ok((s.0 as u32, s.1 as u32, 4)); }
     let mut head = Vec::new();
     std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head)).with_context(|| format!("Cannot open {}", path.display()))?;
     match special(path, &head) {
         Some(ImageFormat::Avif) => {
             let info = av1oxide::avif::parse_info(&read(path)?).map_err(|e| anyhow::anyhow!("Cannot read AVIF header: {e:?}"))?;
-            return Ok((info.width, info.height));
+            return Ok((info.width, info.height, 4));
         }
         Some(_) => {
             let f = webp::BitstreamFeatures::new(&head).with_context(|| format!("Cannot read dimensions for {}", path.display()))?;
-            return Ok((f.width(), f.height()));
+            return Ok((f.width(), f.height(), 4));
         }
         None => {}
     }
     let mut decoder = reader(path)?.into_decoder().with_context(|| format!("Cannot read dimensions for {}", path.display()))?;
     let (w, h) = decoder.dimensions();
+    let color = decoder.color_type();
+    let pixel = 4 * color.bytes_per_pixel() as u32 / color.channel_count() as u32;
     let turned = matches!(decoder.orientation(), Ok(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH));
-    Ok(if turned { (h, w) } else { (w, h) })
+    Ok(if turned { (h, w, pixel) } else { (w, h, pixel) })
 }
 
 /// An SVG is drawn so its longer side is at least this many pixels (icons are often 24 px), and at most `SVG_MAX`.

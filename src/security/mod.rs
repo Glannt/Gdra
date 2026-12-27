@@ -7,6 +7,7 @@ pub mod quarantine;
 pub mod sandbox;
 mod stego;
 
+use crate::domain::reason::Reason;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
@@ -83,7 +84,9 @@ pub fn scan(path: &Path, opts: &Options) -> ScanReport {
                 sandbox::Outcome::Rejected(why) => f.push(Finding { score: 0, en: "The image cannot be decoded", vi: "Không giải mã được ảnh", detail: why }),
                 sandbox::Outcome::Decoded { stego: Some(p) } if p > 0.99 => f.push(Finding { score: 5,
                     en: "Pixel data may carry a hidden message (LSB steganography)", vi: "Dữ liệu pixel có thể giấu tin (LSB)", detail: format!("p = {p:.3}") }),
-                _ => {}
+                sandbox::Outcome::NoMemory => f.push(not_scanned("memory".into())),
+                sandbox::Outcome::Unavailable(why) => f.push(not_scanned(why)),
+                sandbox::Outcome::Decoded { .. } => {}
             }
         }
     }
@@ -94,6 +97,11 @@ pub fn scan(path: &Path, opts: &Options) -> ScanReport {
         f.push(Finding { score: 100, en: "ClamAV reported a threat", vi: "ClamAV báo có mối đe doạ", detail: "clamscan".into() });
     }
     finish(f, sha)
+}
+
+fn not_scanned(detail: String) -> Finding {
+    let (en, vi) = Reason::NotScanned.label();
+    Finding { score: 0, en, vi, detail }
 }
 
 /// Content checks only (no file name, hash or antivirus): `path` just supplies the expected extension.
@@ -128,8 +136,20 @@ pub fn load_blocklist(path: &Path) -> HashSet<String> {
         .filter(|l| l.len() == 64).collect()
 }
 
-/// Per-user data folder (`%APPDATA%\PixelForge\data` on Windows), shared with the window state.
-pub fn data_dir() -> PathBuf { eframe::storage_dir("Gdra").unwrap_or_else(|| PathBuf::from(".gdra")) }
+/// Per-user data folder, `%APPDATA%\Gdra\data`. Windows is asked, not the environment, as v0.4.0 did.
+pub fn data_dir() -> PathBuf {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY}};
+    use std::os::windows::ffi::OsStringExt;
+    // SAFETY: on success Windows returns a string that ends in 0 and is ours to free.
+    let roaming = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, None).map(|p| {
+            let path = PathBuf::from(std::ffi::OsString::from_wide(p.as_wide()));
+            CoTaskMemFree(Some(p.as_ptr().cast()));
+            path
+        })
+    };
+    roaming.map_or_else(|_| PathBuf::from(".gdra"), |p| p.join("Gdra").join("data"))
+}
 
 /// One CSV report for the queue and the quarantine (UTF-8 with BOM so Excel reads Vietnamese).
 /// Rows: file, status, score, sha256, reasons.

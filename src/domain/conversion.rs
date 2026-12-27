@@ -1,5 +1,5 @@
 //! Image formats and the settings of one conversion.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat { Same, Jpeg, Png, WebP, Avif, Bmp, Tiff, Gif, Ico, Tga, Qoi }
@@ -23,7 +23,7 @@ impl OutputFormat {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConversionSettings {
     pub format: OutputFormat,
     pub quality: u8,
@@ -32,6 +32,13 @@ pub struct ConversionSettings {
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
     pub compression: Compression,
+}
+
+impl ConversionSettings {
+    /// Where the result of `input` goes: the chosen folder, or `converted` next to it.
+    pub fn folder(&self, input: &Path) -> PathBuf {
+        self.output_dir.clone().unwrap_or_else(|| input.with_file_name("converted"))
+    }
 }
 
 impl Default for ConversionSettings {

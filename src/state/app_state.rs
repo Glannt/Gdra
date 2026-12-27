@@ -1,5 +1,5 @@
 use crate::ui::i18n::tr;
-use std::{path::{Path, PathBuf}, sync::mpsc::TryRecvError};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::mpsc::TryRecvError};
 use crate::{security::{self, quarantine, Verdict}, engine::worker::{self, ConversionTask, WorkerEvent}, domain::{conversion::{Compression, ConversionSettings, OutputFormat}, preset::{self, Preset}}};
 
 use super::image_file::{FileStatus, ImageFile};
@@ -86,15 +86,16 @@ impl AppState {
         });
         for r in done {
             let rescan = !r.reports.is_empty();
-            for (path, report) in r.reports { if let Some(f) = self.files.iter_mut().find(|f| f.path == path) { f.scan = Some(report); } }
+            let mut reports: HashMap<PathBuf, _> = r.reports.into_iter().collect();
+            for f in &mut self.files { if let Some(report) = reports.remove(&f.path) { f.scan = Some(report); } }
             if !r.quarantined.is_empty() {
-                self.files.retain(|f| !r.quarantined.iter().any(|q| q.original == f.path));
+                let gone: HashSet<&PathBuf> = r.quarantined.iter().map(|q| &q.original).collect();
+                self.files.retain(|f| !gone.contains(&f.path));
                 self.selected_index = None; // indices shifted
             }
+            let mut known: HashSet<PathBuf> = self.files.iter().map(|f| f.path.clone()).collect();
             let mut added = 0;
-            for file in r.files {
-                if !self.files.iter().any(|f| f.path == file.path) { self.files.push(file); added += 1; }
-            }
+            for file in r.files { if known.insert(file.path.clone()) { self.files.push(file); added += 1; } }
             // A single dropped image is previewed right away; a batch waits for the user to pick one.
             if added == 1 && r.folders == 0 && self.selected_index.is_none() { self.selected_index = Some(self.files.len() - 1); }
             let mut msg = format!("{} {added} {}", tr("Added", "Đã thêm"), tr("image(s)", "ảnh"));
@@ -131,7 +132,8 @@ impl AppState {
     fn start_paths(&mut self, paths: Vec<PathBuf>) {
         if self.is_running || paths.is_empty() { return; }
         self.completed=0; self.failed=0; self.skipped=0; self.job_total=paths.len();
-        for f in self.files.iter_mut().filter(|f| paths.contains(&f.path)) { f.status=FileStatus::Queued; f.output_size=None; f.output_path=None; }
+        let chosen: HashSet<&PathBuf> = paths.iter().collect();
+        for f in self.files.iter_mut().filter(|f| chosen.contains(&f.path)) { f.status=FileStatus::Queued; f.output_size=None; f.output_path=None; }
         let workers=std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
         self.task=Some(worker::start(paths,self.effective_settings(),self.replace_results,workers));
         self.is_running=true; self.message=tr("Compression started", "Bắt đầu nén").into();
@@ -159,22 +161,24 @@ impl AppState {
             return;
         }
 
+        if events.is_empty() { return; }
+        let rows: HashMap<PathBuf, usize> = self.files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
         let mut done = false;
         for event in events {
             match event {
                 WorkerEvent::Started(path) => {
-                    if let Some(file) = self.files.iter_mut().find(|f| f.path == path) {
+                    if let Some(file) = rows.get(&path).map(|i| &mut self.files[*i]) {
                         file.status = FileStatus::Processing;
                     }
                 }
                 WorkerEvent::Skipped(path) => {
-                    if let Some(file) = self.files.iter_mut().find(|f| f.path == path) {
+                    if let Some(file) = rows.get(&path).map(|i| &mut self.files[*i]) {
                         file.status = FileStatus::Skipped(tr("Cancelled", "Đã huỷ").into());
                         self.skipped += 1;
                     }
                 }
                 WorkerEvent::Finished { input, result } => {
-                    if let Some(file) = self.files.iter_mut().find(|f| f.path == input) {
+                    if let Some(file) = rows.get(&input).map(|i| &mut self.files[*i]) {
                         match result {
                             Ok(result) => {
                                 file.status = FileStatus::Completed;
@@ -268,6 +272,23 @@ mod tests {
         s.settings.compression = Compression::TargetKb(1); // 1024 bytes each at most
         assert_eq!(s.estimate_output(100, 40), Some(400 + 1024));
         assert_eq!(s.estimate_output(0, 40), None);
+    }
+
+    /// Comparing every new file with every old one took 50 million comparisons.
+    #[test]
+    fn adding_many_files_is_quick() {
+        let mut s = AppState::default();
+        let file = |i: usize| ImageFile { path: format!("C:/a folder with a long name/picture {i}.png").into(), name: String::new(), size_bytes: 1, width: None, height: None,
+            format: "PNG".into(), output_size: None, output_path: None, status: FileStatus::Queued, scan: None };
+        for _ in 0..2 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(ScanResult { files: (0..10_000).map(file).collect(), folders: 1, ignored: 0, quarantined: vec![], reports: vec![] }).unwrap();
+            s.scans.push(rx);
+            let t = std::time::Instant::now();
+            s.poll();
+            assert!(t.elapsed() < std::time::Duration::from_millis(200), "{:?}", t.elapsed());
+            assert_eq!(s.files.len(), 10_000);
+        }
     }
 
     #[test]

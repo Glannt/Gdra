@@ -3,7 +3,7 @@
 //! `input \x1f !error`, joined by `\x1e`. Windows paths cannot contain these characters.
 //! Only the newest jobs are kept in memory, without their items: a job of 10,000 files is read when it is opened.
 use super::store::write_atomic;
-use crate::domain::jobs::{ItemResult, Status};
+use super::jobs::{ItemResult, Status};
 use std::{fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, path::PathBuf};
 
 /// Jobs listed; older ones stay in the file until they are too old.

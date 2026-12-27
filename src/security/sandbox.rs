@@ -1,6 +1,6 @@
 //! Test-decode in a separate, limited process (docs §3.6). The app runs itself as
 //! `<exe> --scan-worker <file>`; on Windows the child sits in a Job Object (memory cap, no child processes,
-//! killed with the job). A crash, a timeout or hitting the memory cap means the file attacks the decoder.
+//! killed with the job). A crash or a timeout means the file attacks the decoder.
 //! The worker also runs the LSB steganalysis (§3.8) since it already has the pixels.
 use std::{io::{Read, Write}, path::Path, process::{Command, Stdio}, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 
@@ -18,8 +18,10 @@ pub enum Outcome {
     Rejected(String),
     /// The decoder panicked: a bug, not necessarily an attack.
     Panicked,
-    /// Crashed, was killed by the memory cap, or ran past the timeout.
+    /// Crashed or ran past the timeout.
     Abnormal(String),
+    /// Reached the memory cap, as an honest huge image also does: says nothing about the file.
+    NoMemory,
     /// The worker could not be started.
     Unavailable(String),
 }
@@ -45,7 +47,7 @@ pub fn check(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) 
 
 fn run(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) -> Outcome {
     let mut cmd = Command::new(exe);
-    cmd.arg(WORKER_ARG).arg(file).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg(WORKER_ARG).arg(file).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(m) = test_mode { cmd.env("PIXELFORGE_WORKER_TEST", m); }
     #[cfg(windows)]
     {
@@ -55,7 +57,7 @@ fn run(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) -> Out
     let mut child = match cmd.spawn() { Ok(c) => c, Err(e) => return Outcome::Unavailable(e.to_string()) };
     // The worker waits for one byte on stdin, so it is inside the job before it touches the file.
     #[cfg(windows)]
-    let _job = match job::confine(&child, limits.memory, 1) {
+    let job = match job::confine(&child, limits.memory, 1) {
         Ok(j) => j,
         Err(e) => { let _ = child.kill(); return Outcome::Unavailable(e); }
     };
@@ -76,6 +78,13 @@ fn run(exe: &Path, file: &Path, limits: &Limits, test_mode: Option<&str>) -> Out
     };
     let mut out = String::new();
     if let Some(mut s) = child.stdout.take() { let _ = s.read_to_string(&mut out); }
+    // One allocation over the cap fails without raising the peak: then the Rust runtime says so before it aborts.
+    #[cfg(windows)]
+    if !matches!(status.code(), Some(OK | DECODE_ERROR | PANICKED)) {
+        let mut said = Vec::new();
+        if let Some(s) = child.stderr.take() { let _ = s.take(4096).read_to_end(&mut said); }
+        if job.peak_memory() >= limits.memory / 10 * 9 || said.starts_with(b"memory allocation of") { return Outcome::NoMemory; }
+    }
     match status.code() {
         Some(OK) => Outcome::Decoded { stego: out.lines().find_map(|l| l.strip_prefix("stego ")?.trim().parse().ok()) },
         Some(DECODE_ERROR) => Outcome::Rejected(out.trim().chars().take(200).collect()),
@@ -95,6 +104,8 @@ pub fn worker_main(file: &Path) -> i32 {
             "hang" => std::thread::sleep(Duration::from_secs(3600)),
             "crash" => std::process::abort(),
             "oom" => { let v = vec![1u8; 512 << 20]; std::hint::black_box(&v); } // over the 256 MB test cap, under any real RAM limit
+            // Many small blocks, given up just under the cap: only the job's peak tells.
+            "oom-slow" => { let v: Vec<_> = (0..240).map(|_| vec![1u8; 1 << 20]).collect(); std::hint::black_box(&v); std::process::exit(-1); }
             _ => {}
         }
     }
@@ -134,6 +145,31 @@ pub(crate) mod job {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             }
+        }
+    }
+
+    impl Job {
+        /// The most memory one process of the job has had, in bytes.
+        pub fn peak_memory(&self) -> usize {
+            // SAFETY: the buffer is the struct this query fills, with its size.
+            unsafe {
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                QueryInformationJobObject(self.0, JobObjectExtendedLimitInformation, &mut info as *mut _ as *mut _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32, std::ptr::null_mut());
+                info.PeakProcessMemoryUsed
+            }
+        }
+    }
+
+    /// Total and free memory of this PC, in bytes.
+    pub fn ram() -> (u64, u64) {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: the struct says its own size, as the call asks for.
+        unsafe {
+            let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+            m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            GlobalMemoryStatusEx(&mut m);
+            (m.ullTotalPhys, m.ullAvailPhys)
         }
     }
 

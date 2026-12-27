@@ -1,22 +1,13 @@
-//! Job queue (SPEC §5.4, S12): background execution, per-item results, cooperative cancel, undo records.
-use super::{context::FileContext, exec::{self, Undo}, reason::Reason, registry::{Batch, Descriptor, Op}};
+//! Job queue of the egui app, on threads of its own process. `app::jobs` replaces it; this file goes with that app.
+use super::{context::FileContext, undo::Undo, reason::Reason, registry::{Batch, Descriptor, Op}};
 use rayon::prelude::*;
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, time::{Duration, SystemTime}};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status { Queued, Validating, Running, Succeeded, Partial, Failed, Cancelled }
-
-impl Status {
-    /// Not finished yet: waiting, checking its files or working.
-    pub fn active(self) -> bool { matches!(self, Self::Queued | Self::Validating | Self::Running) }
-}
+pub use crate::app::jobs::{ItemResult, Status};
 
 /// One job runs at a time (SPEC §7: bounded resources); the others wait as `Queued`. Items inside a job still
 /// run in parallel on the rayon pool.
 static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[derive(Debug, Clone)]
-pub struct ItemResult { pub input: PathBuf, pub output: Result<PathBuf, String> }
 
 pub struct Job {
     pub id: u64,
@@ -77,22 +68,21 @@ impl Jobs {
             stage(Status::Validating);
             // Stale context (SPEC §6.1): a file deleted or replaced by another kind since it was picked is not touched.
             let check = d.batch != Batch::Aggregate; // a zip of a folder is judged as a whole
-            let (items, stale): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| !check || i.path.exists() && (i.kind == super::context::FileKind::Folder || super::capability::detect(&i.path) == i.kind));
+            let (items, stale): (Vec<_>, Vec<_>) = items.into_iter().partition(|i| !check || i.is_current());
             for i in stale { send(ItemResult { input: i.path, output: Err(Reason::Changed.key().into()) }, None); }
             stage(Status::Running);
             if d.op == Op::Zip {
-                let r = exec::zip(&items);
                 let input = items.first().map(|i| i.path.clone()).unwrap_or_default();
-                match r { Ok((out, u)) => send(ItemResult { input, output: Ok(out) }, Some(u)), Err(e) => send(ItemResult { input, output: Err(e) }, None) }
+                let output = crate::files::archive::zip(&items);
+                let undo = output.as_ref().ok().map(|o| Undo::after(Some(d.op), &input, o));
+                send(ItemResult { input, output }, undo);
             } else {
                 // Image and audio items run in parallel; rayon caps them at the core count. One bad file never stops the others.
                 items.par_iter().for_each(|item| {
                     if cancel.load(Ordering::Relaxed) { return send(ItemResult { input: item.path.clone(), output: Err(Reason::Cancelled.key().into()) }, None); }
-                    let r = std::panic::catch_unwind(|| exec::run(d.op, item, dest.as_deref(), &suffix, &cancel)).unwrap_or_else(|_| Err(Reason::Crashed.key().into()));
-                    match r {
-                        Ok((out, u)) => send(ItemResult { input: item.path.clone(), output: Ok(out) }, Some(u)),
-                        Err(e) => send(ItemResult { input: item.path.clone(), output: Err(e) }, None),
-                    }
+                    let r = std::panic::catch_unwind(|| crate::worker::batch::apply(d.op, item, dest.as_deref(), &suffix, &cancel)).unwrap_or_else(|_| Err(Reason::Crashed.key().into()));
+                    let undo = r.as_ref().ok().map(|o| Undo::after(Some(d.op), &item.path, o));
+                    send(ItemResult { input: item.path.clone(), output: r }, undo);
                 });
             }
             let _ = tx.send(Event::Done(id));

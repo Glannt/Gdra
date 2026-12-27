@@ -42,6 +42,9 @@ impl Reason {
         }
     }
 
+    /// Its number in a worker's message; only the same exe reads it back.
+    pub fn from_code(code: u8) -> Option<Self> { Self::ALL.into_iter().find(|r| *r as u8 == code) }
+
     pub const fn key(self) -> &'static str { self.label().0 }
 
     /// The text that is stored and that `parse` reads back.

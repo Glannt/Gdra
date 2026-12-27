@@ -4,6 +4,7 @@ version = "0.4.0"
 edition = "2024"
 description = "Offline batch image compressor and converter"
 license = "MIT"
+default-run = "image-converter" # `gdra` takes over in step 11 of v0.5
 
 [dependencies]
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] } # app icon; SVG input (text needs fonts, embedded images)

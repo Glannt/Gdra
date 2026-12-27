@@ -511,16 +511,16 @@ fn pick_title(op: crate::domain::registry::Op) -> &'static str {
 impl ImageConverterApp {
     /// S18: the clipboard image or text becomes a file in the Explorer folder in front (desktop otherwise).
     fn paste_clipboard(&mut self, folder: Option<std::path::PathBuf>) {
-        use crate::domain::exec;
+        use crate::files::transfer;
         let note = |s: String| Some(pages::jobs::Toast::Text(s, std::time::Instant::now()));
         let Some(dir) = folder else { self.toast = note(tr("Open a folder in Explorer first", "Hãy mở một thư mục trong Explorer trước").into()); return };
         let saved = match crate::platform::clipboard_content() {
-            Some(crate::platform::Clip::Image(img)) => exec::save_clipboard_image(&img, &dir),
-            Some(crate::platform::Clip::Text(t)) => exec::save_clipboard_text(&t, &dir),
+            Some(crate::platform::Clip::Image(img)) => transfer::save_clipboard_image(&img, &dir),
+            Some(crate::platform::Clip::Text(t)) => transfer::save_clipboard_text(&t, &dir),
             None => { self.toast = note(tr("Nothing to save: copy an image or text", "Không có gì để lưu: hãy copy ảnh hoặc chữ").into()); return }
         };
         self.toast = note(match saved {
-            Ok((p, _)) => format!("{} {}", tr("Saved", "Đã lưu"), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            Ok(p) => format!("{} {}", tr("Saved", "Đã lưu"), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
             Err(e) => format!("{}: {e}", tr("Not saved", "Không lưu được")),
         });
     }

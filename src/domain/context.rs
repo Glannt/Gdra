@@ -5,8 +5,19 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind { Image, Pdf, Archive, Video, Audio, Document, Folder, Other }
 
+impl FileKind {
+    pub const ALL: [Self; 8] = [Self::Image, Self::Pdf, Self::Archive, Self::Video, Self::Audio, Self::Document, Self::Folder, Self::Other];
+}
+
 #[derive(Debug, Clone)]
 pub struct Item { pub path: PathBuf, pub name: String, pub kind: FileKind }
+
+impl Item {
+    /// Still there and still what it was when it was picked.
+    pub fn is_current(&self) -> bool {
+        if self.kind == FileKind::Folder { self.path.is_dir() } else { self.path.is_file() && super::capability::detect(&self.path) == self.kind }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct FileContext { pub items: Vec<Item> }

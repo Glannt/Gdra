@@ -1,7 +1,28 @@
 //! Undo (SPEC S13): only when the output is still exactly what we made. Created files go to the Recycle Bin
 //! (recoverable); moves go back only if the original name is still free.
-use super::exec::Undo;
-use std::{path::Path, time::SystemTime};
+use super::registry::Op;
+use std::{path::{Path, PathBuf}, time::SystemTime};
+
+/// Enough to undo safely later: the file must still be exactly what we produced.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Undo {
+    /// A file or folder we created: goes to the Recycle Bin.
+    Created { path: PathBuf, size: u64, modified: Option<SystemTime> },
+    /// A move we made: goes back to `from` if that name is still free.
+    Moved { from: PathBuf, to: PathBuf, size: u64, modified: Option<SystemTime> },
+}
+
+impl Undo {
+    /// For an operation that has just turned `input` into `output`.
+    pub fn after(op: Option<Op>, input: &Path, output: &Path) -> Self {
+        let m = std::fs::metadata(output).ok();
+        let (size, modified) = (m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok()));
+        match op {
+            Some(Op::MoveTo) => Self::Moved { from: input.to_path_buf(), to: output.to_path_buf(), size, modified },
+            _ => Self::Created { path: output.to_path_buf(), size, modified },
+        }
+    }
+}
 
 fn same(path: &Path, size: u64, modified: Option<SystemTime>) -> bool {
     std::fs::metadata(path).is_ok_and(|m| (m.is_dir() || m.len() == size) && m.modified().ok() == modified)

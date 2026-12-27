@@ -364,9 +364,24 @@ fn hostile_decoder_behaviour_is_caught() {
     let d = workdir("sb-evil");
     let p = d.join("x.png");
     std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
-    for mode in ["hang", "crash", "oom"] {
+    for mode in ["hang", "crash"] {
         let r = security::scan(&p, &sandboxed(true, Some(mode)));
         assert_verdict(&r, Verdict::Malicious, "sandbox");
+    }
+}
+
+/// An honest huge image reaches the cap too: that is no evidence, so the file is not called dangerous or moved.
+#[test]
+fn a_file_that_could_not_be_scanned_is_not_dangerous() {
+    let d = workdir("sb-memory");
+    let p = d.join("x.png");
+    std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
+    let mut absent = sandboxed(true, None);
+    absent.sandbox = Some(d.join("no-such.exe"));
+    for opts in [sandboxed(true, Some("oom")), sandboxed(true, Some("oom-slow")), absent] {
+        let r = security::scan(&p, &opts);
+        assert_eq!(r.score, 0);
+        assert_verdict(&r, Verdict::Clean, "Could not be scanned");
     }
     // Control: the same 512 MB allocation passes under a 2 GB cap, so the failure above is the job's memory limit.
     let mut roomy = sandboxed(true, Some("oom"));

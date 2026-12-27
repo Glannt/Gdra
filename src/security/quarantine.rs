@@ -43,11 +43,7 @@ pub fn quarantine(path: &Path, report: &ScanReport, dir: &Path) -> Result<Entry>
         };
         let moved = record.write_all(text.as_bytes()).and_then(|()| rename_no_replace(path, &entry.stored));
         drop(record);
-        let Err(e) = moved else {
-            // Moving to another drive is a copy; Windows reports success even when the source could not be deleted.
-            if path.exists() { bail!("Cannot remove {}", path.display()); }
-            return Ok(entry);
-        };
+        let Err(e) = moved else { return Ok(entry) };
         let _ = std::fs::remove_file(entry.record());
         if e.kind() != ErrorKind::AlreadyExists { return Err(e).with_context(|| format!("Cannot move {}", path.display())); }
     }

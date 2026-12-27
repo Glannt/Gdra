@@ -1,6 +1,7 @@
 //! File information (SPEC S11): file-system facts and, for images, size and the main EXIF fields.
 //! File-system timestamps and embedded metadata are kept in separate sections, as the SPEC asks.
-use crate::{domain::context::FileKind, media::probe::{Stream, StreamKind}};
+use super::{ffmpeg, probe::{Stream, StreamKind}};
+use crate::domain::context::FileKind;
 use std::{path::Path, sync::atomic::AtomicBool};
 
 /// (section, field, value). Sections: "General", "File system", "Image", "Embedded metadata".
@@ -44,11 +45,11 @@ pub fn is_media(path: &Path) -> bool { matches!(crate::domain::capability::detec
 /// A missing FFmpeg or a failed probe is shown as a field, never fatal.
 pub fn media(path: &Path, cancel: &AtomicBool) -> Vec<Field> {
     let mut out: Vec<Field> = Vec::new();
-    let Some(t) = crate::media::ffmpeg::cached() else {
+    let Some(t) = ffmpeg::cached() else {
         out.push(("Media", "Streams", "Install FFmpeg (Settings › Advanced) to see streams".into()));
         return out;
     };
-    match crate::media::ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), cancel) {
+    match ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), cancel) {
         Err(e) => out.push(("Media", "Error", probe_error(&e).into())),
         Ok(p) => {
             out.push(("Media", "Container", container_name(&p.container)));
@@ -261,14 +262,14 @@ mod tests {
     /// Needs ffmpeg on PATH; skipped otherwise. Generates a short mp3 and reads it through `read`.
     #[test]
     fn read_media_fields_for_mp3() {
-        let Some(t) = crate::media::ffmpeg::cached() else { println!("skip: no ffmpeg"); return };
+        let Some(t) = ffmpeg::cached() else { println!("skip: no ffmpeg"); return };
         let d = std::env::temp_dir().join(format!("gdra-info-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("t.mp3");
         let args: Vec<std::ffi::OsString> = ["-f", "lavfi", "-i", "sine=d=2", "-y", "-b:a", "128k"].map(Into::into).to_vec();
         let mut args = args;
         args.push(format!("file:{}", f.display()).into());
-        crate::media::ffmpeg::run(&t.ffmpeg, &args, std::time::Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
+        ffmpeg::run(&t.ffmpeg, &args, std::time::Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
         let fields = media(&f, &AtomicBool::new(false));
         let _ = std::fs::remove_dir_all(&d);
         let get = |s: &str, k: &str| fields.iter().find(|x| x.0 == s && x.1 == k).map(|x| x.2.clone());

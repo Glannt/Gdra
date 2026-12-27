@@ -38,9 +38,8 @@ pub fn run(input: &Path, plan: &Plan) -> Result<Done> {
 
 /// `run` as the Images page needs it: into the chosen folder, or `converted` next to the input, under the same name.
 pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Replace>) -> Result<Done> {
-    let dir = settings.output_dir.clone().or_else(|| input.parent().map(|p| p.join("converted"))).unwrap_or_else(|| "converted".into());
     let stem = input.file_stem().context("Input file has no file name")?.to_string_lossy();
-    run(input, &Plan { settings, edit: None, dir: &dir, stem: &stem, keep_smaller: true, replace })
+    run(input, &Plan { settings, edit: None, dir: &settings.folder(input), stem: &stem, keep_smaller: true, replace })
 }
 
 /// An input that passed the scan, with its pixels.

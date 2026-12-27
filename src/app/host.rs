@@ -1,0 +1,224 @@
+//! Runs worker processes for the resident: starts one, feeds it, follows its answers, stops it when asked or when it
+//! hangs, and goes on in a new one when a file brings it down. One thread per task drives this, so nothing here blocks
+//! a window. Nothing a worker says is trusted.
+use crate::{domain::{context::Item, output::{remove_any, temp_prefix}, reason::Reason}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}, security::sandbox::job::{self, ram}, worker};
+use std::{collections::{HashSet, VecDeque}, io::{self, BufReader, BufWriter, ErrorKind, Write}, os::windows::process::CommandExt, path::{Path, PathBuf},
+    process::{ChildStdin, Command, Stdio}, sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender}, thread::{self, JoinHandle}, time::{Duration, Instant}};
+
+/// A cancelled worker may finish what it is doing for this long, then it is ended.
+const GRACE: Duration = Duration::from_millis(800);
+/// A batch that says nothing for this long hangs.
+pub const SILENCE: Duration = Duration::from_secs(600);
+/// File information; FFprobe itself gets 10 s.
+const INFO_SILENCE: Duration = Duration::from_secs(12);
+const STACK: usize = 256 << 10;
+
+enum Signal {
+    Cancel,
+    /// The worker has all its input. Dropping this pipe tells it to stop.
+    Fed(ChildStdin),
+    Frame(FromWorker),
+    /// Its output ended; `bad` after something that is not a frame.
+    Closed { bad: bool },
+}
+
+/// A running task.
+pub struct Handle { signals: SyncSender<Signal>, thread: JoinHandle<()> }
+
+impl Handle {
+    pub fn cancel(&self) { let _ = self.signals.send(Signal::Cancel); }
+    /// Cancels and waits until the worker is gone and its temp files are deleted (about a second at most).
+    pub fn stop(self) { self.cancel(); let _ = self.thread.join(); }
+
+    fn start(run: impl FnOnce(Line) + Send + 'static) -> io::Result<Self> {
+        let (signals, rx) = sync_channel(256);
+        let tx = signals.clone();
+        let thread = thread::Builder::new().stack_size(STACK).spawn(move || run(Line { tx, rx, cancelled: false }))?;
+        Ok(Self { signals, thread })
+    }
+}
+
+/// How a worker process ended.
+enum Exit { Finished, Crashed, BadFrame, Silent, NotStarted(String) }
+
+/// The signals of one task, for all the workers it needs.
+struct Line { tx: SyncSender<Signal>, rx: Receiver<Signal>, cancelled: bool }
+
+impl Line {
+    /// One worker from start to end; also returns its process id. `take` gets each answer and refuses impossible ones.
+    fn session(&mut self, exe: &Path, silence: Option<Duration>, feed: impl FnOnce(&mut dyn Write) -> io::Result<()> + Send, mut take: impl FnMut(FromWorker) -> bool) -> (Exit, u32) {
+        const FLAGS: u32 = 0x0800_0000 | 0x4000; // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+        let mut child = match Command::new(exe).arg(worker::ARG).creation_flags(FLAGS).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Ok(c) => c,
+            Err(e) => return (Exit::NotStarted(e.to_string()), 0),
+        };
+        let pid = child.id();
+        // It waits for its input, so it is inside the job object before it touches a file.
+        let job = job::confine(&child, (ram().0 / 2) as usize, 8);
+        let (job, stdin, stdout) = match (job, child.stdin.take(), child.stdout.take()) {
+            (Ok(j), Some(i), Some(o)) => (j, i, o),
+            (job, ..) => { let _ = (child.kill(), child.wait()); return (Exit::NotStarted(job.err().unwrap_or_default()), pid); }
+        };
+        let tx = self.tx.clone();
+        let exit = thread::scope(|s| {
+            // Writing and reading block, so they have a thread; ending the worker unblocks it.
+            let pipes = thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || {
+                let mut stdin = BufWriter::new(stdin);
+                let fed = feed(&mut stdin).and_then(|()| stdin.flush());
+                if let (Ok(()), Ok(stdin)) = (fed, stdin.into_inner()) { let _ = tx.send(Signal::Fed(stdin)); }
+                let mut stdout = BufReader::new(stdout);
+                let bad = loop {
+                    match FromWorker::read(&mut stdout) {
+                        Ok(Some(m)) => { let _ = tx.send(Signal::Frame(m)); }
+                        Ok(None) => break false,
+                        Err(e) => break e.kind() == ErrorKind::InvalidData,
+                    }
+                };
+                let _ = tx.send(Signal::Closed { bad });
+            });
+            if let Err(e) = pipes { job.kill_all(); return Exit::NotStarted(e.to_string()); }
+            self.follow(&job, silence, &mut take)
+        });
+        let _ = (child.kill(), child.wait());
+        (exit, pid)
+    }
+
+    fn follow(&mut self, job: &job::Job, silence: Option<Duration>, take: &mut dyn FnMut(FromWorker) -> bool) -> Exit {
+        let after = |d: Duration| Some(Instant::now() + d);
+        let mut input = None;
+        let mut deadline = if self.cancelled { after(GRACE) } else { silence.and_then(after) };
+        let mut exit = None;
+        loop {
+            let signal = match deadline {
+                Some(d) => self.rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+                None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match signal {
+                Ok(Signal::Cancel) if self.cancelled => {}
+                Ok(Signal::Cancel) => { self.cancelled = true; input = None; if exit.is_none() { deadline = after(GRACE); } }
+                Ok(Signal::Fed(pipe)) => if !self.cancelled { input = Some(pipe); },
+                Ok(Signal::Frame(_)) if matches!(exit, Some(Exit::Finished | Exit::BadFrame)) => {}
+                Ok(Signal::Frame(FromWorker::End)) => { exit = Some(Exit::Finished); input = None; deadline = after(GRACE); }
+                Ok(Signal::Frame(m)) => if !take(m) { exit = Some(Exit::BadFrame); job.kill_all(); }
+                    else if !self.cancelled && exit.is_none() { deadline = silence.and_then(after); },
+                Ok(Signal::Closed { bad }) => {
+                    drop(input);
+                    if bad { job.kill_all(); }
+                    return exit.unwrap_or(if bad { Exit::BadFrame } else { Exit::Crashed });
+                }
+                Err(_) => { exit = exit.or(Some(Exit::Silent)); deadline = None; job.kill_all(); }
+            }
+        }
+    }
+}
+
+/// The result of one file: what was made, or the text of a `Reason`.
+type Answer = Result<PathBuf, String>;
+
+pub struct Batch { pub exe: PathBuf, pub work: Work, pub items: Vec<Item>, pub silence: Duration }
+
+impl Batch {
+    /// `report` gets the result of every item once (of a zip: of the first), in any order; `done` runs last.
+    pub fn start(self, mut report: impl FnMut(&Item, Answer) + Send + 'static, done: impl FnOnce() + Send + 'static) -> io::Result<Handle> {
+        Handle::start(move |mut line| { self.run(&mut line, &mut report); done(); })
+    }
+
+    fn run(&self, line: &mut Line, report: &mut dyn FnMut(&Item, Answer)) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum State { Waiting, Started, Ended }
+        let total = if self.work.is_aggregate() { 1 } else { self.items.len() };
+        // Copying and zipping are as slow as the disk and say nothing on the way; the user can cancel them.
+        let quiet = matches!(self.work, Work::Op { op, .. } if op.is_file_action());
+        let mut made: Vec<PathBuf> = Vec::new();
+        let mut rounds = VecDeque::from([(0..total).collect::<Vec<usize>>()]);
+        while let Some(round) = rounds.pop_front() {
+            if round.is_empty() { continue; }
+            let mut state = vec![State::Waiting; round.len()];
+            let (mut results, known) = (Vec::new(), made.len());
+            let feed = |w: &mut dyn Write| self.feed(&round, &made[..known], w);
+            let exit = if line.cancelled { Exit::Crashed } else {
+                let (exit, pid) = line.session(&self.exe, (!quiet).then_some(self.silence), feed, |m| {
+                    let (n, answer) = match m {
+                        FromWorker::Started(n) => {
+                            let Some(s) = state.get_mut(n as usize).filter(|s| **s == State::Waiting) else { return false };
+                            *s = State::Started;
+                            return true;
+                        }
+                        FromWorker::Done { item, output } => (item as usize, Ok(output)),
+                        FromWorker::Failed { item, reason, detail } => (item as usize, Err(reason.text(&detail))),
+                        _ => return false,
+                    };
+                    let Some(s) = state.get_mut(n).filter(|s| **s == State::Started) else { return false };
+                    let i = round[n];
+                    if answer.as_ref().is_ok_and(|p| p.parent() != self.work.folder(&self.items[i].path).as_deref()) { return false; }
+                    *s = State::Ended;
+                    results.extend(answer.as_ref().ok().cloned());
+                    report(&self.items[i], answer);
+                    true
+                });
+                if !matches!(exit, Exit::Finished) { self.clean(pid); }
+                exit
+            };
+            made.append(&mut results);
+            let with = |want: State| round.iter().zip(&state).filter(|(_, s)| **s == want).map(|(i, _)| *i).collect::<Vec<_>>();
+            let (started, waiting) = (with(State::Started), with(State::Waiting));
+            let mut fail = |items: &[usize], why: String| for i in items { report(&self.items[*i], Err(why.clone())); };
+            if line.cancelled {
+                fail(&started, Reason::Cancelled.key().into());
+                fail(&waiting, Reason::Cancelled.key().into());
+                continue;
+            }
+            let why = match exit {
+                Exit::Silent => Reason::TookTooLong,
+                Exit::Crashed => Reason::Crashed,
+                Exit::BadFrame | Exit::Finished => Reason::Internal,
+                Exit::NotStarted(e) => { fail(&waiting, Reason::Internal.text(&e)); continue; }
+            };
+            if started.is_empty() { fail(&waiting, why.key().into()); continue; } // no file to blame: the next worker would do the same
+            // One that ran alone is to blame. Of several any may be, so each gets a worker of its own.
+            if started.len() == 1 || why == Reason::TookTooLong { fail(&started, why.key().into()); } else { rounds.extend(started.into_iter().map(|i| vec![i])); }
+            rounds.push_back(waiting);
+        }
+    }
+
+    fn feed(&self, round: &[usize], made: &[PathBuf], w: &mut dyn Write) -> io::Result<()> {
+        ToWorker::Task(Task::Batch(self.work.clone())).write(w)?;
+        if matches!(self.work, Work::Images { replace: true, .. }) {
+            // All inputs and the results so far, also those of earlier workers.
+            for p in self.items.iter().map(|i| &i.path).chain(made) { ToWorker::Keep(p.clone()).write(w)?; }
+        }
+        let mut send = |i: &Item| ToWorker::Item(i.path.clone(), i.kind).write(w);
+        if self.work.is_aggregate() { self.items.iter().try_for_each(&mut send)?; } else { round.iter().try_for_each(|i| send(&self.items[*i]))?; }
+        ToWorker::Go.write(w)
+    }
+
+    /// Deletes what an ended worker left half written, only where this job writes.
+    fn clean(&self, pid: u32) {
+        let folders: HashSet<PathBuf> = self.items.iter().filter_map(|i| self.work.folder(&i.path)).collect();
+        for entry in folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&temp_prefix(pid)) { let _ = remove_any(&entry.path()); }
+        }
+    }
+}
+
+/// Runs `Info` or `Pick`: `each` gets the answers as they come, `done` whether all of them came.
+pub fn ask(exe: PathBuf, task: Task, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Handle> {
+    Handle::start(move |mut line| {
+        let silence = matches!(task, Task::Info(_)).then_some(INFO_SILENCE); // a dialog waits for the user
+        let mut left = MAX_ITEMS;
+        let feed = |w: &mut dyn Write| { ToWorker::Task(task.clone()).write(w)?; ToWorker::Go.write(w) };
+        let (exit, _) = line.session(&exe, silence, feed, |m| {
+            left -= 1;
+            let fits = left > 0 && matches!((&m, &task), (FromWorker::Field(_), Task::Info(_)) | (FromWorker::Picked(_), Task::Pick(_)));
+            if fits { each(m); }
+            fits
+        });
+        done(match exit {
+            Exit::Finished => Ok(()),
+            _ if line.cancelled => Err(Reason::Cancelled),
+            Exit::Silent => Err(Reason::TookTooLong),
+            Exit::Crashed => Err(Reason::Crashed),
+            Exit::BadFrame | Exit::NotStarted(_) => Err(Reason::Internal),
+        });
+    })
+}

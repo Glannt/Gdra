@@ -1,5 +1,5 @@
 //! File information window (SPEC S11), opened from the wheel's Actions ring.
-use crate::{domain::info::{self, Field}, ui::{i18n::{pick, tr}, icons, theme, widgets}};
+use crate::{media::info::{self, Field}, ui::{i18n::{pick, tr}, icons, theme, widgets}};
 use eframe::egui;
 use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
 
@@ -11,7 +11,7 @@ pub struct InfoWindow { path: PathBuf, fields: Vec<Field>, copied: Option<usize>
 
 pub enum Reply { Keep, Close, StripMetadata(PathBuf) }
 
-/// UI words for the section and field keys of `domain::info`.
+/// UI words for the section and field keys of `media::info`.
 fn vi(k: &str) -> &str {
     match k {
         "General" => "Chung", "File system" => "Hệ thống tệp", "Image" => "Ảnh", "Embedded metadata" => "Metadata trong tệp",

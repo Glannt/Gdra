@@ -8,6 +8,11 @@ pub type Text = (&'static str, &'static str);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode { Convert, Tools, Actions }
 
+impl Op {
+    /// Moves bytes around without looking at them; takes as long as the disk needs.
+    pub fn is_file_action(self) -> bool { matches!(self, Self::CopyTo | Self::MoveTo | Self::Zip | Self::Extract) }
+}
+
 impl Mode {
     pub fn next(self) -> Self { match self { Self::Convert => Self::Tools, Self::Tools => Self::Actions, Self::Actions => Self::Convert } }
     pub fn label(self) -> Text {
@@ -139,6 +144,11 @@ pub static FILE_OPS: &[Descriptor] = &[
 
 /// Every operation of every module.
 pub fn all() -> impl Iterator<Item = Descriptor> { super::modules::ops(|_| true) }
+
+/// The stored name of an operation, whatever its parameters.
+pub fn id_of(op: Op) -> &'static str {
+    all().find(|d| d.op == op || matches!((d.op, op), (Op::Edit(_), Op::Edit(_)))).map_or("", |d| d.id)
+}
 
 /// Ok, or why the operation is not offered (shown for diagnostics, never as a dead button).
 pub fn can_apply(d: &Descriptor, ctx: &FileContext) -> Result<(), &'static str> {

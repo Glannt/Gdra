@@ -12,6 +12,10 @@ Gdra uses semantic versioning while it is 0.x:
 - Two images that differ only in extension (`a.png`, `a.jpg`), or in the part after a dot (`b.v1.png`, `b.v2.png`), no longer end up in one output file.
 - SVG to PNG could save the SVG text under a `.png` name when it was smaller.
 - Convert to TGA from the wheel failed with "Output failed validation".
+- An image that is too large for the 2 GB scan sandbox was called dangerous and quarantined. It is now "Could not be scanned" and stays where it is.
+- Move to another drive: if Gdra or the PC stopped on the way, half a file could be left under the final name. A file that is locked is now left in place instead of ending up in both folders.
+- Copy to, with a destination inside the copied folder, copied the copy into itself without end.
+- Zip read every file into memory at once and failed on files over 4 GB.
 
 ### Changed
 - "Overwrite existing files" is now "Replace earlier results": the old result goes to the Recycle Bin. Where there is none (USB stick, network drive), the new one gets " (2)".

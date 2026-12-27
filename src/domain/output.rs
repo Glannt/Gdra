@@ -3,17 +3,24 @@
 //! to the Recycle Bin.
 use std::{collections::HashSet, io, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
 
-/// Deletes the temp file unless it was published (failure, cancel or panic leave nothing behind).
+/// What the names of the temp files of process `pid` start with. A killed worker cannot delete them, so `host` does.
+pub fn temp_prefix(pid: u32) -> String { format!(".gdra-{pid}-") }
+
+/// Deletes the temp file or folder unless it was published (failure, cancel or panic leave nothing behind).
 pub struct Temp { path: PathBuf, keep: bool }
 
 impl Temp {
     /// A fresh empty file `.gdra-<pid>-<n>.tmp` next to where the output will go (same volume: rename is atomic).
-    pub fn new(dir: &Path) -> io::Result<Self> {
+    pub fn new(dir: &Path) -> io::Result<Self> { Self::make(dir, |p| std::fs::File::create_new(p).map(drop)) }
+    /// The same as an empty folder.
+    pub fn folder(dir: &Path) -> io::Result<Self> { Self::make(dir, |p| std::fs::create_dir(p)) }
+
+    fn make(dir: &Path, create: impl Fn(&Path) -> io::Result<()>) -> io::Result<Self> {
         static N: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = dir.join(format!(".gdra-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(Self { path, keep: false }),
+            let path = dir.join(format!("{}{}.tmp", temp_prefix(std::process::id()), N.fetch_add(1, Ordering::Relaxed)));
+            match create(&path) {
+                Ok(()) => return Ok(Self { path, keep: false }),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -94,8 +101,10 @@ fn file_id(path: &Path) -> io::Result<FileId> {
 }
 
 impl Drop for Temp {
-    fn drop(&mut self) { if !self.keep { let _ = std::fs::remove_file(&self.path); } }
+    fn drop(&mut self) { if !self.keep { let _ = remove_any(&self.path); } }
 }
+
+pub fn remove_any(p: &Path) -> io::Result<()> { if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) } }
 
 /// "photo.png", "photo (2).png", "photo (3).png", ... (`ext` empty = no extension, used for folders).
 pub fn candidate(stem: &str, ext: &str, n: u32) -> String {
@@ -117,11 +126,30 @@ pub fn publish_free(from: &Path, dir: &Path, stem: &str, ext: &str) -> io::Resul
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free output name"))
 }
 
+/// Fails with `AlreadyExists` when `to` is taken. A file (not a folder) may also go to another drive.
 #[cfg(windows)]
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    // No MOVEFILE_REPLACE_EXISTING: fails with ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS (→ AlreadyExists).
-    // COPY_ALLOWED lets "move to" cross volumes; temp files are always on the same volume.
-    move_file(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_COPY_ALLOWED)
+    match move_file(from, to, 0) {
+        Err(e) if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_NOT_SAME_DEVICE as i32) && from.is_file() => move_to_other_drive(from, to),
+        done => done,
+    }
+}
+
+/// Copies to a temp name first and deletes the source last: whenever this is interrupted the source is whole, and
+/// `to` holds the whole file or nothing.
+#[cfg(windows)]
+fn move_to_other_drive(from: &Path, to: &Path) -> io::Result<()> {
+    if to.exists() { return Err(io::ErrorKind::AlreadyExists.into()); } // or every taken name would cost a copy
+    let mut temp = Temp::new(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    std::fs::copy(from, temp.path())?;
+    match std::fs::OpenOptions::new().write(true).open(temp.path()) {
+        Ok(copy) => copy.sync_all()?,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {} // a read-only file cannot be flushed
+        Err(e) => return Err(e),
+    }
+    move_file(temp.path(), to, 0)?;
+    temp.keep = true;
+    std::fs::remove_file(from).inspect_err(|_| { let _ = std::fs::remove_file(to); })
 }
 
 /// For Gdra's own data files: `to` is replaced in one step.
@@ -166,5 +194,42 @@ mod tests {
         drop(dropped);
         assert!(!p.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The last name appears only when the file is whole. Tests two drives where TEMP and `target` are on different ones.
+    #[test]
+    fn a_move_to_another_drive_is_never_seen_half_done() {
+        let from = std::env::temp_dir().join(format!("gdra-move-{}.bin", std::process::id()));
+        let dir = std::path::absolute(format!("target/gdra-move-{}", std::process::id())).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("moved.bin");
+        let bytes: Vec<u8> = (0..32u32 << 20).map(|i| (i >> 7) as u8).collect();
+        std::fs::write(&from, &bytes).unwrap();
+        std::fs::write(&to, b"theirs").unwrap();
+        assert_eq!(rename_no_replace(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        std::fs::remove_file(&to).unwrap();
+        std::thread::scope(|s| {
+            let mover = s.spawn(|| rename_no_replace(&from, &to));
+            while !mover.is_finished() { if let Ok(m) = std::fs::metadata(&to) { assert_eq!(m.len(), bytes.len() as u64); } }
+            mover.join().unwrap().unwrap();
+        });
+        assert!(!from.exists() && std::fs::read(&to).unwrap() == bytes);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A source that cannot be deleted stays, and so there is no second copy.
+    #[test]
+    #[cfg(windows)]
+    fn a_locked_file_is_not_moved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let from = std::env::temp_dir().join(format!("gdra-locked-{}.txt", std::process::id()));
+        let to = std::path::absolute(format!("target/gdra-locked-{}.txt", std::process::id())).unwrap();
+        std::fs::write(&from, b"mine").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&from).unwrap();
+        assert!(rename_no_replace(&from, &to).is_err());
+        drop(held);
+        assert!(!to.exists() && std::fs::read(&from).unwrap() == b"mine");
+        let _ = std::fs::remove_file(from);
     }
 }
