@@ -42,24 +42,34 @@ pub struct Options {
     pub worker_test: Option<&'static str>,
 }
 
-pub fn scan(path: &Path, opts: &Options) -> ScanReport {
+/// Files are read whole; larger ones are refused so they cannot exhaust the memory.
+pub const MAX_BYTES: u64 = 1 << 30;
+
+/// Name, contents and hidden streams of a file whose bytes are already in memory: no hash, antivirus or sandbox.
+pub fn scan_loaded(path: &Path, bytes: &[u8]) -> ScanReport {
     let mut f = Vec::new();
     inspect::file_name(path, &mut f);
-    // The whole file is read into memory; refuse anything that could exhaust it.
-    if let Ok(m) = std::fs::metadata(path) && m.len() > 1 << 30 {
-        f.push(Finding { score: 20, en: "File too large to scan", vi: "File quá lớn để quét", detail: format!("{} MB", m.len() >> 20) });
-        return finish(f, String::new());
+    f.extend(scan_bytes(path, bytes).findings);
+    alternate_streams(path, &mut f);
+    finish(f, String::new())
+}
+
+pub fn scan(path: &Path, opts: &Options) -> ScanReport {
+    let unread = |finding: Finding| {
+        let mut f = Vec::new();
+        inspect::file_name(path, &mut f);
+        f.push(finding);
+        finish(f, String::new())
+    };
+    if let Ok(m) = std::fs::metadata(path) && m.len() > MAX_BYTES {
+        return unread(Finding { score: 20, en: "File too large to scan", vi: "File quá lớn để quét", detail: format!("{} MB", m.len() >> 20) });
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => {
-            f.push(Finding { score: 0, en: "File could not be read", vi: "Không đọc được file", detail: e.to_string() });
-            return finish(f, String::new());
-        }
+        Err(e) => return unread(Finding { score: 0, en: "File could not be read", vi: "Không đọc được file", detail: e.to_string() }),
     };
     let sha = format!("{:x}", Sha256::digest(&bytes));
-    f.extend(scan_bytes(path, &bytes).findings);
-    alternate_streams(path, &mut f);
+    let mut f = scan_loaded(path, &bytes).findings;
     if opts.blocklist.contains(&sha) {
         f.push(Finding { score: 100, en: "File hash is on the blocklist", vi: "Hash của file nằm trong danh sách chặn", detail: sha.clone() });
     }

@@ -1,8 +1,7 @@
 //! What each operation does to one item (or to the whole selection for Zip). Every new file goes
 //! through `output::Temp` (written, validated, then published without replacing anything).
-use super::{context::{FileKind, Item}, output::{self, Temp}, registry::Op};
-use crate::{engine::{decoder, encoder}, models::conversion::{ConversionSettings, OutputFormat}};
-use image::DynamicImage;
+use super::{context::{FileKind, Item}, output::{self, Temp}, registry::{EditParams, Op}};
+use crate::{engine::pipeline::{self, Plan}, models::conversion::ConversionSettings};
 use std::{io::Write, path::{Path, PathBuf}, sync::atomic::AtomicBool, time::SystemTime};
 
 /// Enough to undo safely later: the file must still be exactly what we produced.
@@ -28,59 +27,33 @@ pub type Outcome = Result<(PathBuf, Undo), String>;
 pub fn run(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &AtomicBool) -> Outcome {
     let dir = item.path.parent().ok_or("No parent folder")?;
     let stem = item.path.file_stem().map_or_else(|| item.name.clone(), |s| s.to_string_lossy().into_owned());
+    let image = |p: EditParams, suffix: &str| {
+        let settings = ConversionSettings { format: p.format, quality: p.quality, ..Default::default() };
+        let stem = if suffix.is_empty() { stem.clone() } else { format!("{stem}-{suffix}") };
+        let plan = Plan { settings: &settings, edit: Some(&p), dir, stem: &stem, keep_smaller: false, replace: None };
+        let out = pipeline::run(&item.path, &plan).map_err(|e| format!("{e:#}"))?.output_path;
+        Ok((out.clone(), Undo::created(&out)))
+    };
+    let same = EditParams::default();
     match op {
-        Op::Convert(f) => image_op(&item.path, dir, &stem, f, 90, |i| i),
+        Op::Convert(format) => image(EditParams { format, ..same }, ""),
         Op::Audio(f) => {
             let t = crate::media::ffmpeg::cached().ok_or(super::registry::NEEDS_FFMPEG)?;
             let out = crate::media::audio::convert(&t, &item.path, dir, &stem, f, cancel)?;
             Ok((out.clone(), Undo::created(&out)))
         }
-        Op::Rotate(deg) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| match deg { 90 => i.rotate90(), 180 => i.rotate180(), _ => i.rotate270() }),
-        Op::Flip(h) => same_format(item, dir, &format!("{stem}-{suffix}"), 90, move |i| if h { i.fliph() } else { i.flipv() }),
-        Op::Grayscale => same_format(item, dir, &format!("{stem}-{suffix}"), 90, |i| DynamicImage::ImageLuma8(i.to_luma8())),
-        Op::Compress(q) => same_format(item, dir, &format!("{stem}-{suffix}"), q, |i| i),
+        Op::Rotate(rotate) => image(EditParams { rotate, ..same }, suffix),
+        Op::Flip(h) => image(EditParams { flip_h: h, flip_v: !h, ..same }, suffix),
+        Op::Grayscale => image(EditParams { gray: true, ..same }, suffix),
+        Op::Compress(quality) => image(EditParams { quality, ..same }, suffix),
         // Decoding then encoding keeps pixels only: EXIF (incl. GPS), XMP, ICC and PNG text chunks are not written back.
-        Op::StripMetadata => same_format(item, dir, &format!("{stem}-{suffix}"), 95, |i| i),
+        Op::StripMetadata => image(EditParams { quality: 95, ..same }, suffix),
         Op::Extract => extract(item, dir, &stem),
-        Op::Edit(p) => {
-            p.validate()?;
-            let format = if p.format == OutputFormat::Same { OutputFormat::of_path(&item.path) } else { p.format };
-            image_op(&item.path, dir, &format!("{stem}-{suffix}"), format, p.quality, move |i| edit(i, &p))
-        }
+        Op::Edit(p) => { p.validate()?; image(p, suffix) }
         Op::CopyTo => copy_to(item, dest.ok_or("No destination")?),
         Op::MoveTo => move_to(item, dest.ok_or("No destination")?),
         Op::Reveal | Op::CopyPath | Op::CopyName | Op::Terminal | Op::Zip | Op::Info => Err("Not a per-file job".into()),
     }
-}
-
-fn same_format(item: &Item, dir: &Path, stem: &str, quality: u8, f: impl FnOnce(DynamicImage) -> DynamicImage) -> Outcome {
-    image_op(&item.path, dir, stem, OutputFormat::of_path(&item.path), quality, f)
-}
-
-fn image_op(input: &Path, dir: &Path, stem: &str, format: OutputFormat, quality: u8, f: impl FnOnce(DynamicImage) -> DynamicImage) -> Outcome {
-    // Same static scan as the Security tab: a file judged malicious is never handed to a decoder.
-    let report = crate::security::scan(input, &Default::default());
-    if report.verdict == crate::security::Verdict::Malicious {
-        return Err(format!("Blocked: {}", report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; ")));
-    }
-    let img = f(decoder::decode(input).map_err(|e| format!("{e:#}"))?);
-    let settings = ConversionSettings { format, quality, ..Default::default() };
-    let bytes = encoder::encode_bytes(&img, &settings, quality).map_err(|e| format!("{e:#}"))?;
-    validate(&bytes, format)?;
-    let temp = Temp::new(dir).map_err(|e| e.to_string())?;
-    std::fs::write(temp.path(), &bytes).map_err(|e| e.to_string())?;
-    let out = temp.publish(dir, stem, format.extension()).map_err(|e| e.to_string())?;
-    Ok((out.clone(), Undo::created(&out)))
-}
-
-/// OUTPUT_VALIDATION_FAILED: the encoded bytes must decode again before anything is published.
-fn validate(bytes: &[u8], format: OutputFormat) -> Result<(), String> {
-    let ok = match format {
-        OutputFormat::WebP => webp::Decoder::new(bytes).decode().is_some(),
-        OutputFormat::Avif => av1oxide::avif::parse_info(bytes).is_ok(),
-        _ => image::load_from_memory(bytes).is_ok(),
-    };
-    if ok { Ok(()) } else { Err("Output failed validation".into()) }
 }
 
 fn split_name(item: &Item) -> (String, String) {
@@ -158,22 +131,7 @@ fn add_to_zip(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::context::FileContext;
-
-    #[test]
-    fn edit_size_matches_edit() {
-        use crate::domain::registry::EditParams;
-        let img = DynamicImage::new_rgb8(301, 117);
-        for p in [
-            EditParams { scale_pct: 37, rotate: 90, ..EditParams::default() },
-            EditParams { max_side: 100, rotate: 270, ..EditParams::default() },
-            EditParams { max_side: 1000, ..EditParams::default() },
-            EditParams { rotate: 180, flip_h: true, ..EditParams::default() },
-        ] {
-            let out = edit(img.clone(), &p);
-            assert_eq!(edit_size(301, 117, &p), (out.width(), out.height()), "{p:?}");
-        }
-    }
+    use crate::{domain::context::FileContext, models::conversion::OutputFormat};
 
     #[test]
     fn convert_keeps_source_and_names_safely() {
@@ -246,11 +204,10 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Clipboard image (PNG) or text (.txt) as a new file in `dir` (S18). Validated, published under a free name.
+/// Clipboard image (PNG) or text (.txt) as a new file in `dir` (S18), published under a free name.
 pub fn save_clipboard_image(img: &image::RgbaImage, dir: &Path) -> Outcome {
     let mut bytes = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    validate(&bytes, OutputFormat::Png)?;
     save_bytes(&bytes, dir, "Clipboard image", "png")
 }
 
@@ -264,34 +221,4 @@ fn save_bytes(bytes: &[u8], dir: &Path, stem: &str, ext: &str) -> Outcome {
     std::fs::write(temp.path(), bytes).map_err(|e| e.to_string())?;
     let out = temp.publish(dir, stem, ext).map_err(|e| e.to_string())?;
     Ok((out.clone(), Undo::created(&out)))
-}
-
-/// Applies editor parameters (S04) in a fixed order: resize, rotate, flip, grayscale.
-pub fn edit(img: DynamicImage, p: &crate::domain::registry::EditParams) -> DynamicImage {
-    use image::imageops::FilterType;
-    let (w, h) = (img.width(), img.height());
-    let mut img = if p.max_side > 0 && w.max(h) > p.max_side {
-        img.resize(p.max_side, p.max_side, FilterType::Lanczos3)
-    } else if p.max_side == 0 && p.scale_pct != 100 {
-        let s = |v: u32| ((v as u64 * p.scale_pct as u64 / 100) as u32).max(1);
-        img.resize_exact(s(w), s(h), FilterType::Lanczos3)
-    } else { img };
-    img = match p.rotate { 90 => img.rotate90(), 180 => img.rotate180(), 270 => img.rotate270(), _ => img };
-    if p.flip_h { img = img.fliph(); }
-    if p.flip_v { img = img.flipv(); }
-    if p.gray { img = DynamicImage::ImageLuma8(img.to_luma8()); }
-    img
-}
-
-/// Size `edit` gives a `w`×`h` image, without decoding it (the editor shows it next to the preview).
-pub fn edit_size(w: u32, h: u32, p: &crate::domain::registry::EditParams) -> (u32, u32) {
-    let (w, h) = if p.max_side > 0 && w.max(h) > p.max_side {
-        // Same rounding as `DynamicImage::resize` (fit inside the box, keep the aspect ratio).
-        let r = p.max_side as f64 / w.max(h) as f64;
-        (((w as f64 * r).round() as u32).max(1), ((h as f64 * r).round() as u32).max(1))
-    } else if p.max_side == 0 && p.scale_pct != 100 {
-        let s = |v: u32| ((v as u64 * p.scale_pct as u64 / 100) as u32).max(1);
-        (s(w), s(h))
-    } else { (w, h) };
-    if p.rotate % 180 == 90 { (h, w) } else { (w, h) }
 }

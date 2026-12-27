@@ -11,7 +11,7 @@ pub fn apply(u: &Undo) -> Result<(), String> {
     match u {
         Undo::Created { path, size, modified } => {
             if !same(path, *size, *modified) { return Err(format!("{} changed or is gone; left as is", name(path))); }
-            recycle(path)
+            recycle(path, true)
         }
         Undo::Moved { from, to, size, modified } => {
             if !same(to, *size, *modified) { return Err(format!("{} changed or is gone; left as is", name(to))); }
@@ -23,22 +23,67 @@ pub fn apply(u: &Undo) -> Result<(), String> {
 
 fn name(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()) }
 
+/// Moves a file or folder to the Recycle Bin. Where there is none (USB sticks, network drives, switched off) or the
+/// item does not fit, it is deleted for good with `or_delete`, else refused and left alone.
 #[cfg(windows)]
-pub fn recycle(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
-    // pFrom is a list of NUL-terminated paths ending with an extra NUL.
-    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
-    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.as_ptr();
-    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
-    let r = unsafe { SHFileOperationW(&mut op) };
-    if r == 0 && op.fAnyOperationsAborted == 0 { Ok(()) } else { Err(format!("Recycle Bin refused {} (code {r})", name(path))) }
+pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
+    use windows::{core::HSTRING, Win32::{System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, UI::Shell::*}};
+    let run = || -> windows::core::Result<bool> {
+        // SAFETY: plain COM calls; every interface is released before CoUninitialize below.
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(std::path::absolute(path)?.as_path()), None)?;
+            op.DeleteItem(&item, &IFileOperationProgressSink::from(OnlyRecycle { or_delete }))?;
+            op.PerformOperations()?;
+            Ok(!op.GetAnyOperationsAborted()?.as_bool())
+        }
+    };
+    let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let done = run();
+    if entered { unsafe { CoUninitialize() }; }
+    match done {
+        Ok(true) if std::fs::symlink_metadata(path).is_err() => Ok(()),
+        Ok(_) => Err(format!("Recycle Bin refused {}", name(path))),
+        Err(e) => Err(format!("Recycle Bin refused {} (code {:#x})", name(path), e.code().0)),
+    }
+}
+
+/// Windows tells only this callback whether an item will be recycled or deleted for good.
+#[cfg(windows)]
+#[windows::core::implement(windows::Win32::UI::Shell::IFileOperationProgressSink)]
+struct OnlyRecycle { or_delete: bool }
+
+#[cfg(windows)]
+#[allow(non_snake_case)] // names of the COM interface
+mod sink {
+    use windows::{core::{Ref, Result, HRESULT, PCWSTR}, Win32::{Foundation::E_ABORT, UI::Shell::{IFileOperationProgressSink_Impl, IShellItem, TSF_DELETE_RECYCLE_IF_POSSIBLE}}};
+
+    impl IFileOperationProgressSink_Impl for super::OnlyRecycle_Impl {
+        fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+            if self.or_delete || flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0 { Ok(()) } else { Err(E_ABORT.into()) }
+        }
+        fn StartOperations(&self) -> Result<()> { Ok(()) }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> { Ok(()) }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
+        fn ResetTimer(&self) -> Result<()> { Ok(()) }
+        fn PauseTimer(&self) -> Result<()> { Ok(()) }
+        fn ResumeTimer(&self) -> Result<()> { Ok(()) }
+    }
 }
 
 #[cfg(not(windows))]
-pub fn recycle(path: &Path) -> Result<(), String> {
+pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
     // shortcut: no trash on other platforms yet; plain delete. Use the `trash` crate when non-Windows ships.
+    if !or_delete { return Err("No Recycle Bin".into()); }
     if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }.map_err(|e| e.to_string())
 }
