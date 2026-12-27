@@ -1,5 +1,7 @@
 //! The colour tokens of the design, one table per theme. Contrast was computed for these values; do not adjust one alone.
 use super::canvas::Color;
+use crate::win::system;
+use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Theme {
@@ -126,6 +128,21 @@ pub const LIGHT: Theme = Theme {
 };
 
 impl Theme {
+    /// The theme for the setting `theme_mode`; "system" follows Windows, and a contrast theme of Windows wins.
+    pub fn of(setting: &str) -> Self {
+        if system::high_contrast() {
+            let c = |i| solid(system::color(i));
+            return Self::high_contrast(&SysColors {
+                window: c(COLOR_WINDOW), window_text: c(COLOR_WINDOWTEXT), gray_text: c(COLOR_GRAYTEXT), button_face: c(COLOR_BTNFACE), button_text: c(COLOR_BTNTEXT),
+                highlight: c(COLOR_HIGHLIGHT), highlight_text: c(COLOR_HIGHLIGHTTEXT),
+            });
+        }
+        if setting == "dark" || setting != "light" && system::apps_are_dark() { DARK } else { LIGHT }
+    }
+
+    /// Title bars and menus of Windows must be dark too.
+    pub fn is_dark(&self) -> bool { self.window.over(self.window) & 0xFF < 0x80 }
+
     pub fn high_contrast(c: &SysColors) -> Self {
         Self {
             window: c.window,

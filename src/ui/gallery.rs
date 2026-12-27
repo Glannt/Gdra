@@ -1,6 +1,7 @@
 //! Every control in every state on one page, for `--shot gallery`. Its upper half has the layout of "Controls, every
 //! state" in the mockup, so that the two pictures can be laid over each other.
-use super::{canvas::{Pixels, Rect}, core::{Id, Ui, UiState}, text::{Align, Overflow, Style}, widgets::*};
+use super::{canvas::{Pixels, Rect}, core::{Id, Ui, UiState}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Spec, View}};
+use crate::app::App;
 
 pub const SIZE: (f32, f32) = (838.0, 1392.0);
 
@@ -11,7 +12,6 @@ const STATES: [&str; 5] = ["rest", "hover", "pressed", "focus", "disabled"];
 const FOCUS: usize = 3;
 const DISABLED: usize = 4;
 
-const EDIT: char = '\u{E70F}';
 const AUDIO: char = '\u{E8D6}';
 const PALETTE: char = '\u{E790}';
 const KEYBOARD: char = '\u{E765}';
@@ -20,11 +20,25 @@ const PICTURE: char = '\u{EB9F}';
 const INFO: char = '\u{E946}';
 const ADD: char = '\u{E710}';
 
-pub struct Gallery { before: Pixels, after: Pixels }
+pub struct Gallery { before: Pixels, after: Pixels, typed: String }
+
+/// As a window, for what only a real one shows: the text box on Mica.
+pub fn spec(app: &App) -> Spec { Spec { key: "gallery", size: (870.0, 700.0), min: (300.0, 200.0), saved: app.store.settings().window() } }
+impl View for Gallery {
+    fn title(&self, _: Lang) -> String { "Gdra gallery".into() }
+    fn ui(&mut self, ui: &mut Ui, _: &mut App) {
+        let r = ui.row(48.0);
+        let field = Field { name: "Live", value: &self.typed, unit: "px", ..Field::default() };
+        if let Some(s) = super::widgets::field(ui, ID.at(90), r.at_left(240.0, 32.0), &field) { self.typed = s; }
+        Gallery::ui(self, ui);
+    }
+}
+
+impl Default for Gallery {
+    fn default() -> Self { Self { before: hills(1), after: hills(24), typed: "1920, Việt Ấ".into() } }
+}
 
 impl Gallery {
-    pub fn new() -> Self { Self { before: hills(1), after: hills(24) } }
-
     pub fn pose(state: &mut UiState) { state.pose(COLUMN[1], COLUMN[2], COLUMN[FOCUS]); }
 
     pub fn ui(&self, ui: &mut Ui) {
@@ -48,7 +62,7 @@ impl Gallery {
             let w = key_caps_width(ui, &caps);
             setting_row(ui, ID.at(23), &row, w + 8.0 + 32.0, &mut |ui, r| {
                 key_caps(ui, r, &caps);
-                icon_button(ui, ID.at(24), r.at_right(32.0, 32.0), EDIT, l.tr("Edit shortcut", "Sửa phím tắt"));
+                icon_button(ui, ID.at(24), r.at_right(32.0, 32.0), icon::EDIT, l.tr("Edit shortcut", "Sửa phím tắt"));
             });
             let name = l.tr("Delay before a group opens", "Thời gian chờ mở nhóm");
             let row = Row { icon: Some(CLOCK), name, help: l.tr("How long you hold over a group while dragging.", "Giữ trên nhóm bao lâu thì nhóm mở."), ..Row::default() };
@@ -143,7 +157,7 @@ fn controls(ui: &mut Ui) {
     let (show, download, audio) = (l.tr("Show", "Hiện tệp"), l.tr("Download", "Tải về"), l.tr("Audio", "Âm thanh"));
     line(ui, "Button", &mut |ui, i, r| { let w = button_width(ui, show, None); button(ui, COLUMN[i], r.at_left(w, 32.0), show, None, Look::Normal); });
     line(ui, "Accent button", &mut |ui, i, r| { let w = button_width(ui, download, None); button(ui, COLUMN[i], r.at_left(w, 32.0), download, None, Look::Accent); });
-    line(ui, "Icon button", &mut |ui, i, r| { icon_button(ui, COLUMN[i], r.at_left(32.0, 32.0), EDIT, "Edit"); });
+    line(ui, "Icon button", &mut |ui, i, r| { icon_button(ui, COLUMN[i], r.at_left(32.0, 32.0), icon::EDIT, "Edit"); });
     line(ui, "Switch on", &mut |ui, i, r| { switch(ui, COLUMN[i], r.at_left(SWITCH, 20.0), "Switch", true); });
     line(ui, "Switch off", &mut |ui, i, r| { switch(ui, COLUMN[i], r.at_left(SWITCH, 20.0), "Switch", false); });
     line(ui, "Check box", &mut |ui, i, r| {
@@ -152,7 +166,7 @@ fn controls(ui: &mut Ui) {
     });
     line(ui, "Slider", &mut |ui, i, r| { slider(ui, COLUMN[i], r.at_left(108.0, 32.0), "Slider", "60", Range { min: 0.0, max: 100.0, step: 1.0 }, 60.0); });
     line(ui, "Choice", &mut |ui, i, r| { choice(ui, COLUMN[i], r.at_left(108.0, 32.0), "Choice", "WebP"); });
-    line(ui, "Field (focus = editing)", &mut |ui, i, r| { field(ui, COLUMN[i], r.at_left(108.0, 32.0), &Field { name: "Field", value: "1920", unit: "px", editing: i == FOCUS, ..Field::default() }); });
+    line(ui, "Field (focus = editing)", &mut |ui, i, r| { field(ui, COLUMN[i], r.at_left(108.0, 32.0), &Field { name: "Field", value: "1920", unit: "px", ..Field::default() }); });
     line(ui, "Nav item", &mut |ui, i, r| { nav_item(ui, COLUMN[i], r.at_left(116.0, 36.0), &Nav { icon: AUDIO, name: audio, selected: false, off: i == DISABLED }); });
     let r = ui.row(44.0);
     row_name(ui, r, "Segmented");

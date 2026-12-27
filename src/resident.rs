@@ -1,0 +1,264 @@
+//! The program that stays: one hidden window for the tray icon, for news from other threads and processes and for
+//! changes of Windows itself; it does what pages asked for (`app::Command`). Its thread owns all windows and sleeps in
+//! `GetMessageW`.
+use crate::{app::{App, Command}, security, ui::{i18n::Lang, main_window::MainWindow, window}, win::{WM_SHOW, WM_TRAY, WM_WORK, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
+use std::{cell::{Cell, RefCell}, ffi::OsString, path::PathBuf, sync::Arc};
+use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM}, System::LibraryLoader::GetModuleHandleW,
+    UI::{Shell::{NIN_SELECT, NINF_KEY}, WindowsAndMessaging::*}}, core::{HSTRING, PCWSTR, w}};
+
+/// Class of the hidden window. A second Gdra looks for it, but never for that of an isolated run.
+const CLASS: &str = "Gdra.Resident";
+const ISOLATED: &str = "Gdra.Isolated";
+
+/// For tests and measuring, beside a running Gdra: no single instance, tray icon, registry or saved user data.
+const ISOLATED_ARG: &str = "--isolated";
+
+#[derive(Default, PartialEq, Debug)]
+struct Options {
+    /// The data folder of an isolated run.
+    isolated: Option<PathBuf>,
+    minimized: bool,
+    /// Debug builds: opens the main window with its corner here, never in front and without the focus.
+    at: Option<(i32, i32)>,
+    /// Debug builds: opens the gallery of controls instead.
+    gallery: bool,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, &'static str> {
+        let (mut o, mut isolated, mut data) = (Self::default(), false, None);
+        while let Some(a) = args.next() {
+            match a.to_str() {
+                Some(ISOLATED_ARG) => isolated = true,
+                Some("--data") => data = args.next().map(PathBuf::from),
+                Some(system::MINIMIZED) => o.minimized = true,
+                #[cfg(debug_assertions)]
+                Some("--at") => o.at = args.next().and_then(|v| { let v = v.into_string().ok()?; let (x, y) = v.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }),
+                #[cfg(debug_assertions)]
+                Some("--gallery") => o.gallery = true,
+                _ => {} // from another version, or the "-Embedding" of COM
+            }
+        }
+        match (isolated, data) {
+            (true, None) => Err("--isolated needs --data <folder>"),
+            (true, data) => { o.isolated = data; Ok(o) }
+            (false, _) => Ok(o),
+        }
+    }
+}
+
+thread_local! {
+    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    /// An isolated run must not touch the registry.
+    static ALONE: Cell<bool> = const { Cell::new(false) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs until the user exits; the result is the exit code.
+pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
+    let options = match Options::parse(args) { Ok(o) => o, Err(e) => { eprintln!("{e}"); return 2 } };
+    let isolated = options.isolated.is_some();
+    if !isolated && !process::is_first(process::MUTEX) { process::show_first(CLASS); return 0; }
+    match run(options) { Ok(()) => 0, Err(e) => { eprintln!("{e}"); 1 } }
+}
+
+fn run(o: Options) -> windows::core::Result<()> {
+    let isolated = o.isolated.is_some();
+    ALONE.set(isolated);
+    let hidden = hidden_window(if isolated { ISOLATED } else { CLASS })?;
+    let target = hidden.0 as isize;
+    let notify = Arc::new(move || {
+        // SAFETY: only posts; when the window is gone nothing happens.
+        unsafe { let _ = PostMessageW(Some(HWND(target as _)), WM_WORK, WPARAM(0), LPARAM(0)); }
+    });
+    let mut app = App::open(&o.isolated.unwrap_or_else(security::data_dir), std::env::current_exe().unwrap_or_default(), notify);
+    let hide = o.minimized || app.store.settings().flag("start_minimized");
+    if let Some((x, y)) = o.at { move_to(&mut app, x, y); }
+    window::start(app, o.at.is_some());
+    if !isolated { TRAY.set(Some(Tray::new(hidden, &tip()))); }
+    if o.gallery { show_gallery(); } else if !hide { show_main(None); }
+    let mut m = MSG::default();
+    // SAFETY: the message loop of this thread. `TranslateMessage` is for the text boxes.
+    unsafe {
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    Ok(())
+}
+
+fn hidden_window(class: &str) -> windows::core::Result<HWND> {
+    let name = HSTRING::from(class);
+    // SAFETY: plain window calls; `name` outlives them.
+    unsafe {
+        TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        let exe = GetModuleHandleW(None)?;
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: exe.into(), lpszClassName: PCWSTR(name.as_ptr()), ..Default::default() });
+        // Not a message-only window: those do not hear that the theme changed or the taskbar came back.
+        let window = CreateWindowExW(WS_EX_TOOLWINDOW, &name, w!("Gdra"), WS_POPUP, 0, 0, 0, 0, None, None, Some(exe.into()), None)?;
+        // When Gdra runs as administrator, a normal second one and Explorer must still reach it.
+        for m in [WM_SHOW, TASKBAR_CREATED.get()] { let _ = ChangeWindowMessageFilterEx(window, m, MSGFLT_ALLOW, None); }
+        Ok(window)
+    }
+}
+
+/// Moves the saved place of the main window, so that `--at` needs no path of its own.
+fn move_to(app: &mut App, x: i32, y: i32) {
+    use crate::domain::settings::Window;
+    let at = app.store.settings().window().unwrap_or(Window { x, y, w: 1120.0, h: 700.0, scale: 1.0, maximized: false });
+    app.store.set("window", &Window { x, y, maximized: false, ..at }.to_string());
+}
+
+#[cfg(debug_assertions)]
+fn show_gallery() {
+    use crate::ui::gallery::{Gallery, spec};
+    if let Some(spec) = window::app(|a| spec(a)) { let _ = window::open(spec, Box::new(Gallery::default())); }
+}
+#[cfg(not(debug_assertions))]
+fn show_gallery() {}
+
+/// Opens the main window, on `page` or where the user left it.
+fn show_main(page: Option<&str>) {
+    let Some(spec) = window::app(|a| {
+        if let Some(p) = page { a.store.set("page", p); }
+        a.windows.starts_gdra = !ALONE.get() && system::starts_with_windows();
+        MainWindow::spec(a)
+    }) else { return };
+    let _ = window::open(spec, Box::new(MainWindow));
+    if page.is_some() { window::update_all(); }
+}
+
+fn paused() -> bool { window::app(|a| !a.module_on("wheel")).unwrap_or(false) }
+fn tip() -> String { if paused() { window::lang().tr("Gdra, wheel paused", "Gdra, đang tạm dừng") } else { "Gdra" }.into() }
+
+// ---- tray menu
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice { State, Line, Open, Activity, Settings, Guide, Pause, Exit }
+
+fn tray_menu(l: Lang, paused: bool) -> Vec<(Choice, Item)> {
+    let line = || (Choice::Line, Item::default());
+    let state = if paused { l.tr("Wheel is paused", "Vòng thao tác đang tạm dừng") } else { l.tr("Gdra is ready", "Gdra đang sẵn sàng") };
+    let pause = if paused { l.tr("Resume wheel", "Bật lại vòng thao tác") } else { l.tr("Pause wheel", "Tạm dừng vòng thao tác") };
+    vec![
+        (Choice::State, Item { off: true, ..Item::new(state) }),
+        line(),
+        (Choice::Open, Item { main: true, ..Item::new(l.tr("Open Gdra", "Mở Gdra")) }),
+        (Choice::Activity, Item::new(l.tr("Activity", "Hoạt động"))),
+        (Choice::Settings, Item::new(l.tr("Settings", "Cài đặt"))),
+        // shortcut: disabled until step 9 of the build order brings the guide.
+        (Choice::Guide, Item { off: true, ..Item::new(l.tr("How to use", "Cách dùng")) }),
+        line(),
+        (Choice::Pause, Item::new(pause)),
+        (Choice::Exit, Item::new(l.tr("Exit", "Thoát"))),
+    ]
+}
+
+/// `x`, `y`: where Windows says the icon was used.
+fn show_tray_menu(hidden: HWND, x: i32, y: i32) {
+    let icon = TRAY.with_borrow(|t| t.as_ref().and_then(Tray::place)).unwrap_or(RECT { left: x, top: y, right: x + 1, bottom: y + 1 });
+    let (choices, items): (Vec<_>, Vec<_>) = tray_menu(window::lang(), paused()).into_iter().unzip();
+    let spot: Spot = tray::menu_spot(icon, &system::monitors());
+    match menu::popup(hidden, &items, spot).map(|i| choices[i]) {
+        Some(Choice::Open) => show_main(None),
+        Some(Choice::Activity) => show_main(Some("activity")),
+        Some(Choice::Settings) => show_main(Some("general")),
+        Some(Choice::Pause) => { let on = paused(); window::app(|a| a.set_module("wheel", on)); }
+        Some(Choice::Exit) => exit(hidden),
+        _ => {}
+    }
+}
+
+/// shortcut: a running job is stopped without a question; the question comes with the first page that can start jobs.
+fn exit(hidden: HWND) {
+    end();
+    // SAFETY: our window; `WM_DESTROY` ends the message loop.
+    unsafe { let _ = DestroyWindow(hidden); }
+}
+
+/// Saves the windows and ends the workers, so that no temp file stays behind.
+fn end() {
+    window::close_all();
+    window::app(|a| a.jobs.stop());
+    TRAY.set(None);
+}
+
+// ---- commands of the pages
+
+fn work() {
+    for c in window::app(App::take_commands).unwrap_or_default() {
+        match c {
+            Command::Look => { window::refresh(); set_tip(); }
+            Command::Modules => { window::update_all(); set_tip(); }
+            Command::StartWithWindows(on) => {
+                let done = ALONE.get() || std::env::current_exe().is_ok_and(|exe| system::start_with_windows(on, &exe));
+                if done { window::app(|a| a.windows.starts_gdra = on); }
+                window::update_all();
+            }
+            Command::Open(path) => system::open(&path),
+            Command::Licences => open_licences(),
+        }
+    }
+    if window::app(|a| !a.jobs.poll().is_empty()).unwrap_or(false) { window::update_all(); }
+}
+
+fn set_tip() { let tip = tip(); TRAY.with_borrow_mut(|t| if let Some(t) = t { t.set_tip(&tip); }); }
+
+/// The notices built into the exe (build.rs), written to a temp file and opened in the text editor.
+fn open_licences() {
+    let path = std::env::temp_dir().join("Gdra-THIRD-PARTY-LICENSES.txt");
+    if std::fs::write(&path, licences()).is_ok() { system::open(&path); }
+}
+fn licences() -> Vec<u8> { miniz_oxide::inflate::decompress_to_vec(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.deflate"))).unwrap_or_default() }
+
+const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+
+unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_WORK => work(),
+        WM_SHOW => show_main(None),
+        WM_TRAY => match l.0 as u32 & 0xFFFF {
+            NIN_SELECT | NIN_KEYSELECT => show_main(None),
+            WM_CONTEXTMENU => show_tray_menu(hwnd, w.0 as i16 as i32, (w.0 >> 16) as i16 as i32),
+            _ => {}
+        },
+        // Theme, contrast, transparency, language, wallpaper: too many names to tell apart, and it is cheap.
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => { window::refresh(); set_tip(); }
+        WM_ENDSESSION if w.0 != 0 => end(),
+        // SAFETY: ends the loop of this thread.
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        _ if m == TASKBAR_CREATED.get() && m != 0 => TRAY.with_borrow(|t| if let Some(t) = t { t.show(); }),
+        // SAFETY: the values Windows gave.
+        _ => return unsafe { DefWindowProcW(hwnd, m, w, l) },
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, &'static str> { Options::parse(args.iter().map(OsString::from)) }
+
+    #[test]
+    fn an_isolated_run_always_has_its_own_folder() {
+        assert_eq!(parse(&["--isolated", "--data", "D:\\t"]).unwrap().isolated, Some("D:\\t".into()));
+        assert!(parse(&["--isolated"]).is_err() && parse(&["--data", "D:\\t", "--isolated"]).is_ok() && parse(&["--isolated", "--data"]).is_err());
+        assert_eq!(parse(&["--data", "D:\\t"]).unwrap(), Options::default(), "alone it means nothing, so nobody edits the wrong settings");
+        assert!(parse(&["--minimized"]).unwrap().minimized);
+    }
+
+    #[test]
+    fn the_tray_menu_offers_what_applies_now() {
+        let texts = |paused| tray_menu(Lang::Vi, paused).into_iter().map(|(_, i)| i.text).collect::<Vec<_>>();
+        assert_eq!(texts(false), ["Gdra đang sẵn sàng", "", "Mở Gdra", "Hoạt động", "Cài đặt", "Cách dùng", "", "Tạm dừng vòng thao tác", "Thoát"]);
+        assert_eq!((texts(true)[0].as_str(), texts(true)[7].as_str()), ("Vòng thao tác đang tạm dừng", "Bật lại vòng thao tác"));
+    }
+
+    #[test]
+    fn licences_are_built_in() {
+        let text = String::from_utf8(licences()).unwrap();
+        assert!(text.contains("libwebp-sys") && text.contains("rav1e") && text.contains("Permission is hereby granted"));
+    }
+}

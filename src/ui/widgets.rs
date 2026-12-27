@@ -12,6 +12,7 @@ pub mod icon {
     pub const CHEVRON_DOWN: char = '\u{E70D}';
     pub const CHEVRON_UP: char = '\u{E70E}';
     pub const CLOSE: char = '\u{E711}';
+    pub const EDIT: char = '\u{E70F}';
     pub const FAILED: char = '\u{EA39}';
     pub const FLIP: char = '\u{E8AB}';
     pub const WARNING: char = '\u{E7BA}';
@@ -217,6 +218,12 @@ pub fn slider(ui: &mut Ui, id: Id, r: Rect, name: &str, shown: &str, range: Rang
     }
 }
 
+/// One of some, from a native menu; the answer is the item the user took.
+pub fn drop_down(ui: &mut Ui, id: Id, r: Rect, name: &str, items: &[&str], chosen: usize) -> Option<usize> {
+    if choice(ui, id, r, name, items.get(chosen).unwrap_or(&"")) { ui.menu(id, r, items, chosen); }
+    ui.picked(id).filter(|i| *i < items.len() && *i != chosen)
+}
+
 /// Shows the chosen value; true when its menu must open.
 pub fn choice(ui: &mut Ui, id: Id, r: Rect, name: &str, value: &str) -> bool {
     let u = ui.node(id, r, Role::Choice, name, value);
@@ -279,22 +286,21 @@ pub struct Field<'a> {
     pub unit: &'a str,
     /// Keeps its end when it is too long.
     pub path: bool,
-    /// The window has put its text box here.
-    pub editing: bool,
     pub invalid: bool,
 }
 
-/// True when the user wants to type.
-pub fn field(ui: &mut Ui, id: Id, r: Rect, f: &Field) -> bool {
+/// The answer is what the user typed, once, when the text box closes.
+pub fn field(ui: &mut Ui, id: Id, r: Rect, f: &Field) -> Option<String> {
     let u = ui.node(id, r, Role::Field, f.name, f.value);
-    ui.tag((f.unit, f.editing, f.invalid));
+    let editing = ui.is_editing(id);
+    ui.tag((f.unit, editing, f.invalid));
     let (t, on) = (ui.theme, ui.is_enabled());
     // The table has no pressed look: the press starts the editing.
-    let fill = if f.editing { t.field_edit } else { control(ui, Response { pressed: false, ..u }) };
+    let fill = if editing { t.field_edit } else { control(ui, Response { pressed: false, ..u }) };
     if let Some(c) = ui.canvas() {
         c.fill(r, RADIUS, fill);
         c.stroke(r, RADIUS, 1.0, if f.invalid { t.danger } else { t.ctl_stroke });
-        let line = if f.editing { Some((2.0, t.accent)) } else if on { Some((1.0, t.strong)) } else { None };
+        let line = if editing { Some((2.0, t.accent)) } else if on { Some((1.0, t.strong)) } else { None };
         if let Some((h, color)) = line.filter(|_| !f.invalid) {
             let rows = c.clip(Rect::new(r.x, r.bottom() - h, r.w, h));
             c.fill(r, RADIUS, color);
@@ -306,8 +312,9 @@ pub fn field(ui: &mut Ui, id: Id, r: Rect, f: &Field) -> bool {
     let gap = if f.unit.is_empty() { 0.0 } else { ui.text.measure(f.unit, Style::Body, f32::INFINITY).0 + 8.0 };
     ui.draw_text(f.value, Style::Body, inner.cut_right(gap), Align::Left, if f.path { Overflow::Middle } else { Overflow::End }, text);
     ui.draw_text(f.unit, Style::Body, inner, Align::Right, Overflow::End, unit);
-    ui.focus_ring(r, RADIUS, u.focused && !f.editing);
-    u.clicked
+    ui.focus_ring(r, RADIUS, u.focused && !editing);
+    if (u.clicked || u.drag.is_some()) && !editing { ui.edit(id, inner.cut_right(gap), f.value); }
+    ui.edited(id)
 }
 
 // ---- rows
@@ -415,7 +422,7 @@ pub fn virtual_list(ui: &mut Ui, id: Id, r: Rect, name: &str, list: &List, f: &m
                 c.fill(seen, super::canvas::Radius { top: corner(seen.y <= r.y), bottom: corner(seen.bottom() >= r.bottom()) }, t.subtle);
                 if chosen && t.high_contrast { c.fill(row.at_left(2.0, height), 0.0, t.accent); }
             }
-            if let Some(c) = ui.canvas().filter(|_| i > 0) { c.fill(Rect { h: 1.0, ..row }, 0.0, t.divider); }
+            if let Some(c) = ui.canvas().filter(|_| i > 0) { c.rule(row, t.divider); }
             if item.drag.is_some() { ui.focus(id); }
             if item.drag.is_some() && !chosen { out.select = Some(i); }
             if item.double { out.open = Some(i); }

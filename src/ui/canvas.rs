@@ -51,6 +51,12 @@ impl Color {
         [by(b), by(g), by(r), a]
     }
     fn rgb(self) -> [u8; 3] { [self.0[2], self.0[1], self.0[0]] }
+    /// The solid colour this one gives over a solid `below`, for GDI: 0x00BBGGRR.
+    pub(super) fn over(self, below: Self) -> u32 {
+        let a = self.0[3] as u32;
+        let [b, g, r] = std::array::from_fn(|i| (self.0[i] as u32 * a + below.0[i] as u32 * (255 - a) + 127) / 255);
+        b << 16 | g << 8 | r
+    }
     fn paint(self) -> Paint<'static> {
         let mut p = Paint::default();
         let [b, g, r, a] = self.0;
@@ -127,6 +133,12 @@ impl<'a> Canvas<'a> {
 
     fn draw(&mut self, path: Option<Path>, paint: &Paint, rule: FillRule) {
         if let (Some(path), Some((mut px, t))) = (path, self.target()) { px.fill_path(&path, paint, rule, t, None); }
+    }
+
+    /// A line along the top of `r`, equally thick wherever it lies.
+    pub fn rule(&mut self, r: Rect, c: Color) {
+        let y = self.px(r.y) as f32;
+        self.fill(Rect { y: y / self.scale, h: self.line(1.0) / self.scale, ..r }, 0.0, c);
     }
 
     pub fn fill(&mut self, r: Rect, radius: impl Into<Radius>, c: Color) {

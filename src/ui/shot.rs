@@ -1,10 +1,26 @@
-//! `gdra --shot <view> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200]`: draws a view
+//! `gdra --shot <gallery, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200]`: draws a view
 //! into a picture without making a window, and prints how long painting took and what memory the process holds.
-use super::{canvas::{self, Canvas, Color}, core::{Env, Event, UiState}, gallery::{self, Gallery}, i18n::Lang, text::TextEngine, theme::{self, SysColors, Theme}};
-use std::{ffi::OsString, time::Instant};
+use super::{canvas::{self, Canvas, Color}, core::{Env, Event, Ui, UiState}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, text::TextEngine, theme::{self, SysColors, Theme}, window::View};
+use crate::app::App;
+use std::{ffi::OsString, path::Path, sync::Arc, time::Instant};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::{CreateCompatibleDC, DeleteDC}, System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetCurrentProcess}};
 
 pub const ARG: &str = "--shot";
+
+/// Inside of the main window when it opens for the first time.
+const MAIN: (f32, f32) = (1104.0, 661.0);
+
+/// Draws, and has this size when no other is asked for.
+type Scene = (Box<dyn FnMut(&mut Ui)>, (f32, f32));
+
+/// The gallery, or the main window on the page `name`. `dir`: for the settings of the app.
+fn scene(name: &str, dir: &Path) -> Scene {
+    if name == "gallery" { let g = Gallery::default(); return (Box::new(move |ui| g.ui(ui)), gallery::SIZE); }
+    let mut app = App::open(dir, Default::default(), Arc::new(|| {}));
+    app.windows.transparency = true;
+    app.store.set("page", name);
+    (Box::new(move |ui| MainWindow.ui(ui, &mut app)), MAIN)
+}
 
 /// The exit code.
 pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
@@ -16,19 +32,21 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
 
 fn run(args: &[String]) -> anyhow::Result<()> {
     let [view, out, ..] = args else { anyhow::bail!("--shot needs a view and a file") };
-    anyhow::ensure!(view == "gallery", "unknown view {view}");
     let option = |name: &str, default: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map_or(default, |v| v).to_string();
     let theme = match option("--theme", "dark").as_str() { "light" => theme::LIGHT, "hc" => aquatic(), _ => theme::DARK };
     let lang = if option("--lang", "en") == "vi" { Lang::Vi } else { Lang::En };
     let scale: f32 = option("--scale", "1").parse()?;
-    let size = match option("--size", "").split_once('x') { Some((w, h)) => (w.parse()?, h.parse()?), None => gallery::SIZE };
+    let size = match option("--size", "").split_once('x') { Some((w, h)) => (w.parse()?, h.parse()?), None => (0.0, 0.0) };
+    let dir = std::env::temp_dir().join(format!("gdra-shot-{}", std::process::id()));
+    let (mut view, own) = scene(view, &dir);
+    let size = if size.0 > 0.0 { size } else { own };
 
     let text = TextEngine::new()?;
     let env = Env { text: &text, theme: &theme, lang };
-    let (gallery, mut state) = (Gallery::new(), UiState::default());
-    state.handle(env, size, Event::None, &mut |ui| gallery.ui(ui));
-    Gallery::pose(&mut state);
-    let mut draw = |c: Canvas| state.draw(env, size, c, &mut |ui| gallery.ui(ui));
+    let mut state = UiState::default();
+    state.handle(env, size, Event::None, &mut view);
+    if own == gallery::SIZE { Gallery::pose(&mut state); }
+    let mut draw = |c: Canvas| state.draw(env, size, c, &mut view);
 
     let px = |v: f32| (v * scale).round() as i32;
     let (width, height) = (px(size.0), px(size.1));
@@ -50,6 +68,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let mut buf = image((width, height), scale, theme.window, &text, &mut draw);
     for p in buf.as_chunks_mut::<4>().0 { p.swap(0, 2); }
     image::save_buffer(out, &buf, width as u32, height as u32, image::ExtendedColorType::Rgba8)?;
+    let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
 
@@ -80,11 +99,28 @@ fn aquatic() -> Theme {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_text_of_the_main_window_fits_in_both_languages() {
+        let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
+        for (page, lang, width) in ["files", "general"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
+            let (mut view, _) = scene(page, &dir);
+            let mut state = UiState::default();
+            // As high as it takes to see the whole page.
+            let size = (width, 1600.0);
+            let env = Env { text: &text, theme: &theme::DARK, lang };
+            state.handle(env, size, Event::None, &mut view);
+            text.cut.take();
+            image((size.0 as i32, size.1 as i32), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
+            assert_eq!(text.cut.take(), [""; 0], "{page} in {} at {width}", lang.tr("English", "Vietnamese"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Draws the gallery whole, and in bands put together.
     fn draw_both(lang: Lang, theme: &Theme, scale: f32) -> (TextEngine, Vec<u8>, Vec<u8>) {
         let text = TextEngine::new().unwrap();
         let env = Env { text: &text, theme, lang };
-        let (gallery, mut state) = (Gallery::new(), UiState::default());
+        let (gallery, mut state) = (Gallery::default(), UiState::default());
         state.handle(env, gallery::SIZE, Event::None, &mut |ui| gallery.ui(ui));
         let mut draw = |c: Canvas| state.draw(env, gallery::SIZE, c, &mut |ui| gallery.ui(ui));
         let (w, h) = ((gallery::SIZE.0 * scale) as i32, (gallery::SIZE.1 * scale) as i32);

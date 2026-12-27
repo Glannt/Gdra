@@ -11,16 +11,50 @@ use jobs::Jobs;
 use std::{path::{Path, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use store::Store;
 
-pub struct App { pub store: Store, pub jobs: Jobs }
+/// Something a page cannot do itself, because it reaches Windows or all windows. The resident does it after the pass.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Theme, language or transparency changed.
+    Look,
+    /// A module went on or off.
+    Modules,
+    StartWithWindows(bool),
+    Open(PathBuf),
+    Licences,
+}
+
+/// What Windows is set to, as far as pages show it.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Windows { pub starts_gdra: bool, pub transparency: bool }
+
+pub struct App {
+    pub store: Store,
+    pub jobs: Jobs,
+    /// The data folder.
+    pub dir: PathBuf,
+    pub windows: Windows,
+    commands: Vec<Command>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+}
 
 impl App {
-    /// `dir`: the data folder. `exe`: started for the workers. `notify`: called on other threads when `jobs.poll` has work.
+    /// `dir`: the data folder. `exe`: started for the workers. `notify`: called, also on
+    /// other threads, when `take_commands` or `jobs.poll` has something.
     pub fn open(dir: &Path, exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let store = Store::open(dir);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now);
-        Self { store, jobs: Jobs::new(exe, history, notify) }
+        Self { store, jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), commands: Vec::new(), notify }
     }
+
+    pub fn later(&mut self, c: Command) { self.commands.push(c); (self.notify)(); }
+    pub fn take_commands(&mut self) -> Vec<Command> { std::mem::take(&mut self.commands) }
+
+    /// Saves a setting that changes how everything looks.
+    pub fn set_look(&mut self, name: &str, value: &str) { self.store.set(name, value); self.later(Command::Look); }
+    pub fn set_flag(&mut self, name: &str, on: bool) { self.store.set(name, if on { "1" } else { "0" }); }
+    pub fn module_on(&self, id: &str) -> bool { self.store.settings().module_on(id) }
+    pub fn set_module(&mut self, id: &str, on: bool) { self.set_flag(&format!("module.{id}"), on); self.later(Command::Modules); }
 
     /// Starts an operation of the wheel or the Explorer menu that runs as a job. `dest`: the folder for Copy to and Move
     /// to. `vietnamese`: the UI language, for the names of the results. The error says why it does not fit these files.

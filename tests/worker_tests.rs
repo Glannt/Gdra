@@ -56,8 +56,7 @@ fn names(d: &Path) -> HashSet<String> { std::fs::read_dir(d).unwrap().map(|e| e.
 fn no_temp_in(d: &Path) -> bool { names(d).iter().all(|n| !n.starts_with(".gdra-")) }
 
 #[test]
-fn gdra_without_a_mode_does_nothing_and_a_worker_without_a_task_ends() {
-    assert!(Command::new(gdra()).status().unwrap().success());
+fn a_worker_without_a_task_ends() {
     for input in [&b""[..], b"\xFF\xFF\xFF\xFF\x01", b"\x01\0\0\0\x07"] {
         let mut c = Command::new(gdra()).arg("--worker").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         std::io::Write::write_all(&mut c.stdin.take().unwrap(), input).unwrap();

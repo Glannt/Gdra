@@ -1,0 +1,17 @@
+//! What Gdra asks of Windows outside its own windows: tray icon, native menus, registry, monitors, other processes.
+pub mod keys;
+pub mod menu;
+pub mod process;
+pub mod system;
+pub mod tray;
+
+use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+
+/// Messages to the hidden window of the resident. `app` or a worker thread has something to do.
+pub const WM_WORK: u32 = WM_APP + 1;
+/// Another Gdra was started: show the main window.
+pub const WM_SHOW: u32 = WM_APP + 2;
+/// From the tray icon.
+pub const WM_TRAY: u32 = WM_APP + 3;
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }

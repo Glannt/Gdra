@@ -6,7 +6,7 @@ use std::{hash::{DefaultHasher, Hash, Hasher}, ops::Range};
 
 /// Names a widget from pass to pass.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Id(u64);
+pub struct Id(pub(super) u64);
 
 impl Id {
     pub const fn new(key: &str) -> Self {
@@ -35,14 +35,30 @@ pub enum Event {
     Key(Key),
     /// The pointer left the window.
     Leave,
+    /// The mouse was taken away while its button was down.
+    Cancel,
+    /// A screen reader presses the node or moves the focus to it.
+    Press(Id),
+    Focus(Id),
+    /// Item taken from the menu that `Ui::menu` asked for.
+    Picked(Id, usize),
+    /// The text box of `Ui::edit` is gone; true when its text counts (then it is in `UiState::typed`).
+    Edited(Id, bool),
+}
+
+/// Something only the window can do, after the pass.
+#[derive(Debug, PartialEq)]
+pub enum Ask {
+    Menu { id: Id, at: Rect, items: Vec<String>, chosen: usize },
+    Edit { id: Id, at: Rect, text: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Role { Text, Heading, Image, Group, Progress, Button, Switch, CheckBox, Radio, Choice, Slider, Field, Tab, List, ListItem, /** Of a scroll bar. */ Thumb }
 
 impl Role {
-    fn takes_focus(self) -> bool { matches!(self, Self::Button | Self::Switch | Self::CheckBox | Self::Radio | Self::Choice | Self::Slider | Self::Field | Self::Tab | Self::List) }
-    fn takes_pointer(self) -> bool { self.takes_focus() || matches!(self, Self::ListItem | Self::Thumb) }
+    pub(super) fn takes_focus(self) -> bool { matches!(self, Self::Button | Self::Switch | Self::CheckBox | Self::Radio | Self::Choice | Self::Slider | Self::Field | Self::Tab | Self::List) }
+    pub(super) fn takes_pointer(self) -> bool { self.takes_focus() || matches!(self, Self::ListItem | Self::Thumb) }
     /// Space and Enter do what a click does.
     fn is_pressed_by_key(self) -> bool { !matches!(self, Self::Slider | Self::List) && self.takes_focus() }
 }
@@ -84,6 +100,13 @@ pub struct UiState {
     armed: bool,
     /// From the top of a scroll thumb to where it was taken.
     grab: Option<f32>,
+    pub(super) ask: Option<Ask>,
+    /// The field with the text box over it.
+    editing: Option<Id>,
+    /// What was typed, until the field takes it.
+    pub(super) typed: String,
+    /// Tooltip of the node under the pointer.
+    pub(super) tip: Option<(Id, Rect, String)>,
     nodes: Vec<Node>,
     areas: Vec<Area>,
 }
@@ -100,6 +123,8 @@ struct Routed {
     entered: Option<Id>,
     /// A key no node wants: Enter for the main button, Esc for the window.
     free: Option<Key>,
+    picked: Option<(Id, usize)>,
+    edited: Option<Id>,
 }
 
 /// How a widget was used in this pass, and how it looks.
@@ -215,6 +240,7 @@ impl UiState {
         let mut old = None;
         // A third pass is only needed when the second one moved something under the pointer; more would be a loop.
         for _ in 0..3 {
+            self.tip = None;
             let mut ui = Ui::new(env, size, self, None);
             ui.routed = routed;
             view(&mut ui);
@@ -237,12 +263,13 @@ impl UiState {
 
     /// What is on screen, for UI Automation.
     pub fn nodes(&self) -> &[Node] { &self.nodes }
+    pub fn focused(&self) -> Option<Id> { self.focus }
 
     /// Puts the looks of three nodes on screen at once, for a picture.
     #[cfg(debug_assertions)]
     pub(super) fn pose(&mut self, hot: Id, pressed: Id, focus: Id) {
         (self.hot, self.pressed, self.armed) = (Some(hot), Some(pressed), true);
-        (self.focus, self.show_focus) = (Some(focus), true);
+        (self.focus, self.show_focus, self.editing) = (Some(focus), true, Some(focus));
     }
 
     fn hit(&self, p: Pt) -> Option<&Node> {
@@ -286,6 +313,14 @@ impl UiState {
                 }
             }
             Event::Leave => self.pointer = None,
+            Event::Cancel => r.released = self.pressed.take(),
+            Event::Press(id) => r.clicked = Some(id),
+            Event::Focus(id) => self.focus_on(id),
+            Event::Picked(id, i) => r.picked = Some((id, i)),
+            Event::Edited(id, taken) => {
+                self.editing = None;
+                r.edited = taken.then_some(id);
+            }
             Event::Key(k) => self.route_key(k, &mut r),
         }
         self.light();
@@ -295,7 +330,11 @@ impl UiState {
     fn route_key(&mut self, k: Key, r: &mut Routed) {
         self.show_focus = true;
         if matches!(k, Key::Tab | Key::BackTab) {
-            if let Some(id) = next_focus(&self.nodes, self.focus, k == Key::BackTab) { self.focus_on(id); }
+            if let Some(id) = next_focus(&self.nodes, self.focus, k == Key::BackTab) {
+                self.focus_on(id);
+                // A text box is ready for typing as soon as it is reached.
+                r.clicked = self.nodes.iter().find(|n| n.id == id && n.role == Role::Field).map(|n| n.id);
+            }
             return;
         }
         let Some(n) = self.nodes.iter().find(|n| Some(n.id) == self.focus && n.enabled) else { r.free = Some(k); return };
@@ -383,6 +422,33 @@ impl<'a> Ui<'a> {
     }
 
     pub fn focus(&mut self, id: Id) { self.state.focus = Some(id); }
+
+    /// Opens a native menu beside `at` after this pass; `picked` has the answer in a later one.
+    pub fn menu(&mut self, id: Id, at: Rect, items: &[&str], chosen: usize) {
+        self.state.ask = Some(Ask::Menu { id, at, items: items.iter().map(|s| s.to_string()).collect(), chosen });
+    }
+    pub fn picked(&mut self, id: Id) -> Option<usize> {
+        let i = self.routed.picked.filter(|p| p.0 == id)?.1;
+        self.used = true;
+        Some(i)
+    }
+
+    /// Puts a native text box over `at` after this pass; `edited` has the new text in a later one.
+    pub fn edit(&mut self, id: Id, at: Rect, text: &str) {
+        self.state.editing = Some(id);
+        self.state.ask = Some(Ask::Edit { id, at, text: text.into() });
+    }
+    pub fn is_editing(&self, id: Id) -> bool { self.state.editing == Some(id) }
+    pub fn edited(&mut self, id: Id) -> Option<String> {
+        if self.routed.edited != Some(id) { return None; }
+        self.used = true;
+        Some(std::mem::take(&mut self.state.typed))
+    }
+
+    /// Shows `text` when the pointer rests on the node just made.
+    pub fn tip(&mut self, text: &str) {
+        if let Some(n) = self.nodes.last().filter(|n| self.state.hot == Some(n.id)) { self.state.tip = Some((n.id, n.shown, text.into())); }
+    }
 
     /// Two lines inside the edge of `r` when the widget shows the focus.
     pub fn focus_ring(&mut self, r: Rect, radius: impl Into<Radius>, on: bool) {
@@ -476,7 +542,7 @@ impl<'a> Ui<'a> {
     /// Line above a row of a card, except above the first one.
     pub fn divider(&mut self, row: Rect) {
         let color = self.theme.divider;
-        if let Some(c) = self.canvas.as_mut().filter(|_| row.y > self.card_top) { c.fill(Rect { h: 1.0, ..row }, 0.0, color); }
+        if let Some(c) = self.canvas.as_mut().filter(|_| row.y > self.card_top) { c.rule(row, color); }
     }
 
     /// The part of `f` that fits in `r`, with a scroll bar when there is more.
@@ -689,6 +755,16 @@ mod tests {
         assert_eq!(s.route(Event::Key(Key::Enter)).free, Some(Key::Enter), "a slider has no use for it");
         s.route(Event::Down(on(0)));
         assert!(!s.show_focus);
+    }
+
+    #[test]
+    fn a_drag_that_is_taken_away_ends_without_a_click() {
+        let mut s = window();
+        s.route(Event::Down(on(0)));
+        let r = s.route(Event::Cancel);
+        assert_eq!((r.clicked, r.released, s.pressed), (None, Some(id(0)), None));
+        assert_eq!(s.route(Event::Cancel), Routed::default(), "also comes after every normal release");
+        assert_eq!(s.route(Event::Press(id(1))).clicked, Some(id(1)));
     }
 
     #[test]
