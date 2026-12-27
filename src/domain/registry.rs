@@ -16,7 +16,7 @@ impl Op {
 impl Mode {
     pub fn next(self) -> Self { match self { Self::Convert => Self::Tools, Self::Tools => Self::Actions, Self::Actions => Self::Convert } }
     pub fn label(self) -> Text {
-        match self { Self::Convert => ("Convert", "Chuyển đổi"), Self::Tools => ("Tools", "Công cụ"), Self::Actions => ("Actions", "Thao tác") }
+        match self { Self::Convert => ("Convert", "Chuyển đổi"), Self::Tools => ("Tools", "Công cụ"), Self::Actions => ("Actions", "Thao tác tệp") }
     }
 }
 
@@ -99,8 +99,8 @@ const AUD: &[FileKind] = &[FileKind::Audio];
 const MORE: Text = ("More", "Khác");
 const ROTATE: Text = ("Rotate", "Xoay");
 const FLIP: Text = ("Flip", "Lật");
-const COMPRESS: Text = ("Compress", "Nén");
-const COPY: Text = ("Copy", "Copy");
+const COMPRESS: Text = ("Compress", "Nén ảnh");
+const COPY: Text = ("Copy as text", "Chép dạng chữ");
 
 // The order in a table is the order in the wheel. Ids are stored (history, hidden items), so they never change.
 pub static IMAGE_OPS: &[Descriptor] = &[
@@ -121,7 +121,7 @@ pub static IMAGE_OPS: &[Descriptor] = &[
     Descriptor { id: "tool.image.flip.v", mode: Mode::Tools, group: Some(FLIP), label: ("Vertical", "Dọc"), inputs: IMG, batch: Batch::PerFile, op: Op::Flip(false) },
     Descriptor { id: "tool.image.edit", mode: Mode::Tools, group: None, label: ("Edit…", "Chỉnh sửa…"), inputs: IMG, batch: Batch::PerFile, op: Op::Edit(EditParams::NONE) },
     Descriptor { id: "tool.image.grayscale", mode: Mode::Tools, group: None, label: ("Grayscale", "Ảnh xám"), inputs: IMG, batch: Batch::PerFile, op: Op::Grayscale },
-    Descriptor { id: "tool.image.strip_metadata", mode: Mode::Tools, group: None, label: ("Remove metadata", "Xoá metadata"), inputs: IMG, batch: Batch::PerFile, op: Op::StripMetadata },
+    Descriptor { id: "tool.image.strip_metadata", mode: Mode::Tools, group: None, label: ("Remove metadata", "Xóa metadata"), inputs: IMG, batch: Batch::PerFile, op: Op::StripMetadata },
     Descriptor { id: "tool.image.compress.high", mode: Mode::Tools, group: Some(COMPRESS), label: ("High quality", "Chất lượng cao"), inputs: IMG, batch: Batch::PerFile, op: Op::Compress(85) },
     Descriptor { id: "tool.image.compress.medium", mode: Mode::Tools, group: Some(COMPRESS), label: ("Balanced", "Cân bằng"), inputs: IMG, batch: Batch::PerFile, op: Op::Compress(70) },
     Descriptor { id: "tool.image.compress.small", mode: Mode::Tools, group: Some(COMPRESS), label: ("Smallest", "Nhỏ nhất"), inputs: IMG, batch: Batch::PerFile, op: Op::Compress(50) },
@@ -131,15 +131,15 @@ pub static AUDIO_OPS: &[Descriptor] = &[
     Descriptor { id: "convert.audio.wav", mode: Mode::Convert, group: None, label: ("WAV", "WAV"), inputs: AUD, batch: Batch::PerFile, op: Op::Audio(AudioFormat::Wav) },
 ];
 pub static FILE_OPS: &[Descriptor] = &[
-    Descriptor { id: "action.reveal", mode: Mode::Actions, group: None, label: ("Show in folder", "Hiện trong thư mục"), inputs: &[], batch: Batch::SingleOnly, op: Op::Reveal },
-    Descriptor { id: "action.copy_path", mode: Mode::Actions, group: Some(COPY), label: ("Copy path", "Copy đường dẫn"), inputs: &[], batch: Batch::PerFile, op: Op::CopyPath },
-    Descriptor { id: "action.copy_name", mode: Mode::Actions, group: Some(COPY), label: ("Copy name", "Copy tên"), inputs: &[], batch: Batch::PerFile, op: Op::CopyName },
+    Descriptor { id: "action.reveal", mode: Mode::Actions, group: None, label: ("Show in folder", "Mở thư mục"), inputs: &[], batch: Batch::SingleOnly, op: Op::Reveal },
+    Descriptor { id: "action.copy_path", mode: Mode::Actions, group: Some(COPY), label: ("Path", "Đường dẫn"), inputs: &[], batch: Batch::PerFile, op: Op::CopyPath },
+    Descriptor { id: "action.copy_name", mode: Mode::Actions, group: Some(COPY), label: ("Name", "Tên"), inputs: &[], batch: Batch::PerFile, op: Op::CopyName },
     Descriptor { id: "action.open_terminal", mode: Mode::Actions, group: None, label: ("Terminal here", "Mở terminal"), inputs: &[], batch: Batch::SingleOnly, op: Op::Terminal },
-    Descriptor { id: "action.copy_to", mode: Mode::Actions, group: None, label: ("Copy to…", "Copy tới…"), inputs: &[], batch: Batch::PerFile, op: Op::CopyTo },
-    Descriptor { id: "action.move_to", mode: Mode::Actions, group: None, label: ("Move to…", "Chuyển tới…"), inputs: &[], batch: Batch::PerFile, op: Op::MoveTo },
-    Descriptor { id: "action.zip", mode: Mode::Actions, group: None, label: ("Zip", "Nén zip"), inputs: &[], batch: Batch::Aggregate, op: Op::Zip },
-    Descriptor { id: "action.extract", mode: Mode::Actions, group: None, label: ("Extract here", "Giải nén"), inputs: &[FileKind::Archive], batch: Batch::PerFile, op: Op::Extract },
-    Descriptor { id: "action.info", mode: Mode::Actions, group: None, label: ("File info", "Thông tin file"), inputs: &[], batch: Batch::SingleOnly, op: Op::Info },
+    Descriptor { id: "action.copy_to", mode: Mode::Actions, group: None, label: ("Copy to…", "Sao chép tới…"), inputs: &[], batch: Batch::PerFile, op: Op::CopyTo },
+    Descriptor { id: "action.move_to", mode: Mode::Actions, group: None, label: ("Move to…", "Di chuyển tới…"), inputs: &[], batch: Batch::PerFile, op: Op::MoveTo },
+    Descriptor { id: "action.zip", mode: Mode::Actions, group: None, label: ("Compress to ZIP", "Nén thành ZIP"), inputs: &[], batch: Batch::Aggregate, op: Op::Zip },
+    Descriptor { id: "action.extract", mode: Mode::Actions, group: None, label: ("Extract here", "Giải nén tại đây"), inputs: &[FileKind::Archive], batch: Batch::PerFile, op: Op::Extract },
+    Descriptor { id: "action.info", mode: Mode::Actions, group: None, label: ("File info", "Thông tin tệp"), inputs: &[], batch: Batch::SingleOnly, op: Op::Info },
 ];
 
 /// Every operation of every module.

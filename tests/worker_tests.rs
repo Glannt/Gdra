@@ -1,6 +1,6 @@
 //! The job pipeline as the resident uses it: real worker processes (`gdra --worker`, no window), started through `app`.
 //! Faults come from files named crash, panic, garbage or hang (debug builds, see `worker::batch`).
-use image_converter::{app::{App, history::History, host, jobs::{Job, Jobs, Status}},
+use image_converter::{app::{App, history::History, host, jobs::{Job, Jobs, News, Status}},
     domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, reason::Reason, registry::{self, Op}},
     ipc::{FromWorker, Task, Work}};
 use std::{collections::HashSet, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, mpsc}, time::{Duration, Instant}};
@@ -44,6 +44,15 @@ fn wait(j: &mut Jobs, id: u64) -> &Job {
         std::thread::sleep(Duration::from_millis(5));
     }
     j.list.iter().find(|j| j.id == id).unwrap()
+}
+fn undo(j: &mut Jobs, id: u64) -> (usize, Option<(PathBuf, Reason)>) {
+    assert!(j.undo(id));
+    let t = Instant::now();
+    loop {
+        for n in j.poll() { if let News::Undone(u) = n { assert_eq!(u.job, id); return (u.count, u.refused); } }
+        assert!(t.elapsed() < Duration::from_secs(30), "undo hung");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 fn run(j: &mut Jobs, work: Work, files: &[PathBuf]) -> u64 { let id = j.submit(work, FileContext::new(files.to_vec())).unwrap(); wait(j, id); id }
 fn result<'a>(job: &'a Job, input: &Path) -> &'a Result<PathBuf, String> {
@@ -157,7 +166,7 @@ fn jobs_run_in_order_and_a_waiting_one_can_be_cancelled() {
     let mut ended = Vec::new();
     let t = Instant::now();
     while ended.len() < 3 {
-        ended.extend(j.poll());
+        ended.extend(j.poll().into_iter().filter_map(|n| if let News::Ended(id) = n { Some(id) } else { None }));
         assert!(j.list.iter().filter(|j| j.status == Status::Running).count() <= 1);
         assert!(t.elapsed() < Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(2));
@@ -228,12 +237,23 @@ fn file_actions_run_in_the_worker_and_can_be_undone() {
     let id = run(&mut j, Work::Op { op: Op::MoveTo, dest: Some(dest.clone()), suffix: String::new() }, &inputs);
     assert_eq!(result(wait(&mut j, id), &inputs[0]).as_ref().unwrap(), &dest.join("a (2).png"));
     assert!(names(&d).is_empty());
-    assert_eq!(j.undo(id), Ok(2));
-    assert!(j.undo(id).is_err(), "once");
+    assert_eq!(undo(&mut j, id), (2, None));
+    assert!(!j.undo(id), "once");
     assert_eq!((names(&d).len(), std::fs::read(dest.join("a.png")).unwrap()), (2, b"theirs".to_vec()));
     let id = run(&mut j, op(Op::Zip), &inputs);
     let job = wait(&mut j, id);
     assert_eq!((job.total, job.items[0].output.as_ref().unwrap()), (1, &d.join("Archive.zip")));
+}
+
+#[test]
+fn undo_leaves_a_changed_result_alone_and_says_which() {
+    let d = dir("undo");
+    let inputs = pictures(&d, &["a.png", "b.png"]);
+    let mut j = jobs(&d);
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    std::fs::write(d.join("a-new.png"), b"edited").unwrap();
+    assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed))));
+    assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "a-new.png"].map(String::from)));
 }
 
 /// The destination is inside the copied folder: the copy must not copy itself.
@@ -265,7 +285,7 @@ fn file_information_comes_from_a_worker() {
     let p = picture(&d.join("a.png"), 0);
     let (tx, rx) = mpsc::channel();
     let (fields, end) = (tx.clone(), tx);
-    let handle = host::ask(gdra(), Task::Info(p), move |m| { let _ = fields.send(Ok(m)); }, move |r| { let _ = end.send(Err(r)); }).unwrap();
+    let handle = host::ask(gdra(), Task::Info(p), Vec::new(), move |m| { let _ = fields.send(Ok(m)); }, move |r| { let _ = end.send(Err(r)); }).unwrap();
     let all: Vec<_> = rx.iter().take_while(|m| m != &Err(Ok(()))).collect();
     assert!(all.contains(&Ok(FromWorker::Field(["Image", "Dimensions", "64 × 48 px"].map(String::from)))), "{all:?}");
     handle.stop();

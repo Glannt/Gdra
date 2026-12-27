@@ -1,8 +1,8 @@
 //! Messages between Gdra and its workers, over the worker's stdin and stdout. A frame is `u32 length | u8 tag | payload`
 //! (little endian, the length counts the tag). A worker may have been taken over by a hostile file, so every length is
 //! checked before memory is reserved, and anything odd is an error, never a panic.
-use crate::domain::{context::{FileKind, Item}, conversion::{Compression, ConversionSettings, OutputFormat}, reason::Reason, registry::{self, EditParams, Op}};
-use std::{ffi::OsString, io::{self, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}};
+use crate::domain::{context::{FileKind, Item}, conversion::{Compression, ConversionSettings, OutputFormat}, reason::Reason, registry::{self, EditParams, Op}, undo::Undo};
+use std::{ffi::OsString, io::{self, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 
 const MAX_FRAME: usize = 128 << 10;
 /// Characters kept of one text, such as an error detail or a metadata value.
@@ -12,7 +12,15 @@ pub const MAX_ITEMS: usize = 100_000;
 
 /// What one worker process is for.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Task { Batch(Work), Info(PathBuf), Pick(Pick) }
+pub enum Task {
+    Batch(Work),
+    Info(PathBuf),
+    Pick(Pick),
+    /// Saves the picture or text on the clipboard as a new file in this folder.
+    Clipboard(PathBuf),
+    /// Takes back what follows as `ToWorker::Undo`.
+    Undo,
+}
 
 /// What a batch does to its files.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +56,7 @@ pub enum ToWorker {
     /// A file that "replace earlier results" must leave alone.
     Keep(PathBuf),
     Item(PathBuf, FileKind),
+    Undo(Undo),
     /// No more input: start. From now on the end of stdin means "cancel".
     Go,
 }
@@ -162,6 +171,17 @@ impl ToWorker {
             Self::Keep(p) => { let mut o = frame(5); o.path(p); o }
             Self::Item(p, kind) => { let mut o = frame(6); o.path(p); o.u8(*kind as u8); o }
             Self::Go => frame(7),
+            Self::Task(Task::Clipboard(folder)) => { let mut o = frame(8); o.path(folder); o }
+            Self::Task(Task::Undo) => frame(9),
+            Self::Undo(u) => {
+                let mut o = frame(10);
+                let (from, path, size, modified) = match u { Undo::Created { path, size, modified } => (None, path, size, modified), Undo::Moved { from, to, size, modified } => (Some(from), to, size, modified) };
+                o.some(from, |o, p| o.path(p));
+                o.path(path);
+                o.u64(*size);
+                o.some(modified.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()), |o, t| o.u64(t.as_nanos() as u64));
+                o
+            }
         };
         o.send(w)
     }
@@ -180,6 +200,13 @@ impl ToWorker {
             5 => Self::Keep(i.path()?),
             6 => { let p = i.path()?; let kind = i.u8()?; Self::Item(p, FileKind::ALL.into_iter().find(|k| *k as u8 == kind)?) }
             7 => Self::Go,
+            8 => Self::Task(Task::Clipboard(i.path()?)),
+            9 => Self::Task(Task::Undo),
+            10 => {
+                let (from, path, size) = (i.some(In::path)?, i.path()?, i.u64()?);
+                let modified = i.some(In::u64)?.map(|t| SystemTime::UNIX_EPOCH + Duration::from_nanos(t));
+                Self::Undo(match from { Some(from) => Undo::Moved { from, to: path, size, modified }, None => Undo::Created { path, size, modified } })
+            }
             _ => return None,
         }))
     }
@@ -260,7 +287,10 @@ mod tests {
         to.extend([work(Op::MoveTo, Some("D:\\đích")), work(Op::Edit(edit), None),
             ToWorker::Task(Task::Batch(Work::Images { settings, replace: true })), ToWorker::Task(Task::Batch(Work::Images { settings: Default::default(), replace: false })),
             ToWorker::Task(Task::Info(odd.clone())), ToWorker::Task(Task::Pick(Pick { folder: true, title: "Chọn".into(), owner: u64::MAX })),
-            ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go]);
+            ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go,
+            ToWorker::Task(Task::Clipboard(odd.clone())), ToWorker::Task(Task::Undo),
+            ToWorker::Undo(Undo::Created { path: odd.clone(), size: u64::MAX, modified: None }),
+            ToWorker::Undo(Undo::Moved { from: odd.clone(), to: "D:\\đích\\a".into(), size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(1_790_000_000_123_456_700)) })]);
         let from = vec![FromWorker::Started(u32::MAX), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Other, detail: "ổ đĩa đầy".into() },
             FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd), FromWorker::End];
         (to, from)

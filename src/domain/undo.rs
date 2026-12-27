@@ -1,6 +1,6 @@
 //! Undo (SPEC S13): only when the output is still exactly what we made. Created files go to the Recycle Bin
 //! (recoverable); moves go back only if the original name is still free.
-use super::registry::Op;
+use super::{reason::Reason, registry::Op};
 use std::{path::{Path, PathBuf}, time::SystemTime};
 
 /// Enough to undo safely later: the file must still be exactly what we produced.
@@ -13,6 +13,9 @@ pub enum Undo {
 }
 
 impl Undo {
+    /// What undo takes away.
+    pub fn output(&self) -> &Path { match self { Self::Created { path, .. } => path, Self::Moved { to, .. } => to } }
+
     /// For an operation that has just turned `input` into `output`.
     pub fn after(op: Option<Op>, input: &Path, output: &Path) -> Self {
         let m = std::fs::metadata(output).ok();
@@ -28,16 +31,19 @@ fn same(path: &Path, size: u64, modified: Option<SystemTime>) -> bool {
     std::fs::metadata(path).is_ok_and(|m| (m.is_dir() || m.len() == size) && m.modified().ok() == modified)
 }
 
-pub fn apply(u: &Undo) -> Result<(), String> {
+/// The error also says whether the file was changed or something else stopped it.
+pub fn apply(u: &Undo) -> Result<(), (Reason, String)> {
+    let changed = |p: &Path| (Reason::Changed, format!("{} changed or is gone; left as is", name(p)));
+    let other = |e: String| (Reason::Other, e);
     match u {
         Undo::Created { path, size, modified } => {
-            if !same(path, *size, *modified) { return Err(format!("{} changed or is gone; left as is", name(path))); }
-            recycle(path, true)
+            if !same(path, *size, *modified) { return Err(changed(path)); }
+            recycle(path, true).map_err(other)
         }
         Undo::Moved { from, to, size, modified } => {
-            if !same(to, *size, *modified) { return Err(format!("{} changed or is gone; left as is", name(to))); }
-            if from.exists() { return Err(format!("{} is taken again; not moved back", from.display())); }
-            super::output::rename_no_replace(to, from).map_err(|e| e.to_string())
+            if !same(to, *size, *modified) { return Err(changed(to)); }
+            if from.exists() { return Err(other(format!("{} is taken again; not moved back", from.display()))); }
+            super::output::rename_no_replace(to, from).map_err(|e| other(e.to_string()))
         }
     }
 }

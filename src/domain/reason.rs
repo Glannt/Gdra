@@ -24,7 +24,7 @@ impl Reason {
             Self::ConversionFailed => ("Conversion failed", "Chuyển đổi thất bại"),
             Self::TookTooLong => ("Took too long", "Quá lâu, đã dừng"),
             Self::BadOutput => ("Output failed validation", "Tệp kết quả không hợp lệ"),
-            Self::Cancelled => ("Cancelled", "Đã huỷ"),
+            Self::Cancelled => ("Cancelled", "Đã hủy"),
             Self::Changed => ("File changed or missing since it was picked", "Tệp đã đổi hoặc không còn từ lúc chọn"),
             Self::Crashed => ("Processing crashed", "Xử lý bị lỗi"),
             Self::Internal => ("Internal error", "Lỗi nội bộ"),

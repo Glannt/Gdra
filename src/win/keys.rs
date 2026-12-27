@@ -1,20 +1,66 @@
-//! Names of keys and shortcuts. A shortcut is saved as MOD_* flags and a virtual-key code; code 0 = off.
+//! The global shortcuts: how they are saved, named and checked. Nothing here asks Windows.
+use crate::domain::registry::Text;
 
 /// The shortcuts in the setting `hotkeys`, in their saved order.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shortcut { Wheel, Clipboard, Pause, Open }
 
-/// Key caps of a shortcut in reading order, modifiers first. `None` when it is off.
-pub fn caps(hotkeys: &str, which: Shortcut) -> Option<Vec<String>> {
-    let (mods, vk) = hotkeys.split(';').nth(which as usize)?.split_once(':')?;
-    let (mods, vk): (u32, u32) = (mods.parse().ok()?, vk.parse().ok()?);
-    if vk == 0 { return None; }
-    let mods = [(8, "Win"), (2, "Ctrl"), (1, "Alt"), (4, "Shift")].iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| name.to_string());
-    Some(mods.chain([name(vk)]).collect())
+impl Shortcut {
+    pub const ALL: [Self; 4] = [Self::Wheel, Self::Clipboard, Self::Pause, Self::Open];
+
+    pub fn label(self) -> Text {
+        match self {
+            Self::Wheel => ("Wheel for selected files", "Vòng thao tác cho tệp đang chọn"),
+            Self::Clipboard => ("Save clipboard as a file", "Lưu clipboard thành tệp"),
+            Self::Pause => ("Pause or resume", "Tạm dừng hoặc bật lại"),
+            Self::Open => ("Open Gdra", "Mở Gdra"),
+        }
+    }
+}
+
+pub const ALT: u32 = 1;
+pub const CTRL: u32 = 2;
+pub const SHIFT: u32 = 4;
+pub const WIN: u32 = 8;
+
+/// Keys pressed together: MOD_* flags of Windows and a virtual-key code; `vk` 0 = off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Combo { pub mods: u32, pub vk: u32 }
+
+impl Combo {
+    pub const OFF: Self = Self { mods: 0, vk: 0 };
+
+    /// Key caps in reading order, modifiers first. Empty when it is off.
+    pub fn caps(self) -> Vec<String> {
+        if self.vk == 0 { return Vec::new(); }
+        let mods = [(WIN, "Win"), (CTRL, "Ctrl"), (ALT, "Alt"), (SHIFT, "Shift")].iter().filter(|(bit, _)| self.mods & bit != 0).map(|(_, name)| name.to_string());
+        mods.chain([name(self.vk)]).collect()
+    }
+}
+
+/// All shortcuts of the setting. An older list is shorter; what is missing is off.
+pub fn parse(hotkeys: &str) -> [Combo; 4] {
+    let mut all = [Combo::OFF; 4];
+    for (slot, s) in all.iter_mut().zip(hotkeys.split(';')) {
+        if let Some((Ok(mods), Ok(vk))) = s.split_once(':').map(|(m, k)| (m.parse(), k.parse())) { *slot = Combo { mods, vk }; }
+    }
+    all
+}
+
+pub fn print(all: &[Combo; 4]) -> String { all.map(|c| format!("{}:{}", c.mods, c.vk)).join(";") }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Problem { /** It would take a key from normal typing. */ NoModifier, UsedBy(Shortcut) }
+
+/// Why `combo` cannot be the shortcut `which`.
+pub fn problem(all: &[Combo; 4], which: Shortcut, combo: Combo) -> Option<Problem> {
+    if combo.vk == 0 { return None; }
+    if combo.mods & (ALT | CTRL | WIN) == 0 { return Some(Problem::NoModifier); }
+    Shortcut::ALL.into_iter().find(|s| *s != which && all[*s as usize] == combo).map(Problem::UsedBy)
 }
 
 /// What is printed on the key.
-fn name(vk: u32) -> String {
+pub fn name(vk: u32) -> String {
     let fixed = match vk {
         0x08 => "Backspace", 0x09 => "Tab", 0x0D => "Enter", 0x10 => "Shift", 0x11 => "Ctrl", 0x12 => "Alt", 0x13 => "Pause",
         0x14 => "Caps Lock", 0x1B => "Esc", 0x20 => "Space", 0x21 => "Page Up", 0x22 => "Page Down", 0x23 => "End", 0x24 => "Home",
@@ -38,11 +84,26 @@ mod tests {
 
     #[test]
     fn a_shortcut_reads_as_on_the_keyboard() {
-        let all = "3:32;12:86;0:0;1:112";
-        assert_eq!(caps(all, Shortcut::Wheel).unwrap(), ["Ctrl", "Alt", "Space"]);
-        assert_eq!(caps(all, Shortcut::Clipboard).unwrap(), ["Win", "Shift", "V"]);
-        assert_eq!(caps(all, Shortcut::Pause), None);
-        assert_eq!(caps(all, Shortcut::Open).unwrap(), ["Alt", "F1"]);
-        assert_eq!(caps("3:32", Shortcut::Open), None, "an older list is shorter");
+        let caps = |s: &str| parse(s).map(Combo::caps);
+        assert_eq!(caps("3:32;12:86;0:0;1:112"), [vec!["Ctrl", "Alt", "Space"], vec!["Win", "Shift", "V"], vec![], vec!["Alt", "F1"]]);
+        assert_eq!(caps("3:32")[Shortcut::Open as usize], [""; 0], "an older list is shorter");
+        assert_eq!(["2:107", "6:220", "10:90"].map(|s| caps(s)[0].join("+")), ["Ctrl+Num Plus", "Ctrl+Shift+\\", "Win+Ctrl+Z"]);
+    }
+
+    #[test]
+    fn the_setting_reads_back() {
+        let default = crate::domain::settings::Settings::default();
+        assert_eq!(print(&parse(default.get("hotkeys"))), default.get("hotkeys"));
+    }
+
+    #[test]
+    fn a_shortcut_needs_a_modifier_and_must_be_free() {
+        let all = parse("3:32;3:86;0:0;0:0");
+        let check = |which, mods, vk| problem(&all, which, Combo { mods, vk });
+        assert_eq!(check(Shortcut::Pause, SHIFT, 0x41), Some(Problem::NoModifier), "Shift+A is typing");
+        assert_eq!(check(Shortcut::Pause, 3, 0x20), Some(Problem::UsedBy(Shortcut::Wheel)));
+        assert_eq!(check(Shortcut::Wheel, 3, 0x20), None, "its own keys");
+        assert_eq!((check(Shortcut::Pause, CTRL, 0x50), check(Shortcut::Pause, WIN, 0x45)), (None, None));
+        assert_eq!(check(Shortcut::Pause, 0, 0), None, "off is always possible, also twice");
     }
 }

@@ -137,7 +137,7 @@ impl Jobs {
         let mut done = 0;
         let mut refused = Vec::new();
         for u in &job.undo {
-            match super::undo::apply(u) { Ok(()) => done += 1, Err(e) => refused.push(e) }
+            match super::undo::apply(u) { Ok(()) => done += 1, Err((_, e)) => refused.push(e) }
         }
         if refused.is_empty() { Ok(done) } else { Err(refused.join("; ")) }
     }

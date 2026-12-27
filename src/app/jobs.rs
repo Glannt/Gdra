@@ -1,7 +1,7 @@
 //! The job queue: one job at a time, in order, each in worker processes (see `host`). Finished jobs go to the history;
 //! the newest stay here in full, for undo and retry.
 use super::{history::History, host::{self, Batch, Handle}};
-use crate::{domain::{context::{FileContext, Item}, reason::Reason, undo::{self, Undo}}, ipc::{Work, MAX_ITEMS}};
+use crate::{domain::{context::{FileContext, Item}, reason::Reason, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
 use std::{collections::VecDeque, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +26,22 @@ pub struct Job {
     /// Results to expect: one for each file, one in all for a zip.
     pub total: usize,
     pub items: Vec<ItemResult>,
+    /// The file that was started last.
+    pub current: Option<PathBuf>,
     pub undo: Vec<Undo>,
     pub finished: Option<SystemTime>,
-    /// Set once undo ran (a second undo is refused).
+    /// Set once undo began (a second undo is refused).
     pub undone: bool,
     cancelled: bool,
 }
+
+/// What undo did to the results of a job.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** The first that was not, and why. */ pub refused: Option<(PathBuf, Reason)> }
+
+/// What `Jobs::poll` found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum News { Ended(u64), Undone(Undone) }
 
 impl Job {
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
@@ -41,7 +51,10 @@ impl Job {
     }
 }
 
-enum Event { Item(ItemResult, Option<Undo>), Ended }
+enum Event { Started(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
+
+/// An undo that runs. `left`: results without an answer yet.
+struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>> }
 
 pub struct Jobs {
     pub list: Vec<Job>,
@@ -56,6 +69,7 @@ pub struct Jobs {
     /// Files of the jobs that wait, in the order of the jobs.
     waiting: VecDeque<(u64, FileContext)>,
     running: Option<(u64, Handle)>,
+    undoing: Vec<Undoing>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     /// Called on other threads when `poll` has something to do.
@@ -66,7 +80,7 @@ impl Jobs {
     /// `exe`: the program that is started with `--worker`.
     pub fn new(exe: PathBuf, history: History, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { list: Vec::new(), history, not_saved: false, silence: host::SILENCE, exe, next: 1, waiting: VecDeque::new(), running: None, tx, rx, notify }
+        Self { list: Vec::new(), history, not_saved: false, silence: host::SILENCE, exe, next: 1, waiting: VecDeque::new(), running: None, undoing: Vec::new(), tx, rx, notify }
     }
 
     /// Adds a job behind the others; returns its id. `None`: no files, or more than one job may have.
@@ -75,7 +89,7 @@ impl Jobs {
         let id = self.next;
         self.next += 1;
         let total = if work.is_aggregate() { 1 } else { files.items.len() };
-        self.list.push(Job { id, work, status: Status::Queued, total, items: Vec::new(), undo: Vec::new(), finished: None, undone: false, cancelled: false });
+        self.list.push(Job { id, work, status: Status::Queued, total, items: Vec::new(), current: None, undo: Vec::new(), finished: None, undone: false, cancelled: false });
         self.waiting.push_back((id, files));
         self.start_next();
         Some(id)
@@ -89,9 +103,14 @@ impl Jobs {
             let op = match job.work { Work::Op { op, .. } => Some(op), Work::Images { .. } => None };
             let (tx, notify) = (self.tx.clone(), self.notify.clone());
             let (ended, wake) = (tx.clone(), notify.clone());
-            let report = move |input: &Item, output: Result<PathBuf, String>| {
-                let undo = output.as_ref().ok().map(|o| Undo::after(op, &input.path, o));
-                let _ = tx.send(Event::Item(ItemResult { input: input.path.clone(), output }, undo));
+            let report = move |input: &Item, output: Option<Result<PathBuf, String>>| {
+                let _ = tx.send(match output {
+                    None => Event::Started(input.path.clone()),
+                    Some(output) => {
+                        let undo = output.as_ref().ok().map(|o| Undo::after(op, &input.path, o));
+                        Event::Item(ItemResult { input: input.path.clone(), output }, undo)
+                    }
+                });
                 notify();
             };
             match batch.start(report, move || { let _ = ended.send(Event::Ended); wake(); }) {
@@ -101,17 +120,21 @@ impl Jobs {
         }
     }
 
-    /// Takes in finished work and starts the next job; call after `notify`. Returns the jobs that just ended.
-    pub fn poll(&mut self) -> Vec<u64> {
-        let mut over = Vec::new();
+    /// Takes in finished work and starts the next job; call after `notify`.
+    pub fn poll(&mut self) -> Vec<News> {
+        let mut news = Vec::new();
         while let Ok(event) = self.rx.try_recv() {
-            let Some(id) = self.running.as_ref().map(|r| r.0) else { continue };
-            match event {
-                Event::Item(result, undo) => if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.items.push(result); j.undo.extend(undo); },
-                Event::Ended => { self.running = None; self.finish(id); over.push(id); self.start_next(); }
+            let running = self.running.as_ref().map(|r| r.0);
+            let job = self.list.iter_mut().find(|j| Some(j.id) == running);
+            match (event, job, running) {
+                (Event::Started(file), Some(j), _) => j.current = Some(file),
+                (Event::Item(result, undo), Some(j), _) => { j.items.push(result); j.undo.extend(undo); }
+                (Event::Ended, _, Some(id)) => { self.running = None; self.finish(id); news.push(News::Ended(id)); self.start_next(); }
+                (Event::Undo(id, answer), ..) => news.extend(self.undo_answer(id, answer).map(News::Undone)),
+                _ => {}
             }
         }
-        over
+        news
     }
 
     fn finish(&mut self, id: u64) {
@@ -138,6 +161,7 @@ impl Jobs {
 
     /// Ends everything, for the exit of the program: waits until the worker is gone and its temp files are deleted.
     pub fn stop(&mut self) {
+        for u in self.undoing.drain(..) { u.handle.stop(); }
         for (id, _) in std::mem::take(&mut self.waiting) { if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.cancelled = true; } self.finish(id); }
         if let Some((id, handle)) = self.running.take() {
             if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.cancelled = true; }
@@ -162,12 +186,39 @@ impl Jobs {
         self.submit(work, files)
     }
 
-    /// Undoes every result of the job that is still as it was made; returns how many, or what was refused.
-    pub fn undo(&mut self, id: u64) -> Result<usize, String> {
-        let job = self.list.iter_mut().find(|j| j.id == id && !j.status.active()).ok_or("No such job")?;
-        if std::mem::replace(&mut job.undone, true) { return Err("Already undone".into()); }
-        let refused: Vec<String> = job.undo.iter().filter_map(|u| undo::apply(u).err()).collect();
-        if refused.is_empty() { Ok(job.undo.len()) } else { Err(refused.join("; ")) }
+    /// Takes back every result of the job that is still as it was made; `poll` tells how it went. False when there is no
+    /// such job or its undo began before. A worker does it: the code of the Recycle Bin keeps 2 MB in the process that
+    /// used it.
+    pub fn undo(&mut self, id: u64) -> bool {
+        let Some(job) = self.list.iter_mut().find(|j| j.id == id && !j.status.active() && !j.undone && !j.undo.is_empty()) else { return false };
+        let (tx, notify) = (self.tx.clone(), self.notify.clone());
+        let tell = Arc::new(move |answer| { let _ = tx.send(Event::Undo(id, answer)); notify(); });
+        let end = tell.clone();
+        let list = job.undo.iter().cloned().map(ToWorker::Undo).collect();
+        let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
+        let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
+        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left });
+        job.undone = true;
+        true
+    }
+
+    /// The whole result when this was the last answer.
+    fn undo_answer(&mut self, id: u64, answer: Option<FromWorker>) -> Option<Undone> {
+        let at = self.undoing.iter().position(|u| u.result.job == id)?;
+        let Undoing { result, left, .. } = &mut self.undoing[at];
+        let mut answered = |item: u32| left.get_mut(item as usize).and_then(Option::take);
+        match answer {
+            Some(FromWorker::Done { item, .. }) => result.count += answered(item).is_some() as usize,
+            Some(FromWorker::Failed { item, reason, .. }) => if let (Some(path), None) = (answered(item), &result.refused) { result.refused = Some((path, reason)); },
+            Some(_) => {}
+            None => {
+                let mut u = self.undoing.swap_remove(at);
+                // The worker did not start or broke down.
+                if u.result.refused.is_none() { u.result.refused = u.left.into_iter().flatten().next().map(|p| (p, Reason::Internal)); }
+                return Some(u.result);
+            }
+        }
+        None
     }
 
     /// Forgets finished jobs here and in the history file. Running jobs stay.

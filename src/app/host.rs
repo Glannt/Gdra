@@ -118,12 +118,12 @@ type Answer = Result<PathBuf, String>;
 pub struct Batch { pub exe: PathBuf, pub work: Work, pub items: Vec<Item>, pub silence: Duration }
 
 impl Batch {
-    /// `report` gets the result of every item once (of a zip: of the first), in any order; `done` runs last.
-    pub fn start(self, mut report: impl FnMut(&Item, Answer) + Send + 'static, done: impl FnOnce() + Send + 'static) -> io::Result<Handle> {
+    /// `report` hears `None` when a file is started, and gets the result of every item once (of a zip: of the first), in any order; `done` runs last.
+    pub fn start(self, mut report: impl FnMut(&Item, Option<Answer>) + Send + 'static, done: impl FnOnce() + Send + 'static) -> io::Result<Handle> {
         Handle::start(move |mut line| { self.run(&mut line, &mut report); done(); })
     }
 
-    fn run(&self, line: &mut Line, report: &mut dyn FnMut(&Item, Answer)) {
+    fn run(&self, line: &mut Line, report: &mut dyn FnMut(&Item, Option<Answer>)) {
         #[derive(Clone, Copy, PartialEq)]
         enum State { Waiting, Started, Ended }
         let total = if self.work.is_aggregate() { 1 } else { self.items.len() };
@@ -142,6 +142,7 @@ impl Batch {
                         FromWorker::Started(n) => {
                             let Some(s) = state.get_mut(n as usize).filter(|s| **s == State::Waiting) else { return false };
                             *s = State::Started;
+                            report(&self.items[round[n as usize]], None);
                             return true;
                         }
                         FromWorker::Done { item, output } => (item as usize, Ok(output)),
@@ -153,7 +154,7 @@ impl Batch {
                     if answer.as_ref().is_ok_and(|p| p.parent() != self.work.folder(&self.items[i].path).as_deref()) { return false; }
                     *s = State::Ended;
                     results.extend(answer.as_ref().ok().cloned());
-                    report(&self.items[i], answer);
+                    report(&self.items[i], Some(answer));
                     true
                 });
                 if !matches!(exit, Exit::Finished) { self.clean(pid); }
@@ -162,7 +163,7 @@ impl Batch {
             made.append(&mut results);
             let with = |want: State| round.iter().zip(&state).filter(|(_, s)| **s == want).map(|(i, _)| *i).collect::<Vec<_>>();
             let (started, waiting) = (with(State::Started), with(State::Waiting));
-            let mut fail = |items: &[usize], why: String| for i in items { report(&self.items[*i], Err(why.clone())); };
+            let mut fail = |items: &[usize], why: String| for i in items { report(&self.items[*i], Some(Err(why.clone()))); };
             if line.cancelled {
                 fail(&started, Reason::Cancelled.key().into());
                 fail(&waiting, Reason::Cancelled.key().into());
@@ -201,15 +202,16 @@ impl Batch {
     }
 }
 
-/// Runs `Info` or `Pick`: `each` gets the answers as they come, `done` whether all of them came.
-pub fn ask(exe: PathBuf, task: Task, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Handle> {
+/// Runs any task but a batch: `input` follows the task, `each` gets the answers as they come, `done` whether all came.
+pub fn ask(exe: PathBuf, task: Task, input: Vec<ToWorker>, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Handle> {
     Handle::start(move |mut line| {
-        let silence = matches!(task, Task::Info(_)).then_some(INFO_SILENCE); // a dialog waits for the user
-        let mut left = MAX_ITEMS;
-        let feed = |w: &mut dyn Write| { ToWorker::Task(task.clone()).write(w)?; ToWorker::Go.write(w) };
+        let silence = matches!(task, Task::Info(_)).then_some(INFO_SILENCE); // a dialog waits for the user, the others for the disk
+        let mut left = MAX_ITEMS + 1;
+        let feed = |w: &mut dyn Write| { ToWorker::Task(task.clone()).write(w)?; input.iter().try_for_each(|m| m.write(w))?; ToWorker::Go.write(w) };
         let (exit, _) = line.session(&exe, silence, feed, |m| {
             left -= 1;
-            let fits = left > 0 && matches!((&m, &task), (FromWorker::Field(_), Task::Info(_)) | (FromWorker::Picked(_), Task::Pick(_)));
+            let fits = left > 0 && matches!((&m, &task), (FromWorker::Field(_), Task::Info(_)) | (FromWorker::Picked(_), Task::Pick(_))
+                | (FromWorker::Done { .. } | FromWorker::Failed { .. }, Task::Clipboard(_) | Task::Undo));
             if fits { each(m); }
             fits
         });
