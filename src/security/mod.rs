@@ -26,6 +26,13 @@ pub struct Finding { pub score: u32, pub en: &'static str, pub vi: &'static str,
 #[derive(Debug, Clone)]
 pub struct ScanReport { pub verdict: Verdict, pub score: u32, pub findings: Vec<Finding>, pub sha256: String }
 
+impl ScanReport {
+    /// Nothing was found, but not everything could be looked at: neither clean nor dangerous.
+    pub fn is_incomplete(&self) -> bool { self.verdict == Verdict::Clean && self.findings.iter().any(|f| f.en == Reason::NotScanned.key() || f.en == UNREAD) }
+}
+
+const UNREAD: &str = "File could not be read";
+
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Lower-case SHA-256 hex digests of known-bad files.
@@ -66,7 +73,7 @@ pub fn scan(path: &Path, opts: &Options) -> ScanReport {
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => return unread(Finding { score: 0, en: "File could not be read", vi: "Không đọc được file", detail: e.to_string() }),
+        Err(e) => return unread(Finding { score: 0, en: UNREAD, vi: "Không đọc được file", detail: e.to_string() }),
     };
     let sha = format!("{:x}", Sha256::digest(&bytes));
     let mut f = scan_loaded(path, &bytes).findings;
@@ -154,24 +161,25 @@ pub fn data_dir() -> PathBuf {
 /// One CSV report for the queue and the quarantine (UTF-8 with BOM so Excel reads Vietnamese).
 /// Rows: file, status, score, sha256, reasons.
 pub fn report_csv(queue: &[(PathBuf, Option<ScanReport>)], quarantined: &[quarantine::Entry]) -> String {
-    let mut out = String::from("\u{FEFF}file,status,score,sha256,reasons\r\n");
-    let mut row = |cells: [&str; 5]| { out += &cells.map(csv_cell).join(","); out += "\r\n"; };
-    for (path, r) in queue {
+    csv(queue.iter().map(|(path, r)| {
         let path = path.display().to_string();
         match r {
-            None => row([&path, "not scanned", "", "", ""]),
-            Some(r) => {
-                let reasons = r.findings.iter().map(|f| format!("{} ({})", f.en, f.detail)).collect::<Vec<_>>().join("; ");
-                row([&path, &format!("{:?}", r.verdict).to_lowercase(), &r.score.to_string(), &r.sha256, &reasons]);
-            }
+            None => [path, "not scanned".into(), String::new(), String::new(), String::new()],
+            Some(r) => [path, format!("{:?}", r.verdict).to_lowercase(), r.score.to_string(), r.sha256.clone(), said(r.findings.iter().map(|f| (f.en, f.detail.as_str())))],
         }
-    }
-    for e in quarantined {
-        let reasons = e.reasons.iter().map(|(en, _, d)| format!("{en} ({d})")).collect::<Vec<_>>().join("; ");
-        row([&e.original.display().to_string(), "quarantined", "", &e.sha256, &reasons]);
-    }
+    }), quarantined)
+}
+
+/// The same from the cells of each file in the list.
+pub fn csv(queue: impl Iterator<Item = [String; 5]>, quarantined: &[quarantine::Entry]) -> String {
+    let mut out = String::from("\u{FEFF}file,status,score,sha256,reasons\r\n");
+    let moved = quarantined.iter().map(|e| [e.original.display().to_string(), "quarantined".into(), String::new(), e.sha256.clone(), said(e.reasons.iter().map(|(en, _, d)| (en.as_str(), d.as_str())))]);
+    for cells in queue.chain(moved) { out += &cells.map(|c| csv_cell(&c)).join(","); out += "\r\n"; }
     out
 }
+
+/// Reasons in one cell.
+pub fn said<'a>(reasons: impl Iterator<Item = (&'a str, &'a str)>) -> String { reasons.map(|(en, detail)| format!("{en} ({detail})")).collect::<Vec<_>>().join("; ") }
 
 /// Quotes a cell and defuses spreadsheet formulas: file names are attacker-controlled (`=HYPERLINK(...)`).
 fn csv_cell(s: &str) -> String {

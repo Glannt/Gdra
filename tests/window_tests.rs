@@ -566,7 +566,7 @@ fn converting_images_is_canceled() {
     photo(&dir.join("hang.png"), 64, 48);
     photo(&dir.join("hang.2.png"), 64, 48);
     let text = |n: &str| dir.join(n).to_str().unwrap().to_string();
-    let g = Gdra::start("cancel", "keep_format=0\nconvert_format=jpg\nnotifications=0\n", &[&text("hang.png"), &text("hang.2.png")]);
+    let g = Gdra::start("cancel", "auto_scan=0\nkeep_format=0\nconvert_format=jpg\nnotifications=0\n", &[&text("hang.png"), &text("hang.2.png")]);
     let (w, r) = (g.window(), Reader::new());
     press(&r, w, "Convert 2 images");
     r.get(w, UIA_TextControlTypeId, "Converting 0 of 2");
@@ -577,6 +577,80 @@ fn converting_images_is_canceled() {
     let rows = names(&r, w, UIA_ListItemControlTypeId);
     assert!(rows.len() == 2 && rows.iter().all(|n| n.contains("Skipped")), "{rows:?}");
     assert!(!dir.join("converted/hang.2.jpg").exists());
+}
+
+/// Harmless: the marker of a ZIP behind an image, as a polyglot has it.
+fn polyglot(p: &Path) {
+    photo(p, 32, 24);
+    let mut bytes = std::fs::read(p).unwrap();
+    bytes.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x05\0\0\0a.txtPIXELFORGE-TEST");
+    std::fs::write(p, bytes).unwrap();
+}
+fn enabled(w: HWND) -> bool { unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(w) }.as_bool() }
+/// The window with this text in it. Not one that waits for a question: UI Automation counts the question as a part of it.
+fn window_with(r: &Reader, text: &str) -> HWND {
+    let all = || { let mut last = None; std::iter::from_fn(move || { last = unsafe { FindWindowExW(None, last, w!("Gdra.Window"), None) }.ok(); last }).collect::<Vec<_>>() };
+    wait(text, || all().into_iter().find(|w| unsafe { IsWindowVisible(*w) }.as_bool() && enabled(*w) && names(r, *w, UIA_TextControlTypeId).iter().any(|n| n == text)))
+}
+
+#[test]
+fn dangerous_images_are_quarantined_restored_and_deleted() {
+    if !hidden("dangerous_images_are_quarantined_restored_and_deleted") { return; }
+    let dir = std::env::temp_dir().join(format!("gdra-window-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    photo(&dir.join("good.png"), 32, 24);
+    let evil = ["evil 1.png", "evil 2.png"].map(|n| dir.join(n));
+    evil.iter().for_each(|p| polyglot(p));
+    let (all, report) = (["good.png", "evil 1.png", "evil 2.png"].map(|n| dir.join(n).to_str().unwrap().to_string()), dir.join("report.csv").to_str().unwrap().to_string());
+    let g = Gdra::start("scan", "page=scan\n", &[&all[0], &all[1], &all[2], "--pick", &report]);
+    let (r, main) = (Reader::new(), g.window());
+
+    // One question for both; Enter keeps them where they are.
+    let question = window_with(&r, "2 dangerous files quarantined");
+    assert!(!enabled(main) && evil.iter().all(|p| !p.exists()));
+    let rows = names(&r, question, UIA_GroupControlTypeId);
+    assert!(rows.iter().any(|n| n == "evil 1.png") && rows.iter().any(|n| n == "evil 2.png"), "{rows:?}");
+    post(question, WM_KEYDOWN, VK_RETURN.0 as usize, 0);
+    wait("the main window", || enabled(main).then_some(()));
+
+    unsafe { pattern::<IUIAutomationSelectionItemPattern>(&r.get(main, UIA_TabItemControlTypeId, "Image scan"), UIA_SelectionItemPatternId).Select().unwrap(); }
+    let restore = || r.all(main).into_iter().filter(|e| unsafe { e.CurrentName() }.is_ok_and(|n| n == "Restore…")).collect::<Vec<_>>();
+    wait("two rows", || (restore().len() == 2).then_some(()));
+    let use_first = |name: &str| { press(&r, main, name); other(main).unwrap_or_else(|| wait("the question", || other(main))) };
+
+    // The safe answer is the main one.
+    post(use_first("Restore…"), WM_KEYDOWN, VK_RETURN.0 as usize, 0);
+    wait("the answer", || enabled(main).then_some(()));
+    assert!(evil.iter().all(|p| !p.exists()));
+    press(&r, use_first("Restore…"), "Restore");
+    let back = wait("the file", || evil.iter().find(|p| p.exists()));
+    wait("one row", || (restore().len() == 1).then_some(()));
+    press(&r, use_first("Delete for good…"), "Delete for good");
+    r.get(main, UIA_GroupControlTypeId, "No quarantined files.");
+    assert!(evil.iter().filter(|p| p.exists()).eq([back]) && std::fs::read_dir(g.dir.join("quarantine")).unwrap().next().is_none());
+
+    press(&r, main, "Export CSV…");
+    let text = wait("the table", || std::fs::read_to_string(&report).ok().filter(|t| t.len() > 40));
+    assert!(text.contains("good.png\",\"clean\""), "{text}");
+}
+
+#[test]
+fn a_hidden_window_gets_a_notice_and_then_the_question() {
+    if !hidden("a_hidden_window_gets_a_notice_and_then_the_question") { return; }
+    unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
+    let dir = std::env::temp_dir().join(format!("gdra-window-review-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Slow enough for the window to be closed first.
+    let evil = dir.join("slow.evil.png");
+    polyglot(&evil);
+    let g = Gdra::start("review", "", &[evil.to_str().unwrap()]);
+    let r = Reader::new();
+    g.close();
+    let notice = window_with(&r, "1 dangerous file quarantined");
+    r.get(notice, UIA_TextControlTypeId, "slow.evil.png");
+    assert!(unsafe { GetWindowLongW(notice, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0 && !evil.exists());
+    press(&r, notice, "Review");
+    r.get(window_with(&r, "They show signs of malware. They are locked away and cannot run."), UIA_ButtonControlTypeId, "Keep in quarantine");
 }
 
 // ---- memory and CPU

@@ -150,7 +150,7 @@ pub fn apply(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &At
 
 /// Debug builds with `GDRA_WORKER_TEST` set: a file named after a fault has it, so the resident's answer can be tested.
 #[cfg(debug_assertions)]
-fn misbehave(item: &Item) {
+pub fn misbehave(item: &Item) {
     use std::{io::Write, time::Duration};
     if std::env::var_os("GDRA_WORKER_TEST").is_none() { return; }
     match item.name.split('.').next() {
@@ -158,6 +158,7 @@ fn misbehave(item: &Item) {
         Some("panic") => panic!("test"),
         Some("garbage") => { let _ = std::io::stdout().write_all(&[0xFF; 64]).and_then(|()| std::io::stdout().flush()); }
         Some("hang") => {}
+        Some("slow") => return std::thread::sleep(Duration::from_secs(2)),
         _ => return,
     }
     // As in the middle of writing a result.

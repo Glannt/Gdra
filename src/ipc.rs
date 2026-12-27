@@ -26,6 +26,8 @@ pub enum Task {
     Clipboard(PathBuf),
     /// Takes back what follows as `ToWorker::Undo`.
     Undo,
+    /// Looks for hidden code in the images that follow; dangerous ones go to quarantine.
+    Scan(Scan),
     /// Shows this file as it is and as each `ToWorker::Settings` makes it, in pictures of at most this size.
     Preview(PathBuf, (u32, u32)),
 }
@@ -54,9 +56,33 @@ impl Work {
     pub fn is_aggregate(&self) -> bool { matches!(self, Self::Op { op: Op::Zip, .. }) }
 }
 
-/// A file dialog: one folder, or any number of images.
+/// `dir`: the data folder, with the blocklist and the quarantine.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Pick { pub folder: bool, pub title: String, /** Window handle the dialog belongs to. */ pub owner: u64 }
+pub struct Scan { pub dir: PathBuf, pub defender: bool, pub clamav: bool, /** Decodes also what looks clean. */ pub deep: bool }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict { Clean, Suspicious, Dangerous, /** Says nothing about the file: it could not be read, or there was too little memory. */ NotScanned }
+
+/// What a scan found out about one file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub verdict: Verdict,
+    pub score: u32,
+    pub sha256: String,
+    /// English, Vietnamese, evidence.
+    pub reasons: Vec<(String, String, String)>,
+    /// Where a dangerous file is now, when it could be moved to quarantine.
+    pub stored: Option<PathBuf>,
+}
+/// With this many reasons of the greatest length and a path a message still fits in its frame.
+const MAX_REASONS: usize = 10;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PickKind { Folder, Images, /** A new file; this is the name to begin with. */ Save(String) }
+
+/// A file dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick { pub kind: PickKind, pub title: String, /** Window handle the dialog belongs to. */ pub owner: u64 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToWorker {
@@ -93,6 +119,7 @@ pub enum FromWorker {
     Picked(PathBuf),
     End,
     Picture(Picture),
+    Scanned { item: u32, found: Found },
 }
 
 struct Out(Vec<u8>);
@@ -195,12 +222,13 @@ impl ToWorker {
                 o
             }
             Self::Task(Task::Info(p)) => { let mut o = frame(3); o.path(p); o }
-            Self::Task(Task::Pick(p)) => { let mut o = frame(4); o.u8(p.folder as u8); o.text(&p.title); o.u64(p.owner); o }
+            Self::Task(Task::Pick(p)) => { let mut o = frame(4); o.some(match &p.kind { PickKind::Folder => Some(None), PickKind::Save(name) => Some(Some(name)), PickKind::Images => None }, |o, k| o.some(k, |o, n| o.text(n))); o.text(&p.title); o.u64(p.owner); o }
             Self::Keep(p) => { let mut o = frame(5); o.path(p); o }
             Self::Item(p, kind) => { let mut o = frame(6); o.path(p); o.u8(*kind as u8); o }
             Self::Go => frame(7),
             Self::Task(Task::Clipboard(folder)) => { let mut o = frame(8); o.path(folder); o }
             Self::Task(Task::Undo) => frame(9),
+            Self::Task(Task::Scan(s)) => { let mut o = frame(13); o.path(&s.dir); for v in [s.defender, s.clamav, s.deep] { o.u8(v as u8); } o }
             Self::Task(Task::Preview(p, area)) => { let mut o = frame(11); o.path(p); o.u32(area.0); o.u32(area.1); o }
             Self::Settings(s) => { let mut o = frame(12); put_settings(&mut o, s); o }
             Self::Undo(u) => {
@@ -226,7 +254,7 @@ impl ToWorker {
             }
             2 => Self::Task(Task::Batch(Work::Images { settings: get_settings(i)?, replace: i.flag()? })),
             3 => Self::Task(Task::Info(i.path()?)),
-            4 => Self::Task(Task::Pick(Pick { folder: i.flag()?, title: i.text()?, owner: i.u64()? })),
+            4 => Self::Task(Task::Pick(Pick { kind: match i.some(|i| i.some(In::text))? { None => PickKind::Images, Some(None) => PickKind::Folder, Some(Some(name)) => PickKind::Save(name) }, title: i.text()?, owner: i.u64()? })),
             5 => Self::Keep(i.path()?),
             6 => { let p = i.path()?; let kind = i.u8()?; Self::Item(p, FileKind::ALL.into_iter().find(|k| *k as u8 == kind)?) }
             7 => Self::Go,
@@ -239,6 +267,7 @@ impl ToWorker {
             }
             11 => Self::Task(Task::Preview(i.path()?, (i.u32()?, i.u32()?))),
             12 => Self::Settings(get_settings(i)?),
+            13 => Self::Task(Task::Scan(Scan { dir: i.path()?, defender: i.flag()?, clamav: i.flag()?, deep: i.flag()? })),
             _ => return None,
         }))
     }
@@ -263,6 +292,16 @@ impl FromWorker {
                 o.0.extend(p.pixels.data());
                 o
             }
+            Self::Scanned { item, found } => {
+                let mut o = frame(8);
+                o.u32(*item);
+                o.u8(found.verdict as u8);
+                o.u32(found.score);
+                o.text(&found.sha256);
+                o.some(found.stored.as_deref(), Out::path);
+                for (en, vi, detail) in found.reasons.iter().take(MAX_REASONS) { for s in [en, vi, detail] { o.text(s); } }
+                o
+            }
         };
         o.send(w)
     }
@@ -277,6 +316,11 @@ impl FromWorker {
             6 => Self::End,
             PICTURE => Self::Picture(Picture { result: i.flag()?, size: (i.u32()?, i.u32()?), bytes: i.u64()?,
                 pixels: { let (w, h) = (i.u32()?, i.u32()?); Pixels::new(w, h, i.take(i.0.len())?.to_vec())? } }),
+            8 => Self::Scanned { item: i.u32()?, found: Found {
+                verdict: { let v = i.u8()?; [Verdict::Clean, Verdict::Suspicious, Verdict::Dangerous, Verdict::NotScanned].into_iter().find(|k| *k as u8 == v)? },
+                score: i.u32()?, sha256: i.text()?, stored: i.some(In::path)?,
+                reasons: { let mut all = Vec::new(); while !i.0.is_empty() { if all.len() == MAX_REASONS { return None; } all.push((i.text()?, i.text()?, i.text()?)); } all },
+            } },
             _ => return None,
         }))
     }
@@ -330,14 +374,18 @@ mod tests {
         let mut to: Vec<_> = registry::all().map(|d| work(d.op, None)).collect();
         to.extend([work(Op::MoveTo, Some("D:\\đích")), work(Op::Edit(edit), None),
             ToWorker::Task(Task::Batch(Work::Images { settings, replace: true })), ToWorker::Task(Task::Batch(Work::Images { settings: Default::default(), replace: false })),
-            ToWorker::Task(Task::Info(odd.clone())), ToWorker::Task(Task::Pick(Pick { folder: true, title: "Chọn".into(), owner: u64::MAX })),
+            ToWorker::Task(Task::Info(odd.clone())), ToWorker::Task(Task::Pick(Pick { kind: PickKind::Folder, title: "Chọn".into(), owner: u64::MAX })),
+            ToWorker::Task(Task::Pick(Pick { kind: PickKind::Images, title: String::new(), owner: 0 })), ToWorker::Task(Task::Pick(Pick { kind: PickKind::Save("a.csv".into()), title: "Lưu".into(), owner: 0 })),
+            ToWorker::Task(Task::Scan(Scan { dir: odd.clone(), defender: true, clamav: false, deep: true })),
             ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go,
             ToWorker::Task(Task::Clipboard(odd.clone())), ToWorker::Task(Task::Undo),
             ToWorker::Task(Task::Preview(odd.clone(), (460, 195))), ToWorker::Settings(ConversionSettings { format: OutputFormat::Avif, max_height: Some(9), ..Default::default() }),
             ToWorker::Undo(Undo::Created { path: odd.clone(), size: u64::MAX, modified: None }),
             ToWorker::Undo(Undo::Moved { from: odd.clone(), to: "D:\\đích\\a".into(), size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(1_790_000_000_123_456_700)) })]);
         let from = vec![FromWorker::Started(u32::MAX), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Other, detail: "ổ đĩa đầy".into() },
-            FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd), FromWorker::End,
+            FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd.clone()), FromWorker::End,
+            FromWorker::Scanned { item: 1, found: Found { verdict: Verdict::Dangerous, score: 100, sha256: "ab".into(), stored: Some(odd), reasons: vec![("a".into(), "ả".into(), String::new()); MAX_REASONS] } },
+            FromWorker::Scanned { item: 0, found: Found { verdict: Verdict::NotScanned, score: 0, sha256: String::new(), stored: None, reasons: Vec::new() } },
             FromWorker::Picture(Picture { result: true, size: (4000, 3000), bytes: 1 << 40, pixels: Pixels::new(3, 2, vec![7; 24]).unwrap() })];
         (to, from)
     }
@@ -365,6 +413,11 @@ mod tests {
         FromWorker::Failed { item: 0, reason: Reason::Blocked, detail: "ả".repeat(200_000) }.write(&mut b).unwrap();
         assert!(matches!(FromWorker::read(&mut &b[..]).unwrap(), Some(FromWorker::Failed { detail, .. }) if detail == "ả".repeat(MAX_TEXT)));
         assert!(ToWorker::Keep("x".repeat(MAX_FRAME).into()).write(&mut Vec::new()).is_err());
+        let long = "x".repeat(9999);
+        let found = Found { verdict: Verdict::Dangerous, score: 1, sha256: long.clone(), stored: Some("ả".repeat(5000).into()), reasons: vec![(long.clone(), long.clone(), "ả".repeat(9999)); 99] };
+        let mut b = Vec::new();
+        FromWorker::Scanned { item: 0, found }.write(&mut b).unwrap();
+        assert!(matches!(FromWorker::read(&mut &b[..]).unwrap(), Some(FromWorker::Scanned { found, .. }) if found.reasons.len() == MAX_REASONS));
     }
 
     /// A reader that fails the test when more is asked for than a frame may hold.

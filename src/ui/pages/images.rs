@@ -1,6 +1,7 @@
 //! Images: the list of files with a preview above it, the options beside it, and the bar that starts the job.
 use crate::{app::{App, Choose, Command, images::{Ended, Images, Row, State as RowState}, preview::Request}, domain::{conversion::{Compression, OutputFormat}, preset::Preset},
     ui::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, notice::{INFO, RUNS, name, part, reason}, text::{Align, Overflow, Style}, widgets::*}};
+use crate::ipc::Verdict;
 use std::path::Path;
 
 pub const ICON: char = '\u{EB9F}';
@@ -8,7 +9,7 @@ const ADD: char = '\u{E710}';
 const FOLDER: char = '\u{E8B7}';
 const BIN: char = '\u{E74D}';
 const SAVE: char = '\u{E74E}';
-const SHIELD: char = '\u{EA18}';
+pub const SHIELD: char = '\u{EA18}';
 const WAITS: char = '\u{E823}';
 
 const ID: Id = Id::new("images");
@@ -230,9 +231,9 @@ fn list(ui: &mut Ui, app: &mut App, r: Rect) {
 /// The icon of a row, and what it says at its right in one or two lines.
 fn state(r: &Row, l: Lang) -> (char, &str, String) {
     match &r.state {
+        RowState::Waiting if r.scan == Some(Verdict::Suspicious) => (SHIELD, l.tr("Suspicious", "Đáng ngờ"), String::new()),
         RowState::Waiting => (ICON, l.tr("Waiting", "Đang chờ"), String::new()),
         RowState::Scanning => (ICON, l.tr("Scanning…", "Đang quét…"), String::new()),
-        RowState::Suspicious => (SHIELD, l.tr("Suspicious", "Đáng ngờ"), String::new()),
         RowState::Working => (RUNS, l.tr("Processing…", "Đang xử lý…"), String::new()),
         RowState::Done { bytes } => (icon::CHECK, "", change(r.bytes, *bytes, l)),
         RowState::Failed(_) => (icon::FAILED, l.tr("Failed", "Lỗi"), String::new()),
@@ -245,7 +246,7 @@ fn row(ui: &mut Ui, id: Id, r: Rect, row: &Row, lit: bool, running: bool) -> boo
     let (l, t) = (ui.lang, ui.theme);
     let (icon, text, change) = state(row, l);
     let (color, kind) = match &row.state {
-        RowState::Suspicious => (t.warning, None),
+        RowState::Waiting if row.scan == Some(Verdict::Suspicious) => (t.warning, None),
         RowState::Failed(e) => (t.danger, Some(reason(e, l))),
         _ => (t.text, None),
     };
@@ -484,6 +485,7 @@ fn action_bar(ui: &mut Ui, app: &mut App, r: Rect, one: bool) {
         if button(ui, ID.at(70), r.at_right(w, 32.0), cancel, None, Look::Normal) { app.later(Command::Do(crate::app::Act::Cancel(id))); }
         return;
     }
+    let scanning = app.scanning();
     let settings = app.image_settings();
     let keep = settings.format == OutputFormat::Same;
     let mut main = l.tr(if keep { "Compress" } else { "Convert" }, if keep { "Nén" } else { "Chuyển đổi" }).to_string();
@@ -494,6 +496,7 @@ fn action_bar(ui: &mut Ui, app: &mut App, r: Rect, one: bool) {
     let widths = [button_width(ui, &main, None), button_width(ui, second, None)];
     let buttons = r.at_right(widths[0] + 8.0 + widths[1], 32.0);
     let (title, more) = match (&ended, app.images.estimate(&settings)) {
+        _ if scanning.is_some() => (scanning.map_or(String::new(), |s| super::scan::progress_text(s, l)), l.tr("Converting can start after the scan", "Có thể chuyển đổi sau khi quét xong").into()),
         _ if n == 0 => (String::new(), l.tr("Add images to start", "Thêm ảnh để bắt đầu").into()),
         (Some(e), _) => finished(e, l),
         (_, Some((before, after))) => {
@@ -504,8 +507,8 @@ fn action_bar(ui: &mut Ui, app: &mut App, r: Rect, one: bool) {
     };
     let left = Rect { w: (buttons.x - r.x - 16.0).max(0.0), ..r };
     if title.is_empty() { if !more.is_empty() { label(ui, left, &more, Style::Caption, Align::Left, Overflow::End, t.text2); } } else { texts(ui, left, &title, &more); }
-    ui.enabled(n > 0, &mut |ui| if button(ui, ID.at(71), buttons.at_left(widths[0], 32.0), &main, None, Look::Accent) { app.later(Command::Convert { only_selected: false }); });
-    let on = folder.is_some() || app.images.selected.is_some();
+    ui.enabled(n > 0 && scanning.is_none(), &mut |ui| if button(ui, ID.at(71), buttons.at_left(widths[0], 32.0), &main, None, Look::Accent) { app.later(Command::Convert { only_selected: false }); });
+    let on = folder.is_some() || app.images.selected.is_some() && scanning.is_none();
     ui.enabled(on, &mut |ui| if button(ui, ID.at(72), buttons.at_right(widths[1], 32.0), second, None, Look::Normal) {
         app.later(match &folder { Some(f) => Command::Open(Path::to_path_buf(f)), None => Command::Convert { only_selected: true } });
     });

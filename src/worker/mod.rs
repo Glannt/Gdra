@@ -4,6 +4,7 @@ pub mod batch;
 mod clipboard;
 mod dialog;
 mod preview;
+mod scan;
 
 use crate::{domain::{output::Replace, reason::Reason, undo::{self, Undo}}, ipc::{self, FromWorker, Task, ToWorker, MAX_ITEMS}, media::info};
 use std::{io::{self, Read, Write}, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}};
@@ -38,6 +39,7 @@ pub fn main() -> i32 {
             info::read(&path).into_iter().for_each(field);
             if info::is_media(&path) { info::media(&path, &cancel).into_iter().for_each(field); }
         }
+        Task::Scan(s) => scan::run(&s, &items, &cancel, &send),
         Task::Pick(p) => dialog::pick(&p).into_iter().for_each(|p| send(FromWorker::Picked(p))),
         Task::Clipboard(folder) => match clipboard::save(&folder) {
             Some(Ok(output)) => send(FromWorker::Done { item: 0, output }),

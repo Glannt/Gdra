@@ -1,8 +1,8 @@
 //! The job pipeline as the resident uses it: real worker processes (`gdra --worker`, no window), started through `app`.
 //! Faults come from files named crash, panic, garbage or hang (debug builds, see `worker::batch`).
-use image_converter::{app::{App, history::History, host, images::State, jobs::{Job, Jobs, News, Status, Taken}, preview::{Preview, Request}},
+use image_converter::{app::{App, history::History, host, images::State, jobs::{Job, Jobs, News, Status, Taken}, preview::{Preview, Request}, scan::Trouble},
     domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, reason::Reason, registry::{self, Op}},
-    ipc::{FromWorker, Task, Work}};
+    ipc::{FromWorker, Task, Verdict, Work}};
 use std::{collections::HashSet, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, mpsc}, time::{Duration, Instant}};
 
 /// A folder for the files of one test, deleted at its end. The history lies beside it, so tests can count the files.
@@ -207,6 +207,83 @@ fn a_dangerous_image_is_blocked_and_stays_where_it_is() {
     }
     assert_eq!(names(&d), HashSet::from(["cat.png".to_string()]));
     assert_eq!(std::fs::read(&p).unwrap(), bytes);
+}
+
+/// Harmless: the marker of a ZIP behind the image, as a polyglot has it.
+fn polyglot(p: PathBuf) -> PathBuf {
+    let mut bytes = std::fs::read(picture(&p, 0)).unwrap();
+    bytes.extend_from_slice(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x05\0\0\0a.txtPIXELFORGE-TEST");
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+fn wait_for(app: &mut App, what: &str, mut f: impl FnMut(&App) -> bool) {
+    let t = Instant::now();
+    while !f(app) { app.poll(); assert!(t.elapsed() < Duration::from_secs(30), "waited for {what}"); std::thread::sleep(Duration::from_millis(5)); }
+}
+
+#[test]
+fn added_images_are_scanned_before_they_can_be_converted() {
+    let (d, data) = (dir("scan"), dir("scan-data"));
+    let _ = jobs(&d); // turns the faults on
+    pictures(&d, &["a.png", "b.png", "crash.png", "c.png"]);
+    let odd = d.join("odd.jpg");
+    std::fs::copy(d.join("a.png"), &odd).unwrap();
+    let evil = [polyglot(d.join("evil.png")), polyglot(d.join("evil 2.png"))];
+    let mut app = App::open(&data, gdra(), Arc::new(|| {}));
+    app.add_images(vec![d.to_path_buf()]);
+    wait_for(&mut app, "the list", |a| !a.images.rows.is_empty());
+    assert_eq!((app.scanning().map(|s| s.1), app.convert_images(false), app.scan.news().len()), (Some(7), None, 0), "nothing starts before the scan ends");
+    wait_for(&mut app, "the scan", |a| a.scanning().is_none() && a.scan.news().len() == 2);
+    let of = |a: &App, n: &str| a.images.rows.iter().find(|r| r.path.ends_with(n)).map(|r| (r.state.clone(), r.scan));
+    assert_eq!(app.images.rows.len(), 5);
+    for (name, verdict) in [("a.png", Verdict::Clean), ("c.png", Verdict::Clean), ("odd.jpg", Verdict::Suspicious), ("crash.png", Verdict::NotScanned)] { assert_eq!(of(&app, name), Some((State::Waiting, Some(verdict))), "{name}"); }
+    assert!(d.join("crash.png").exists() && !evil[0].exists() && !evil[1].exists(), "a scanner that broke down moves nothing");
+    assert!(app.images.found[odd.as_path()].reasons[0].0.len() > 5);
+    let report = app.scan_report();
+    for part in [",\"clean\",\"0\"", "odd.jpg\",\"suspicious\"", "crash.png\",\"not scanned\"", "evil.png\",\"quarantined\""] { assert!(report.contains(part), "{part} in {report}"); }
+
+    // One goes back unless its name is taken, one is deleted for good.
+    let stored = |a: &App, p: &Path| a.scan.entries.iter().find(|e| e.original == p).map(|e| e.stored.clone());
+    let (back, gone) = (stored(&app, &evil[0]).unwrap(), stored(&app, &evil[1]).unwrap());
+    picture(&evil[0], 9);
+    app.scan.take_out(&back, false);
+    wait_for(&mut app, "the refusal", |a| a.scan.trouble == Some((back.clone(), Trouble::NameTaken)));
+    std::fs::remove_file(&evil[0]).unwrap();
+    app.scan.take_out(&back, false);
+    wait_for(&mut app, "the restored file", |a| a.scan.entries.len() == 1);
+    app.scan.take_out(&gone, true);
+    wait_for(&mut app, "the deletion", |a| a.scan.entries.is_empty());
+    assert!(evil[0].exists() && !evil[1].exists() && names(&data.join("quarantine")).is_empty());
+
+    app.set_flag("auto_scan", false);
+    app.add_images(vec![evil[0].clone()]);
+    wait_for(&mut app, "the row", |a| of(a, "evil.png").is_some());
+    assert_eq!(of(&app, "evil.png"), Some((State::Waiting, None)));
+    app.scan_images();
+    wait_for(&mut app, "the second scan", |a| a.scanning().is_none() && a.scan.entries.len() == 1);
+}
+
+#[test]
+fn without_a_scanner_images_are_not_scanned_and_stay() {
+    let (d, data) = (dir("no-scan"), dir("no-scan-data"));
+    let evil = polyglot(d.join("evil.png"));
+    let mut app = App::open(&data, d.join("none.exe"), Arc::new(|| {}));
+    app.add_images(vec![evil.clone()]);
+    wait_for(&mut app, "the answer", |a| a.images.rows.first().is_some_and(|r| r.scan == Some(Verdict::NotScanned)));
+    assert!(evil.exists() && app.images.rows[0].state == State::Waiting);
+}
+
+#[test]
+fn a_canceled_scan_leaves_the_rest_for_later() {
+    let (d, data) = (dir("stop-scan"), dir("stop-scan-data"));
+    let _ = jobs(&d);
+    pictures(&d, &["hang.png"]);
+    let mut app = App::open(&data, gdra(), Arc::new(|| {}));
+    app.add_images(vec![d.to_path_buf()]);
+    wait_for(&mut app, "the scan", |a| a.scan.is_running());
+    app.scan.cancel();
+    wait_for(&mut app, "the end", |a| !a.scan.is_running());
+    assert_eq!((app.images.rows[0].state.clone(), app.images.rows[0].scan, app.scanning()), (State::Waiting, None, None));
 }
 
 #[test]
@@ -417,6 +494,7 @@ fn the_page_runs_its_list_as_a_job() {
     std::fs::write(d.join("bad.png"), b"not a picture").unwrap();
     files.insert(1, d.join("bad.png"));
     let mut a = App::open(&d.root.join("data"), gdra(), Arc::new(|| {}));
+    a.set_flag("auto_scan", false);
     a.images.folder = Some(d.join("out"));
     a.add_images(vec![d.files.clone()]);
     let t = Instant::now();

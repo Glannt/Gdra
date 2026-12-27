@@ -1,7 +1,7 @@
 //! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200] [--pointer 700,400]`: draws a view
 //! into a picture without making a window, and prints how long painting took and what memory the process holds.
-use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, SavePreset, SetShortcut}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
-use crate::{app::{App, images::{self, Row}, preview::Shown, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::{Picture, Work}, media::audio::AudioFormat, win::keys::{Combo, Shortcut}};
+use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, Quarantined, SavePreset, SetShortcut, WIDE}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
+use crate::{app::{App, images::{self, Row}, preview::Shown, scan::Trouble, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::{Picture, Verdict, Work}, media::audio::AudioFormat, security::quarantine::Entry, win::keys::{Combo, Shortcut}};
 use std::{ffi::OsString, path::Path, sync::Arc, time::{Duration, Instant, SystemTime}};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::{CreateCompatibleDC, DeleteDC}, System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetCurrentProcess}};
 
@@ -29,6 +29,7 @@ fn scene(name: &str, dir: &Path) -> Scene {
     if let Some((mut view, size)) = small(name, &mut app) { return (Box::new(move |ui| view.ui(ui, &mut app)), size); }
     app.store.set("page", name.split('-').next().unwrap_or(name));
     if name == "activity-jobs" { jobs(&mut app); }
+    if name.starts_with("scan") { scan(&mut app, name); }
     let mut main = MainWindow::default();
     if let Some(what) = name.strip_prefix("images-") { images(&mut app, &mut main, what); }
     (Box::new(move |ui| main.ui(ui, &mut app)), MAIN)
@@ -40,14 +41,14 @@ fn images(app: &mut App, main: &mut MainWindow, what: &str) {
     let kb = |n: f64| (n * 1024.0) as u64;
     let mb = |n: f64| kb(n * 1024.0);
     let failed = || Failed("The content does not match the file type".into());
-    let mut rows = vec![("DSC_0417.png", mb(4.1), Waiting), ("DSC_0418.png", mb(3.8), Waiting), ("ảnh bìa mùa hè – bản cuối cùng gửi in.jpg", mb(6.2), Waiting), ("banner_old.gif", mb(1.9), Suspicious), ("IMG_2203.heic.jpg", mb(2.7), Scanning),
+    let mut rows = vec![("DSC_0417.png", mb(4.1), Waiting), ("DSC_0418.png", mb(3.8), Waiting), ("ảnh bìa mùa hè – bản cuối cùng gửi in.jpg", mb(6.2), Waiting), ("banner_old.gif", mb(1.9), Waiting), ("IMG_2203.heic.jpg", mb(2.7), Scanning),
         ("logo.svg", kb(18.0), Waiting), ("DSC_0419.png", mb(3.9), Waiting), ("DSC_0420.png", mb(4.4), Waiting), ("DSC_0421.png", mb(5.0), Waiting), ("DSC_0422.png", mb(5.1), Waiting), ("DSC_0423.png", mb(5.4), Waiting), ("DSC_0424.png", mb(5.6), Waiting)];
     if matches!(what, "run" | "done") {
         for (row, state) in rows.iter_mut().zip([Done { bytes: kb(612.0) }, Done { bytes: kb(574.0) }, Working, failed()]) { row.2 = state; }
         for row in &mut rows[4..] { row.2 = if what == "done" { Done { bytes: row.1 / 7 } } else { Waiting }; }
         if what == "done" { rows[2].2 = Skipped; }
     }
-    app.images.rows = rows.into_iter().map(|(name, bytes, state)| Row { path: Path::new(r"D:\Ảnh").join(name).into(), bytes, state }).collect();
+    app.images.rows = rows.into_iter().map(|(name, bytes, state)| Row { path: Path::new(r"D:\Ảnh").join(name).into(), bytes, state, scan: (name == "banner_old.gif").then_some(Verdict::Suspicious) }).collect();
     app.images.selected = (what != "none").then_some(0);
     app.set_image("keep_format", "0");
     app.set_image("quality", "80");
@@ -75,6 +76,29 @@ fn images(app: &mut App, main: &mut MainWindow, what: &str) {
         app.images.began(1, 0, 0);
     }
     if what == "done" { app.images.ended = Some(images::Ended { good: 10, total: 12, saved: mb(40.9) as i64, folder: Some(r"D:\Ảnh\converted".into()) }); }
+}
+
+/// `scan`: as in the mockup; `scan-none`: nothing there; `scan-run`: it runs, one file could not be restored.
+fn scan(app: &mut App, name: &str) {
+    app.scan.tools = Some([true, false]);
+    if name == "scan-none" { return; }
+    let mut main = MainWindow::default();
+    images(app, &mut main, "none");
+    app.store.set("page", "scan");
+    for (i, r) in app.images.rows.iter_mut().enumerate() { (r.state, r.scan) = (images::State::Waiting, match i { 0 => None, 3 => Some(Verdict::Suspicious), _ => Some(Verdict::Clean) }); }
+    quarantine(app, 1);
+    if name == "scan-run" {
+        for r in &mut app.images.rows[2..] { r.state = images::State::Scanning; }
+        quarantine(app, 2);
+        app.scan.trouble = Some((app.scan.entries[0].stored.clone(), Trouble::NameTaken));
+    }
+}
+fn quarantine(app: &mut App, n: usize) {
+    let evil = [("invoice_scan.png", r"D:\Downloads", "Data appended after the image is an archive or program (polyglot)", "Dữ liệu gắn sau ảnh là file nén hoặc chương trình (polyglot)", "ZIP"), ("banner_free.gif", r"D:\Downloads\web", "File hash is on the blocklist", "Hash của file nằm trong danh sách chặn", "")];
+    app.scan.entries = (0..n).map(|i| {
+        let (name, folder, en, vi, detail) = evil[i % 2];
+        Entry { original: Path::new(folder).join(name), stored: format!("{i}").into(), when: 0, sha256: String::new(), reasons: vec![(en.into(), vi.into(), detail.into())] }
+    }).collect();
 }
 
 /// One job of each kind, as in the mockup and some more.
@@ -123,6 +147,14 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
         "notice-folder" => Notice::NoFolder("Ctrl+Alt+V".into()),
         "notice-undone" => Notice::Undone(Undone { job: 1, count: 12, refused: None }),
         "notice-changed" => Notice::Undone(Undone { job: 1, count: 11, refused: Some((r"D:\Ảnh\DSC_0417.webp".into(), Reason::Changed)) }),
+        "notice-quarantine" => Notice::Quarantined(2, "invoice_scan.png".into()),
+        "notice-report" => Notice::Report(Ok(r"D:\Ảnh\gdra-scan.csv".into())),
+        "dialog-quarantine" | "dialog-quarantine-many" => {
+            quarantine(app, if name.ends_with("many") { 9 } else { 2 });
+            app.scan.fresh = app.scan.entries.iter().map(|e| e.stored.clone()).collect();
+            return Some((Box::new(Quarantined), (WIDE, 300.0)));
+        }
+        "dialog-restore" | "dialog-delete" => return Some((Box::new(Confirm::TakeOut { stored: "0".into(), name: "invoice_scan.png".into(), delete: name == "dialog-delete" }), (440.0, 176.0))),
         "notice-paused" => Notice::Wheel { on: false },
         "dialog-move" => {
             let file = |i| Item { path: format!(r"D:\Downloads\{i}.pdf").into(), name: format!("{i}.pdf"), kind: FileKind::Pdf };
@@ -189,7 +221,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     state.handle(env, size, Event::None, &mut view);
     if let Some(p) = pointer { state.handle(env, size, Event::Move(p), &mut view); }
     // What takes its height from its content, and the back of a notice, are as on screen.
-    let size = if own.0 == 360.0 || own.0 == 440.0 { state.handle(env, (own.0, state.height), Event::None, &mut view); (own.0, state.height) } else { size };
+    let size = if [360.0, 440.0, WIDE].contains(&own.0) { state.handle(env, (own.0, state.height), Event::None, &mut view); (own.0, state.height) } else { size };
     let back = match own.0 { 360.0 => theme.popup, 400.0 => Color::new(0x808890, 100), _ => theme.window };
     if own == gallery::SIZE { Gallery::pose(&mut state); }
     let mut draw = |c: Canvas| state.draw(env, size, c, &mut view);
@@ -248,7 +280,7 @@ mod tests {
     #[test]
     fn every_text_of_the_main_window_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
-        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
+        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "scan", "scan-none", "scan-run"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
             let (mut view, _) = scene(page, &dir);
             let mut state = UiState::default();
             // As high as it takes to see the whole page.
@@ -266,7 +298,7 @@ mod tests {
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-small-{}", std::process::id())), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
-            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset"];
+            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
             let (mut view, size) = scene(name, &dir);
             let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang, scale: 1.0 }, UiState::default());

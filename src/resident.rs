@@ -138,6 +138,7 @@ pub fn show_main(page: Option<&str>) {
     }) else { return };
     let _ = window::open(spec, Box::new(MainWindow::default()));
     if page.is_some() { window::update_all(); }
+    shortcuts::tell_of_quarantine();
 }
 
 /// Files from a command line.
@@ -198,7 +199,7 @@ pub fn leave() {
 fn end() {
     shortcuts::stop();
     window::close_all();
-    window::app(|a| a.jobs.stop());
+    window::app(|a| { a.jobs.stop(); a.scan.stop(); });
     TRAY.set(None);
 }
 
@@ -221,6 +222,7 @@ fn work() {
             Command::Choose(what) => shortcuts::choose(what),
             Command::Convert { only_selected } => shortcuts::convert(only_selected),
             Command::SavePreset => { let _ = window::open(SavePreset::spec(), Box::new(SavePreset::default())); }
+            Command::TakeOut { stored, delete } => shortcuts::ask_to_take_out(stored, delete),
             Command::Files(files) => add(files),
             Command::Keys => shortcuts::set_hooks(),
             Command::Do(act) => shortcuts::act(act),

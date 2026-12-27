@@ -3,6 +3,7 @@ pub mod activity;
 pub mod files;
 pub mod general;
 pub mod images;
+pub mod scan;
 pub mod wheel;
 
 use super::{canvas::Rect, core::{Id, Ui}, text::{Align, Overflow, Style}, widgets::*};

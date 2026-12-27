@@ -2,9 +2,9 @@
 //! job, say what became of it. Runs on the thread of the resident; slow questions go to a thread or worker of their own,
 //! whose answers come back through `later`.
 use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, Item}, reason::Reason, registry::{self, Descriptor, Op}},
-    ipc::{FromWorker, Pick, Task}, resident, ui::{dialog::{Confirm, SetShortcut}, i18n::Lang, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
+    ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, i18n::Lang, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
     win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system}};
-use std::{cell::{Cell, RefCell}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
+use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
 
 /// Explorer gets this long to say what is selected; after that nothing is.
@@ -69,6 +69,7 @@ pub fn work() {
             News::Undone(u) => say(Notice::Undone(u)),
         }
     }
+    tell_of_quarantine();
     window::update_all();
 }
 
@@ -104,6 +105,16 @@ fn want(app: &App) -> Want {
     let mut combos = keys::parse(s.get("hotkeys"));
     if !app.module_on("files") { combos[Shortcut::Clipboard as usize] = Combo::OFF; }
     Want { combos, trigger: s.int("trigger"), wheel: app.module_on("wheel"), dialog: None }
+}
+
+/// Asks about files that went to quarantine, or says so in a notice while the main window is not in sight.
+pub fn tell_of_quarantine() {
+    if window::find(Quarantined::KEY).is_some() { return; }
+    let Some((count, first, told)) = window::app(|a| { let news = a.scan.news(); Some((news.len(), notice::name(&news.first()?.original), a.scan.told)) }).flatten() else { return };
+    if window::is_shown("main") { let _ = window::open(Quarantined::spec(), Box::new(Quarantined)); return; }
+    if told { return; }
+    window::app(|a| a.scan.told = true);
+    say(Notice::Quarantined(count, first));
 }
 
 /// `None`: the wheel key of a drag.
@@ -206,7 +217,7 @@ fn run(d: &Descriptor, files: FileContext) {
         Op::CopyTo | Op::MoveTo => {
             let title = window::lang().pick(d.label).trim_end_matches('…').to_string();
             let (d, mut files) = (*d, Some(files));
-            in_worker(Task::Pick(Pick { folder: true, title, owner: 0 }), move |m| if let (FromWorker::Picked(to), Some(files)) = (m, files.take()) { later(move || chosen(&d, files, to)); }, |_| {});
+            in_worker(Task::Pick(Pick { kind: PickKind::Folder, title, owner: 0 }), move |m| if let (FromWorker::Picked(to), Some(files)) = (m, files.take()) { later(move || chosen(&d, files, to)); }, |_| {});
         }
         _ => start_job(d, files, None),
     }
@@ -250,13 +261,16 @@ pub fn choose(what: Choose) {
     let take = move |paths: Vec<PathBuf>| {
         CHOOSING.set(false);
         window::app(|a| match what {
-            Choose::Output => if let Some(folder) = paths.into_iter().next() { a.set_output(Some(folder)); },
-            Choose::Images | Choose::Folder => a.add_images(paths),
+            Choose::Output => if let Some(folder) = paths.iter().next().cloned() { a.set_output(Some(folder)); },
+            Choose::Images | Choose::Folder => a.add_images(paths.clone()),
+            Choose::Report => {}
         });
+        if let (Choose::Report, Some(to)) = (what, paths.first()) { save_report(to); }
     };
     if resident::is_isolated() { return take(PICK.with_borrow(Vec::clone)); }
     let l = window::lang();
-    let title = match what { Choose::Images => l.tr("Add images", "Thêm ảnh"), Choose::Folder => l.tr("Add folder", "Thêm thư mục"), Choose::Output => l.tr("Output folder", "Thư mục kết quả") };
+    let title = match what { Choose::Images => l.tr("Add images", "Thêm ảnh"), Choose::Folder => l.tr("Add folder", "Thêm thư mục"), Choose::Output => l.tr("Output folder", "Thư mục kết quả"), Choose::Report => l.tr("Export CSV", "Xuất CSV") };
+    let kind = match what { Choose::Images => PickKind::Images, Choose::Folder | Choose::Output => PickKind::Folder, Choose::Report => PickKind::Save("gdra-scan.csv".into()) };
     let owner = window::find("main").map_or(0, |w| w.0 as u64);
     let (tx, rx) = mpsc::channel();
     let each = move |m| if let FromWorker::Picked(p) = m { let _ = tx.send(p); };
@@ -269,7 +283,12 @@ pub fn choose(what: Choose) {
             window::update_all();
         });
     };
-    if !in_worker(Task::Pick(Pick { folder: what != Choose::Images, title: title.into(), owner }), each, done) { CHOOSING.set(false); }
+    if !in_worker(Task::Pick(Pick { kind, title: title.into(), owner }), each, done) { CHOOSING.set(false); }
+}
+
+fn save_report(to: &Path) {
+    let Some(text) = window::app(|a| a.scan_report()) else { return };
+    say(Notice::Report(std::fs::write(to, text).map(|()| to.into()).map_err(|e| e.to_string())));
 }
 
 pub fn convert(only_selected: bool) {
@@ -316,10 +335,18 @@ pub fn act(a: Act) {
         Act::Details => resident::show_main(Some("activity")),
         Act::Move { files, to } => if let Some(d) = registry::all().find(|d| d.op == Op::MoveTo) { start_job(&d, files, Some(to)); },
         Act::StopAndExit => resident::leave(),
+        Act::Review => resident::show_main(Some("scan")),
+        Act::Restore(stored) => { window::app(|a| a.scan.take_out(&stored, false)); }
+        Act::Delete(stored) => { window::app(|a| a.scan.take_out(&stored, true)); }
     }
 }
 
 pub fn ask_to_clear() { let _ = window::open(Confirm::spec(), Box::new(Confirm::ClearHistory)); }
+
+pub fn ask_to_take_out(stored: PathBuf, delete: bool) {
+    let name = window::app(|a| a.scan.entries.iter().find(|e| e.stored == stored).map(|e| notice::name(&e.original))).flatten();
+    if let Some(name) = name { let _ = window::open(Confirm::spec(), Box::new(Confirm::TakeOut { stored, name, delete })); }
+}
 
 /// Asks before the exit when a job runs. False when nobody must be asked.
 pub fn ask_to_stop() -> bool {

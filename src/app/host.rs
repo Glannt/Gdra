@@ -1,7 +1,7 @@
 //! Runs worker processes for the resident: starts one, feeds it, follows its answers, stops it when asked or when it
 //! hangs, and goes on in a new one when a file brings it down. One thread per task drives this, so nothing here blocks
 //! a window. Nothing a worker says is trusted.
-use crate::{domain::{context::Item, conversion::ConversionSettings, output::{remove_any, temp_prefix}, reason::Reason}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}, security::sandbox::job::{self, ram}, worker};
+use crate::{domain::{context::{FileKind, Item}, conversion::ConversionSettings, output::{remove_any, temp_prefix}, reason::Reason}, ipc::{self, Found, FromWorker, Task, ToWorker, Verdict, Work, MAX_ITEMS}, security::sandbox::job::{self, ram}, worker};
 use std::{collections::{HashSet, VecDeque}, io::{self, BufReader, BufWriter, ErrorKind, Write}, os::windows::process::CommandExt, path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}, mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender}}, thread::{self, JoinHandle}, time::{Duration, Instant}};
 
@@ -121,6 +121,10 @@ impl Line {
     }
 }
 
+/// How far a file got in a worker.
+#[derive(Clone, Copy, PartialEq)]
+enum State { Waiting, Started, Ended }
+
 /// The result of one file: what was made, or the text of a `Reason`.
 type Answer = Result<PathBuf, String>;
 
@@ -133,8 +137,6 @@ impl Batch {
     }
 
     fn run(&self, line: &mut Line, report: &mut dyn FnMut(&Item, Option<Answer>)) {
-        #[derive(Clone, Copy, PartialEq)]
-        enum State { Waiting, Started, Ended }
         let total = if self.work.is_aggregate() { 1 } else { self.items.len() };
         // Copying and zipping are as slow as the disk and say nothing on the way; the user can cancel them.
         let quiet = matches!(self.work, Work::Op { op, .. } if op.is_file_action());
@@ -207,6 +209,48 @@ impl Batch {
         let folders: HashSet<PathBuf> = self.items.iter().filter_map(|i| self.work.folder(&i.path)).collect();
         for entry in folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(&temp_prefix(pid)) { let _ = remove_any(&entry.path()); }
+        }
+    }
+}
+
+/// Scans files for hidden code. `silence`: see `SILENCE`.
+pub struct Scan { pub exe: PathBuf, pub task: ipc::Scan, pub files: Arc<[PathBuf]>, pub silence: Duration }
+
+impl Scan {
+    /// `report` gets the number of a file and what was found, once for each file unless the scan is cancelled, in any order; `done` runs last.
+    pub fn start(self, mut report: impl FnMut(usize, Found) + Send + 'static, done: impl FnOnce() + Send + 'static) -> io::Result<Handle> {
+        Handle::start(move |mut line| { self.run(&mut line, &mut report); done(); })
+    }
+
+    fn run(&self, line: &mut Line, report: &mut dyn FnMut(usize, Found)) {
+        let mut rounds = VecDeque::from([(0..self.files.len()).collect::<Vec<usize>>()]);
+        while let Some(round) = rounds.pop_front() {
+            if round.is_empty() || line.cancelled { continue; }
+            let mut state = vec![State::Waiting; round.len()];
+            let feed = |w: &mut dyn Write| {
+                ToWorker::Task(Task::Scan(self.task.clone())).write(w)?;
+                round.iter().try_for_each(|i| ToWorker::Item(self.files[*i].clone(), FileKind::Image).write(w))?;
+                ToWorker::Go.write(w)
+            };
+            let (exit, _) = line.session(&self.exe, Some(self.silence), feed, |m| {
+                let (n, from, to) = match &m { FromWorker::Started(n) => (*n, State::Waiting, State::Started), FromWorker::Scanned { item, .. } => (*item, State::Started, State::Ended), _ => return false };
+                let Some(s) = state.get_mut(n as usize).filter(|s| **s == from) else { return false };
+                *s = to;
+                if let FromWorker::Scanned { found, .. } = m { report(round[n as usize], found); }
+                true
+            });
+            if line.cancelled { continue; }
+            let with = |want: State| round.iter().zip(&state).filter(|(_, s)| **s == want).map(|(i, _)| *i).collect::<Vec<_>>();
+            let (started, waiting) = (with(State::Started), with(State::Waiting));
+            // It says nothing about a file that the scanner broke down or ran out of memory on it.
+            let mut give_up = |files: &[usize]| for i in files {
+                let (en, vi) = Reason::NotScanned.label();
+                report(*i, Found { verdict: Verdict::NotScanned, score: 0, sha256: String::new(), reasons: vec![(en.into(), vi.into(), String::new())], stored: None });
+            };
+            // As in a batch: several get a worker of their own to find the one to blame.
+            if started.is_empty() { give_up(&waiting); continue; }
+            if started.len() == 1 || matches!(exit, Exit::Silent) { give_up(&started); } else { rounds.extend(started.into_iter().map(|i| vec![i])); }
+            rounds.push_back(waiting);
         }
     }
 }

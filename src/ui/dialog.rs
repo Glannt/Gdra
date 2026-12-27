@@ -1,9 +1,11 @@
 //! Questions in a small window of their own: a confirmation, and the recording of a shortcut.
-use super::{canvas::Rect, core::{Id, Key, Ui}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
-use crate::{app::{Act, App, Command}, domain::{context::FileContext, preset::Preset, settings::{Settings, Window}}, win::keys::{self, Combo, Problem, Shortcut}};
+use super::{canvas::Rect, core::{Id, Key, Ui}, i18n::Lang, pages::scan, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use crate::{app::{Act, App, Command}, domain::{context::FileContext, preset::Preset, settings::{Settings, Window}}, security::quarantine::Entry, win::keys::{self, Combo, Problem, Shortcut}};
 use std::path::{Path, PathBuf};
 
 const WIDTH: f32 = 440.0;
+/// The same with a list in it.
+pub const WIDE: f32 = 560.0;
 const PAD: f32 = 24.0;
 const ID: Id = Id::new("dialog");
 
@@ -32,7 +34,8 @@ fn frame(ui: &mut Ui, title: &str, text: &str, buttons: &[Choice], content: &mut
         ui.enabled(b.on, &mut |ui| if button(ui, ID.at(i), rest.at_left(widths[i], 32.0), b.text, None, if b.main { Look::Accent } else { Look::Normal }) { used = Some(i); });
         rest = rest.cut_left(widths[i] + 8.0);
     }
-    used
+    // Enter without a focused button is for the main one.
+    used.or_else(|| buttons.iter().position(|b| b.main && b.on).filter(|_| ui.take_key(Key::Enter)))
 }
 
 /// A question before something that cannot be taken back easily. Esc answers it the safe way: nothing happens.
@@ -41,6 +44,8 @@ pub enum Confirm {
     /// Title of the job, its finished and all files.
     Stop { job: String, done: usize, all: usize },
     ClearHistory,
+    /// A file leaves the quarantine: back to its folder, or deleted for good.
+    TakeOut { stored: PathBuf, name: String, delete: bool },
 }
 
 impl Confirm {
@@ -72,6 +77,16 @@ impl View for Confirm {
             Self::ClearHistory => (l.tr("Clear history?", "Xóa lịch sử?").into(),
                 l.tr("Finished jobs leave the list for good. Your files stay.", "Các việc đã xong sẽ bị xóa hẳn khỏi danh sách. Tệp của bạn vẫn còn.").into(),
                 [l.tr("Clear", "Xóa"), cancel], true, Act::ClearHistory),
+            Self::TakeOut { stored, name, delete } => {
+                let keep = l.tr("Keep in quarantine", "Giữ cách ly");
+                if *delete {
+                    (l.tr("Delete this file for good?", "Xóa vĩnh viễn tệp này?").into(), format!("{name} {}", l.tr("leaves this PC and does not go to the Recycle Bin. This cannot be undone.", "sẽ bị xóa khỏi máy, không vào Thùng rác. Không thể hoàn tác.")),
+                        [l.tr("Delete for good", "Xóa vĩnh viễn"), keep], true, Act::Delete(stored.clone()))
+                } else {
+                    (l.tr("Restore this file?", "Khôi phục tệp này?").into(), format!("{name} {}", l.tr("may contain malware. Restore it only if you trust where it came from.", "có thể chứa mã độc. Chỉ khôi phục nếu bạn tin nguồn gửi.")),
+                        [l.tr("Restore", "Khôi phục"), keep], true, Act::Restore(stored.clone()))
+                }
+            }
         };
         match frame(ui, &title, &text, &[Choice { text: yes, main: !safe_first, on: true }, Choice { text: no, main: safe_first, on: true }], &mut |_| {}) {
             Some(0) => { app.later(Command::Do(act)); ui.close(); }
@@ -79,6 +94,43 @@ impl View for Confirm {
             None => if ui.take_key(Key::Escape) { ui.close(); },
         }
     }
+}
+
+/// Says once for all files of a scan that they went to quarantine. They stay there unless the user takes one out.
+pub struct Quarantined;
+
+impl Quarantined {
+    pub const KEY: &str = "quarantine";
+    pub fn spec() -> Spec { Spec { size: (WIDE, 300.0), min: (WIDE, 0.0), ..spec(Self::KEY) } }
+}
+
+/// "2 dangerous files quarantined"
+pub fn quarantined(n: usize, l: Lang) -> String {
+    match l { Lang::En => format!("{n} dangerous {} quarantined", if n == 1 { "file" } else { "files" }), Lang::Vi => format!("Đã cách ly {n} tệp nguy hiểm") }
+}
+
+impl View for Quarantined {
+    fn title(&self, _: Lang) -> String { "Gdra".into() }
+
+    fn ui(&mut self, ui: &mut Ui, app: &mut App) {
+        let l = ui.lang;
+        let entries: Vec<Entry> = app.scan.news().into_iter().cloned().collect();
+        let used = frame(ui, &quarantined(entries.len(), l), l.tr("They show signs of malware. They are locked away and cannot run.", "Các tệp này có dấu hiệu mã độc. Chúng đã bị khóa và không chạy được."),
+            &[Choice { text: l.tr("Keep in quarantine", "Giữ cách ly"), main: true, on: true }], &mut |ui| {
+            ui.space(16.0);
+            let inner = Rect { w: ui.area.w - 2.0, ..ui.area };
+            let mut height = 0.0;
+            ui.within(inner, &mut |ui| for e in entries.iter().take(4) { height += scan::entry_height(ui, app, e); });
+            ui.card(ID.at(30), &mut |ui| {
+                let r = ui.row(height);
+                ui.scroll(ID.at(31), r, &mut |ui| for (i, e) in entries.iter().enumerate() { scan::entry(ui, app, ID.at(100 + i), e); });
+            });
+        });
+        // The last one was taken out.
+        if used.is_some() || entries.is_empty() || ui.take_key(Key::Escape) { ui.close(); }
+    }
+
+    fn closed(&mut self, app: &mut App, _: Window) { app.scan.seen(); }
 }
 
 /// Asks for the name of a preset and saves the options of the Images page under it.
@@ -106,7 +158,6 @@ impl View for SavePreset {
             ui.space(8.0);
             paragraph(ui, l.tr("A preset with the same name is replaced.", "Mẫu trùng tên sẽ được thay."), Style::Caption, t.text2);
         });
-        let used = used.or_else(|| ui.take_key(Key::Enter).then_some(0));
         match used {
             Some(0) if Preset::clean_name(&self.name).is_empty() => {}
             Some(0) => { app.save_preset(&self.name); ui.close(); }

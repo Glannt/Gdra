@@ -2,8 +2,11 @@
 //! with a small text record so it can be restored to where it came from.
 use super::ScanReport;
 use crate::domain::output::rename_no_replace;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Error, Result};
 use std::{io::{ErrorKind, Write}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+
+/// One reason: English, Vietnamese, evidence.
+pub type Why = (String, String, String);
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -11,8 +14,7 @@ pub struct Entry {
     pub stored: PathBuf,
     pub when: u64,
     pub sha256: String,
-    /// (English, Vietnamese, evidence) for each reason.
-    pub reasons: Vec<(String, String, String)>,
+    pub reasons: Vec<Why>,
 }
 
 impl Entry {
@@ -67,13 +69,21 @@ pub fn list(dir: &Path) -> Vec<Entry> {
     out
 }
 
-/// Moves the file back to its original path. Refuses to overwrite a file that is there now.
+/// Moves the file back to its original path. Refuses to overwrite a file that is there now; then the cause is an
+/// `io::Error` of the kind `AlreadyExists`.
 pub fn restore(entry: &Entry) -> Result<()> {
     if let Some(parent) = entry.original.parent() { std::fs::create_dir_all(parent)?; }
-    rename_no_replace(&entry.stored, &entry.original).map_err(|e| match e.kind() {
-        ErrorKind::AlreadyExists => anyhow!("{} already exists", entry.original.display()),
-        _ => anyhow!("Cannot move {}: {e}", entry.original.display()),
+    rename_no_replace(&entry.stored, &entry.original).map_err(|e| {
+        let text = if e.kind() == ErrorKind::AlreadyExists { format!("{} already exists", entry.original.display()) } else { format!("Cannot move {}: {e}", entry.original.display()) };
+        Error::from(e).context(text)
     })?;
+    let _ = std::fs::remove_file(entry.record());
+    Ok(())
+}
+
+/// Deletes the file for good; it does not go to the Recycle Bin, where it could be opened again.
+pub fn delete(entry: &Entry) -> std::io::Result<()> {
+    std::fs::remove_file(&entry.stored)?;
     let _ = std::fs::remove_file(entry.record());
     Ok(())
 }

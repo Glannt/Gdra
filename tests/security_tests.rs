@@ -185,9 +185,19 @@ fn triage_quarantines_and_restores() {
     assert!(listed[0].stored.extension().unwrap() == "quarantined");
     assert!(listed[0].reasons.iter().any(|r| r.0.contains("polyglot")));
 
+    std::fs::write(&evil, b"newer").unwrap();
+    let e = quarantine::restore(&listed[0]).unwrap_err();
+    assert_eq!(e.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!((std::fs::read(&evil).unwrap(), quarantine::list(&qdir).len()), (b"newer".to_vec(), 1), "a taken name is left alone");
+    std::fs::remove_file(&evil).unwrap();
     quarantine::restore(&listed[0]).unwrap();
     assert_eq!(std::fs::read(&evil).unwrap(), evil_bytes, "restore must give back the exact bytes");
     assert!(quarantine::list(&qdir).is_empty());
+
+    let (_, moved) = security::triage(vec![evil.clone()], &Options::default(), &qdir);
+    quarantine::delete(&moved[0]).unwrap();
+    assert!(!evil.exists() && std::fs::read_dir(&qdir).unwrap().next().is_none(), "deleted for good, with its record");
+    assert!(quarantine::delete(&moved[0]).is_err());
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -382,7 +392,9 @@ fn a_file_that_could_not_be_scanned_is_not_dangerous() {
         let r = security::scan(&p, &opts);
         assert_eq!(r.score, 0);
         assert_verdict(&r, Verdict::Clean, "Could not be scanned");
+        assert!(r.is_incomplete(), "nor is it called clean");
     }
+    assert!(security::scan(&d.join("gone.png"), &Options::default()).is_incomplete() && !security::scan(&p, &Options::default()).is_incomplete());
     // Control: the same 512 MB allocation passes under a 2 GB cap, so the failure above is the job's memory limit.
     let mut roomy = sandboxed(true, Some("oom"));
     roomy.sandbox_limits.memory = 2 << 30;

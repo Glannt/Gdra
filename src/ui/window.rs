@@ -101,6 +101,12 @@ pub fn look() -> Option<(Rc<TextEngine>, Theme, Lang)> {
 /// The open window with this key.
 pub fn find(key: &str) -> Option<HWND> { host(|h| h.windows.iter().find(|w| w.key == key).map(|w| w.hwnd)).flatten() }
 
+/// Open and not minimized.
+pub fn is_shown(key: &str) -> bool {
+    // SAFETY: asks about a window of this thread.
+    find(key).is_some_and(|w| !unsafe { IsIconic(w) }.as_bool())
+}
+
 pub fn enable(key: &str) {
     // SAFETY: plain call for a window of this thread.
     if let Some(w) = find(key) { unsafe { let _ = EnableWindow(w, true); } }
@@ -156,7 +162,9 @@ pub fn open(spec: Spec, view: Box<dyn View>) -> windows::core::Result<()> {
         RegisterClassW(&class); // fails when it is there already
         let at = place(spec.saved, spec.size, spec.min, &system::monitors());
         let title = HSTRING::from(view.title(lang()));
-        let owner = if spec.kind == Kind::Dialog { find("main") } else { None };
+        // A question about a question belongs to that one.
+        let above = host(|h| h.windows.iter().rfind(|w| w.kind == Kind::Dialog).map(|w| w.hwnd)).flatten();
+        let owner = if spec.kind == Kind::Dialog { above.or_else(|| find("main")) } else { None };
         let (more, style) = match spec.kind {
             Kind::Main => (WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW),
             Kind::Dialog => (WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU),
@@ -533,7 +541,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
                 event(hwnd, Event::Scroll(Pt { x: p.x as f32 / s, y: p.y as f32 / s }, (w.0 >> 16) as i16 as f32 / -120.0 * NOTCH));
             }
             WM_KEYDOWN => if let Some(k) = key(w.0 as u16) { event(hwnd, Event::Key(k)); },
-            WM_SETFOCUS | WM_KILLFOCUS => if let Some(e) = on(hwnd, |w| w.access.update_window_focus_state(m == WM_SETFOCUS)).flatten() { e.raise(); },
+            WM_SETFOCUS | WM_KILLFOCUS => {
+                // A question that waited for the user to come back.
+                if m == WM_SETFOCUS { app(|a| if !a.scan.fresh.is_empty() { a.wake(); }); }
+                if let Some(e) = on(hwnd, |w| w.access.update_window_focus_state(m == WM_SETFOCUS)).flatten() { e.raise(); }
+            }
             WM_SIZE if w.0 as u32 != SIZE_MINIMIZED => {
                 end_edit(hwnd, edit_box::KEEP);
                 update(hwnd);

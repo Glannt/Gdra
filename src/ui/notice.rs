@@ -1,5 +1,5 @@
 //! The small window at the bottom right that says what became of a job or shortcut. There is one; the newest replaces it.
-use super::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, pages::images::SHIELD, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{Act, App, Command, jobs::{Job, Status, Undone}}, domain::{reason::Reason, registry::{self, Op, Text}}, ipc::Work};
 use std::{path::{Path, PathBuf}, time::Duration};
 
@@ -22,6 +22,10 @@ pub enum Notice {
     Wheel { on: bool },
     /// The chosen action cannot be done with the files.
     NoFit,
+    /// So many dangerous files went to quarantine; this is one of them.
+    Quarantined(usize, String),
+    /// The table of the scan was saved here, or why not.
+    Report(Result<PathBuf, String>),
 }
 
 impl Notice {
@@ -49,6 +53,9 @@ impl Notice {
             Self::NoFolder(keys) => say(INFO, l.tr("No folder in front", "Chưa mở thư mục nào"), [l.tr("Open a folder in Explorer, then press ", "Mở một thư mục trong Explorer rồi nhấn lại "), keys, l.tr(" again.", ".")].concat()),
             Self::Copied(what) => say(icon::CHECK, l.pick(*what), String::new()),
             Self::NoFit => say(icon::FAILED, l.tr("Not done", "Không thực hiện"), l.tr("This action does not fit all these files.", "Thao tác này không hợp với tất cả tệp này.").into()),
+            Self::Quarantined(n, first) => Content { buttons: vec![(("Review", "Xem lại"), Act::Review)], ..say(SHIELD, &super::dialog::quarantined(*n, l), and_more(first.clone(), *n, l)) },
+            Self::Report(Ok(path)) => Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::CHECK, l.tr("Report saved", "Đã lưu báo cáo"), name(path)) },
+            Self::Report(Err(why)) => say(icon::FAILED, l.tr("Report not saved", "Chưa lưu được báo cáo"), why.clone()),
             Self::Wheel { on: true } => say(icon::CHECK, l.tr("Wheel is on", "Đã bật vòng thao tác"), String::new()),
             Self::Wheel { on: false } => say('\u{E769}', l.tr("Wheel paused", "Đã tạm dừng vòng thao tác"), String::new()),
         }
@@ -66,6 +73,8 @@ struct Content { icon: char, title: String, detail: String, done: Option<f32>, b
 
 pub fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into() }
 pub fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
+/// "a.png and 1 more"
+fn and_more(first: String, n: usize, l: Lang) -> String { if n > 1 { format!("{first}{}{}{}", l.tr(" and ", " và "), n - 1, l.tr(" more", " tệp khác")) } else { first } }
 /// "3 of 12"
 pub fn part(done: usize, all: usize, l: Lang) -> String { format!("{done}{}{all}", l.tr(" of ", "/")) }
 
@@ -97,7 +106,7 @@ fn of_job(j: &Job, l: Lang) -> Content {
     let good: Vec<&PathBuf> = j.items.iter().filter_map(|i| i.output.as_ref().ok()).collect();
     let bad = j.items.iter().find_map(|i| i.output.as_ref().err().map(|e| format!("{}: {}", name(&i.input), reason(e, l)))).unwrap_or_default();
     let image = match &j.work { Work::Op { op: Op::Convert(f), .. } => Some(f), _ => None };
-    let results = good.first().map(|p| name(p) + &if good.len() > 1 { format!("{}{}{}", l.tr(" and ", " và "), good.len() - 1, l.tr(" more", " tệp khác")) } else { String::new() }).unwrap_or_default();
+    let results = good.first().map(|p| and_more(name(p), good.len(), l)).unwrap_or_default();
     let mut buttons = Vec::new();
     if !j.status.active() && j.undo_open(Duration::MAX) { buttons.push((("Undo", "Hoàn tác"), Act::Undo(j.id))); }
     if let Some(first) = good.first().filter(|_| !j.status.active()) { buttons.push((SHOW, Act::Reveal((*first).clone()))); }
@@ -134,7 +143,7 @@ impl View for Notice {
         let (t, l, c) = (ui.theme, ui.lang, self.content(app, ui.lang));
         let whole = Rect { x: 0.0, y: 0.0, ..ui.area };
         if let Some(canvas) = ui.canvas() { canvas.stroke(whole, 8.0, 1.0, t.pop_stroke); }
-        let color: Color = match c.icon { icon::WARNING => t.warning, icon::FAILED => t.danger, _ => t.text };
+        let color: Color = match c.icon { icon::WARNING => t.warning, icon::FAILED | SHIELD => t.danger, _ => t.text };
 
         ui.space(4.0);
         let head = ui.row(32.0).cut_left(16.0).cut_right(4.0);

@@ -1,15 +1,13 @@
 //! The Images page without its looks: the list of files, the options, the job that works on the list and what became of
 //! every file.
 use super::{App, jobs::Job, preview::Preview};
-use crate::{domain::{context::{FileContext, FileKind}, conversion::{Compression, ConversionSettings, OutputFormat, is_supported_image}, preset::{self, Preset}, settings::Settings, undo::Undo}, ipc::{MAX_ITEMS, Work, item}};
-use std::{collections::HashSet, path::{Path, PathBuf}, sync::{Arc, mpsc}};
+use crate::{domain::{context::{FileContext, FileKind}, conversion::{Compression, ConversionSettings, OutputFormat, is_supported_image}, preset::{self, Preset}, settings::Settings, reason::Reason, undo::Undo}, ipc::{Found, MAX_ITEMS, Verdict, Work, item}};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, mpsc}};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
     Waiting,
     Scanning,
-    /// The scan found something odd; it is converted all the same.
-    Suspicious,
     Working,
     Done { bytes: u64 },
     /// The text of a `Reason`.
@@ -19,7 +17,7 @@ pub enum State {
 }
 
 /// Small, because there may be many.
-pub struct Row { pub path: Box<Path>, pub bytes: u64, pub state: State }
+pub struct Row { pub path: Box<Path>, pub bytes: u64, pub state: State, /** What the last scan said; a suspicious file is converted all the same. */ pub scan: Option<Verdict> }
 
 /// What was not put on the list since the user last looked.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -33,11 +31,13 @@ struct Run { job: u64, first: usize, total: usize, /** Results taken in. */ seen
 pub struct Ended { pub good: usize, pub total: usize, /** Bytes; negative when the results are larger. */ pub saved: i64, /** Of the first result. */ pub folder: Option<PathBuf> }
 
 /// Files that were found in what the user gave.
-struct Added { files: Vec<(Box<Path>, u64)>, refused: Refused, folders: bool }
+struct Added { files: Vec<(Box<Path>, u64)>, refused: Refused, folders: bool, /** They are to be scanned. */ scan: bool }
 
 pub struct Images {
     pub rows: Vec<Row>,
     pub selected: Option<usize>,
+    /// What the scan had to say about files that are not simply clean.
+    pub found: HashMap<Box<Path>, Found>,
     /// Largest width and height of the results, when they are limited.
     pub limit: Option<(u32, u32)>,
     /// Where the results go instead of `converted` beside each file.
@@ -57,7 +57,7 @@ pub struct Images {
 
 /// Every file in `paths` and in the folders among them. Decodes and opens nothing.
 fn collect(paths: Vec<PathBuf>, recursive: bool) -> Added {
-    let mut a = Added { files: Vec::new(), refused: Refused::default(), folders: false };
+    let mut a = Added { files: Vec::new(), refused: Refused::default(), folders: false, scan: false };
     let take = |a: &mut Added, path: PathBuf, bytes: u64| {
         if !is_supported_image(&path) { a.refused.not_images += 1; } else if a.files.len() == MAX_ITEMS { a.refused.too_many += 1; } else { a.files.push((path.into(), bytes)); }
     };
@@ -94,14 +94,15 @@ impl Images {
     /// `exe`, `notify`: see `App::open`.
     pub fn new(exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { rows: Vec::new(), selected: None, limit: None, folder: None, preview: Preview::new(exe, notify.clone()), refused: Refused::default(), ended: None, dragged: false, run: None, adding: 0, tx, rx, notify }
+        Self { rows: Vec::new(), selected: None, found: HashMap::new(), limit: None, folder: None, preview: Preview::new(exe, notify.clone()), refused: Refused::default(), ended: None, dragged: false, run: None, adding: 0, tx, rx, notify }
     }
 
-    /// Looks for images in these files and folders on another thread; `poll` puts them on the list.
-    pub fn add(&mut self, paths: Vec<PathBuf>, recursive: bool) {
+    /// Looks for images in these files and folders on another thread; `poll` puts them on the list. `scan`: they wait for
+    /// a scan before they can be converted.
+    pub fn add(&mut self, paths: Vec<PathBuf>, recursive: bool, scan: bool) {
         if paths.is_empty() { return; }
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
-        let look = move || { let _ = tx.send(collect(paths, recursive)); notify(); };
+        let look = move || { let _ = tx.send(Added { scan, ..collect(paths, recursive) }); notify(); };
         if std::thread::Builder::new().name("add".into()).spawn(look).is_ok() { self.adding += 1; }
     }
     pub fn is_adding(&self) -> bool { self.adding > 0 }
@@ -124,7 +125,7 @@ impl Images {
             if known.contains(&path) { self.refused.known += 1; continue; }
             if self.rows.len() == MAX_ITEMS { self.refused.too_many += 1; continue; }
             known.insert(path.clone());
-            self.rows.push(Row { path, bytes, state: State::Waiting });
+            self.rows.push(Row { path, bytes, state: if a.scan { State::Scanning } else { State::Waiting }, scan: None });
         }
         let added = self.rows.len() - before;
         if added > 0 { self.ended = None; }
@@ -137,9 +138,30 @@ impl Images {
     /// The job that works on the list.
     pub fn job(&self) -> Option<u64> { self.run.as_ref().map(|r| r.job) }
 
-    pub fn remove(&mut self, i: usize) {
-        if self.is_running() || i >= self.rows.len() { return; }
-        self.rows.remove(i);
+    pub fn is_scanning(&self) -> bool { self.rows.iter().any(|r| r.state == State::Scanning) }
+
+    /// `at`: where the file was in the list when its scan began. A dangerous one leaves the list when it was moved.
+    pub(super) fn scanned(&mut self, path: &Path, at: usize, found: Found) {
+        // Rows above it may be gone meanwhile, so it is there or a little higher.
+        let Some(i) = (0..self.rows.len().min(at + 1)).rev().find(|i| *self.rows[*i].path == *path) else { return };
+        if found.stored.is_some() { return self.drop_row(i); }
+        let r = &mut self.rows[i];
+        r.scan = Some(found.verdict);
+        r.state = match (found.verdict, found.reasons.first()) {
+            (Verdict::Dangerous, why) => State::Failed(Reason::Blocked.text(why.map_or("", |w| w.0.as_str())).into()),
+            _ => State::Waiting,
+        };
+        if found.reasons.is_empty() { self.found.remove(path); } else { self.found.insert(path.into(), found); }
+    }
+    /// The scan ended before it came to the files that wait for it.
+    pub(super) fn not_scanned(&mut self) { for r in self.rows.iter_mut().filter(|r| r.state == State::Scanning) { r.state = State::Waiting; } }
+
+    pub fn remove(&mut self, i: usize) { if !self.is_running() && i < self.rows.len() { self.drop_row(i); } }
+
+    /// Also while a job runs: a row that is scanned then was added later, so it is below those of the job.
+    fn drop_row(&mut self, i: usize) {
+        let row = self.rows.remove(i);
+        self.found.remove(&row.path);
         self.ended = None;
         self.selected = match self.selected {
             Some(s) if s == i => (!self.rows.is_empty()).then(|| i.min(self.rows.len() - 1)),
@@ -152,7 +174,7 @@ impl Images {
     /// Empties the list; the files stay.
     pub fn clear(&mut self) {
         if self.is_running() { return; }
-        (self.rows, self.selected, self.ended, self.refused) = (Vec::new(), None, None, Refused::default());
+        (self.rows, self.selected, self.ended, self.refused, self.found) = (Vec::new(), None, None, Refused::default(), HashMap::new());
         self.preview.clear();
     }
 
@@ -229,7 +251,7 @@ impl App {
     /// `None`: a folder beside each image.
     pub fn set_output(&mut self, folder: Option<PathBuf>) { (self.images.folder, self.images.ended) = (folder, None); }
 
-    pub fn add_images(&mut self, paths: Vec<PathBuf>) { self.images.add(paths, self.store.settings().flag("recursive")); }
+    pub fn add_images(&mut self, paths: Vec<PathBuf>) { self.images.add(paths, self.store.settings().flag("recursive"), self.scans()); }
 
     /// Files came over the window or left it.
     pub fn drag_images(&mut self, on: bool) { self.images.dragged = on && self.module_on("images"); }
@@ -271,7 +293,7 @@ impl App {
 
     /// Starts the job for the whole list or only the selected row; the answer is its number.
     pub fn convert_images(&mut self, only_selected: bool) -> Option<u64> {
-        if self.images.is_running() || only_selected && self.images.selected.is_none() { return None; }
+        if self.images.is_running() || self.images.is_scanning() || only_selected && self.images.selected.is_none() { return None; }
         let (first, files) = self.images.files(self.images.selected.filter(|_| only_selected));
         let total = files.items.len();
         let work = Work::Images { settings: self.image_settings(), replace: self.store.settings().flag("replace_results") };
@@ -300,7 +322,7 @@ mod tests {
         i.merge(found(names, true));
         i
     }
-    fn found(names: &[&str], folders: bool) -> Added { Added { files: names.iter().map(|n| (Path::new(n).into(), 1000)).collect(), refused: Refused::default(), folders } }
+    fn found(names: &[&str], folders: bool) -> Added { Added { files: names.iter().map(|n| (Path::new(n).into(), 1000)).collect(), refused: Refused::default(), folders, scan: false } }
     fn names(i: &Images) -> Vec<String> { i.rows.iter().map(|r| r.path.display().to_string()).collect() }
 
     #[test]
@@ -355,7 +377,7 @@ mod tests {
         i.merge(found(&many, true));
         assert!(t.elapsed().as_millis() < 200, "{:?}", t.elapsed());
         assert_eq!((i.rows.len(), i.refused.known), (10_000, 10_000));
-        assert!(size_of::<Row>() <= 48);
+        assert!(size_of::<Row>() <= 56);
     }
 
     #[test]
@@ -392,6 +414,31 @@ mod tests {
         i.follow(&[]);
         i.merge(found(&["g"], false));
         assert_eq!(i.ended, None, "a new list");
+    }
+
+    fn found_in(verdict: Verdict, stored: bool) -> Found {
+        let reasons = if verdict == Verdict::Clean { Vec::new() } else { vec![("Odd".into(), "Lạ".into(), "x".into())] };
+        Found { verdict, score: 0, sha256: String::new(), reasons, stored: stored.then(|| "q".into()) }
+    }
+
+    #[test]
+    fn a_scan_changes_the_rows_and_takes_dangerous_ones_away() {
+        let mut i = list(&["a"]);
+        i.merge(Added { scan: true, ..found(&["b", "c", "d", "e"], true) });
+        assert!(i.is_scanning() && i.rows[0].state == State::Waiting);
+        i.selected = Some(4);
+        i.remove(0); // meanwhile
+        for (path, at, f) in [("d", 3, found_in(Verdict::Suspicious, false)), ("b", 1, found_in(Verdict::Dangerous, true)), ("c", 2, found_in(Verdict::Clean, false)), ("gone", 9, found_in(Verdict::Clean, false))] { i.scanned(Path::new(path), at, f); }
+        assert_eq!((names(&i), i.selected), (vec!["c".into(), "d".into(), "e".into()], Some(2)));
+        assert_eq!(i.rows.iter().map(|r| (r.state.clone(), r.scan)).collect::<Vec<_>>(), [(State::Waiting, Some(Verdict::Clean)), (State::Waiting, Some(Verdict::Suspicious)), (State::Scanning, None)]);
+        assert_eq!(i.found.len(), 1, "with its reasons");
+        i.scanned(Path::new("e"), 4, found_in(Verdict::Dangerous, false));
+        assert_eq!((&i.rows[2].state, i.is_scanning()), (&State::Failed("Blocked: Odd".into()), false), "could not be moved: it stays and says why");
+        i.began(1, 0, 3);
+        i.follow(&[job(1, 1, &[("d", Ok(5))], 3, Status::Cancelled)]);
+        assert_eq!(i.rows[1].scan, Some(Verdict::Suspicious), "a job does not forget it");
+        i.clear();
+        assert!(i.found.is_empty());
     }
 
     #[test]

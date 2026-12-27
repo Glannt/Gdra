@@ -340,16 +340,26 @@ pub struct Row<'a> {
     pub help: &'a str,
     /// The help says what went wrong.
     pub danger: bool,
+    /// The name is that of a thing, not of a setting.
+    pub strong: bool,
 }
+
+const ROW_TEXT: f32 = 16.0 + 20.0 + 16.0;
+
+/// Width of the text, and the heights of name and help, beside a control of `width`.
+fn row_text(ui: &Ui, row: &Row, width: f32) -> (f32, f32, f32) {
+    let taken = if width > 0.0 { width + 16.0 } else { 0.0 };
+    let text = (ui.area.w - ROW_TEXT - 16.0 - taken).max(0.0);
+    let height = |s: &str, style| if s.is_empty() { 0.0 } else { ui.text.measure(s, style, text).1 };
+    (text, height(row.name, if row.strong { Style::Strong } else { Style::Body }), height(row.help, Style::Caption))
+}
+/// How high `setting_row` makes this row.
+pub fn setting_height(ui: &Ui, row: &Row, width: f32) -> f32 { let (_, name, help) = row_text(ui, row, width); (name + help + 24.0).max(64.0) }
 
 /// A row of a settings card: icon, name, help and a control of `width` that `f` draws in its box at the right.
 pub fn setting_row(ui: &mut Ui, id: Id, row: &Row, width: f32, f: &mut dyn FnMut(&mut Ui, Rect)) {
-    const TEXT_AT: f32 = 16.0 + 20.0 + 16.0;
-    let taken = if width > 0.0 { width + 16.0 } else { 0.0 };
-    let text = (ui.area.w - TEXT_AT - 16.0 - taken).max(0.0);
-    let height = |ui: &Ui, s: &str, style| if s.is_empty() { 0.0 } else { ui.text.measure(s, style, text).1 };
-    let (name, help) = (height(ui, row.name, Style::Body), height(ui, row.help, Style::Caption));
-    let r = ui.row((name + help + 24.0).max(64.0));
+    let (text, name, help) = row_text(ui, row, width);
+    let r = ui.row(setting_height(ui, row, width));
     ui.node(id, r, Role::Group, row.name, row.help);
     ui.tag((row.icon, row.danger));
     ui.divider(r);
@@ -357,8 +367,8 @@ pub fn setting_row(ui: &mut Ui, id: Id, row: &Row, width: f32, f: &mut dyn FnMut
     let (main, second) = (ink(ui, t.text), ink(ui, if row.danger { t.danger } else { t.text2 }));
     if let Some(icon) = row.icon { draw_icon(ui, icon, Style::IconL, r.cut_left(16.0).at_left(20.0, 20.0), main); }
     let top = r.y + (r.h - name - help) / 2.0;
-    ui.draw_text(row.name, Style::Body, Rect::new(r.x + TEXT_AT, top, text, name), Align::Left, Overflow::Wrap, main);
-    ui.draw_text(row.help, Style::Caption, Rect::new(r.x + TEXT_AT, top + name, text, help), Align::Left, Overflow::Wrap, second);
+    ui.draw_text(row.name, if row.strong { Style::Strong } else { Style::Body }, Rect::new(r.x + ROW_TEXT, top, text, name), Align::Left, Overflow::Wrap, main);
+    ui.draw_text(row.help, Style::Caption, Rect::new(r.x + ROW_TEXT, top + name, text, help), Align::Left, Overflow::Wrap, second);
     f(ui, r.cut_right(16.0).at_right(width, CONTROL));
 }
 
