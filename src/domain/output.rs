@@ -154,7 +154,10 @@ fn move_to_other_drive(from: &Path, to: &Path) -> io::Result<()> {
 
 /// For Gdra's own data files: `to` is replaced in one step.
 #[cfg(windows)]
-pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> { move_file(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING) }
+pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    // Windows refuses while another program reads `to`; the POSIX rename of `std` does not.
+    move_file(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING).or_else(|_| std::fs::rename(from, to))
+}
 
 #[cfg(windows)]
 fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {

@@ -238,3 +238,20 @@ fn write_atomic_creates_the_folder_and_replaces() {
 fn the_data_folder_is_the_one_of_v040() {
     assert_eq!(Some(image_converter::security::data_dir()), eframe::storage_dir("Gdra"));
 }
+
+/// Backup and antivirus programs read the file at any moment, and so does anyone who waits for a change.
+#[test]
+fn a_reader_does_not_keep_a_setting_from_being_saved() {
+    let d = dir("reader");
+    let (file, stop) = (d.join("settings.txt"), std::sync::atomic::AtomicBool::new(false));
+    std::fs::write(&file, "start").unwrap();
+    let failed: Vec<_> = std::thread::scope(|s| {
+        for _ in 0..2 { s.spawn(|| while !stop.load(std::sync::atomic::Ordering::Relaxed) { let _ = std::fs::read(&file); }); }
+        let failed = (0..500).filter_map(|i| write_atomic(&file, i.to_string().as_bytes()).err().map(|e| (i, e.to_string()))).collect();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        failed
+    });
+    assert!(failed.is_empty(), "{} of 500: {:?}", failed.len(), failed.first());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "499");
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -590,7 +590,8 @@ fn enabled(w: HWND) -> bool { unsafe { windows::Win32::UI::Input::KeyboardAndMou
 /// The window with this text in it. Not one that waits for a question: UI Automation counts the question as a part of it.
 fn window_with(r: &Reader, text: &str) -> HWND {
     let all = || { let mut last = None; std::iter::from_fn(move || { last = unsafe { FindWindowExW(None, last, w!("Gdra.Window"), None) }.ok(); last }).collect::<Vec<_>>() };
-    wait(text, || all().into_iter().find(|w| unsafe { IsWindowVisible(*w) }.as_bool() && enabled(*w) && names(r, *w, UIA_TextControlTypeId).iter().any(|n| n == text)))
+    // Asked last: the question may open while the texts are read.
+    wait(text, || all().into_iter().find(|w| unsafe { IsWindowVisible(*w) }.as_bool() && names(r, *w, UIA_TextControlTypeId).iter().any(|n| n == text) && enabled(*w)))
 }
 
 #[test]
@@ -1015,6 +1016,44 @@ fn measure_images() {
         println!("{step}: {} ms to {last}", t.elapsed().as_millis());
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// As `measure`, for the editor with a photo of 12 megapixels, file info and the Audio page.
+#[test]
+#[ignore = "measures a release build for a minute"]
+fn measure_tools() {
+    let exe = std::env::var_os("GDRA_EXE").expect("GDRA_EXE is the release build");
+    if !hidden("measure_tools") { return; }
+    let photo_ = folder("measure-tools").join("DSC_0417.jpg");
+    photo(&photo_, 4000, 3000);
+    let report = |g: &Gdra, what: &str| { std::thread::sleep(Duration::from_secs(5)); println!("{what}: {}", g.state()); };
+    let g = Gdra::start_exe(Path::new(&exe), "measure-tools", "wheel_season=0\npage=audio\nwheel_order=tool.image.edit,action.info\n", &["--minimized", "--pick", photo_.to_str().unwrap()]);
+    let hidden = g.hidden();
+    let open = |rings: usize| {
+        post(hidden, WM_INPUT, SHORTCUT, 0);
+        let w = wheel();
+        for _ in 0..rings { post(hidden, WM_INPUT, NEXT_RING, 0); }
+        unsafe { SendMessageW(hidden, WM_NULL, None, None); }
+        std::thread::sleep(Duration::from_millis(400));
+        click(w, 200, 80);
+        no_wheel();
+        g.window()
+    };
+    report(&g, "tray");
+    let editor = open(1);
+    report(&g, "editor with 12 MP");
+    post(editor, WM_CLOSE, 0, 0);
+    report(&g, "editor closed");
+    let info = open(2);
+    report(&g, "file info");
+    post(info, WM_CLOSE, 0, 0);
+    report(&g, "file info closed");
+    post(hidden, WM_SHOW, 0, 0);
+    let main = g.window();
+    report(&g, "Audio page");
+    post(main, WM_CLOSE, 0, 0);
+    report(&g, "all closed");
+    let _ = std::fs::remove_dir_all(photo_.parent().unwrap());
 }
 
 impl Gdra {
