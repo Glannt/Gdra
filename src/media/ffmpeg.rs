@@ -215,6 +215,33 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
+    /// Like a Chocolatey/Scoop shim: `cmd` starts the program that really holds the output file. Right after a cancel
+    /// that file must be free to delete, or `output::Temp` leaves a `.gdra-*.tmp` behind (seen on CI).
+    #[cfg(windows)]
+    #[test]
+    fn cancel_frees_the_file_a_shims_child_holds() {
+        let d = tmp("shim");
+        let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
+        let one = |name: String| {
+            let out = d.join(name);
+            let cancel = AtomicBool::new(false);
+            let args: Vec<OsString> = ["/d", "/c", "ping", "-n", "30", "127.0.0.1", ">"].map(OsString::from).into_iter().chain([out.clone().into()]).collect();
+            let r = std::thread::scope(|s| {
+                s.spawn(|| { while std::fs::metadata(&out).map_or(true, |m| m.len() == 0) { std::thread::sleep(Duration::from_millis(5)); } cancel.store(true, Ordering::Relaxed); });
+                run(&cmd, &args, Duration::from_secs(20), &cancel)
+            });
+            assert_eq!(r, Err("Cancelled".into()));
+            std::fs::remove_file(&out).map_err(|e| e.to_string())
+        };
+        let one = &one;
+        let failed: Vec<String> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8).map(|t| s.spawn(move || (0..10).filter_map(|i| one(format!("{t}-{i}.txt")).err()).collect::<Vec<_>>())).collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        assert!(failed.is_empty(), "{} of 80 files still held: {:?}", failed.len(), failed.first());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn timeout_kills_child() {
         let Some(t) = path_tools() else { return };

@@ -16,6 +16,7 @@ Gdra uses semantic versioning while it is 0.x:
 - Move to another drive: if Gdra or the PC stopped on the way, half a file could be left under the final name. A file that is locked is now left in place instead of ending up in both folders.
 - Copy to, with a destination inside the copied folder, copied the copy into itself without end.
 - Zip read every file into memory at once and failed on files over 4 GB.
+- Cancelling an audio conversion could leave a `.gdra-*.tmp` file behind when ffmpeg on `PATH` is a Chocolatey or Scoop shim.
 
 ### Changed
 - "Overwrite existing files" is now "Replace earlier results": the old result goes to the Recycle Bin. Where there is none (USB stick, network drive), the new one gets " (2)".

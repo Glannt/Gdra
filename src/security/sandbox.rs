@@ -125,7 +125,7 @@ pub fn worker_main(file: &Path) -> i32 {
 
 #[cfg(windows)]
 pub(crate) mod job {
-    use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE}, System::JobObjects::*};
+    use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE}, System::{JobObjects::*, Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}}};
 
     /// Closing the handle kills the worker (KILL_ON_JOB_CLOSE), so a leaked child cannot outlive the scan.
     pub struct Job(HANDLE);
@@ -134,15 +134,22 @@ pub(crate) mod job {
     impl Job {
         /// Kills every process in the job and waits (up to 2 s) until they are gone, so their open files can be
         /// deleted right after. Needed for shims (Chocolatey/Scoop): killing the shim alone leaves the real exe running.
+        /// Waits on the processes themselves: the job counts a process as gone before Windows has closed its files.
         pub fn kill_all(&self) {
+            #[repr(C)]
+            struct Ids { list: JOBOBJECT_BASIC_PROCESS_ID_LIST, more: [usize; 15] } // 16 ids: over every process limit set here
+            // SAFETY: the query writes at most `size_of::<Ids>()` bytes into `ids` and says how many ids it wrote.
             unsafe {
+                let mut ids: Ids = std::mem::zeroed();
+                QueryInformationJobObject(self.0, JobObjectBasicProcessIdList, &mut ids as *mut _ as *mut _, std::mem::size_of::<Ids>() as u32, std::ptr::null_mut());
+                let first = &raw const ids.list.ProcessIdList as *const usize;
+                let processes: Vec<HANDLE> = (0..(ids.list.NumberOfProcessIdsInList as usize).min(16))
+                    .map(|i| OpenProcess(PROCESS_SYNCHRONIZE, 0, first.add(i).read() as u32)).filter(|h| !h.is_null()).collect();
                 TerminateJobObject(self.0, 1);
-                for _ in 0..40 {
-                    let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
-                    let ok = QueryInformationJobObject(self.0, JobObjectBasicAccountingInformation, &mut info as *mut _ as *mut _,
-                        std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, std::ptr::null_mut());
-                    if ok == 0 || info.ActiveProcesses == 0 { return; }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                for h in processes {
+                    WaitForSingleObject(h, until.saturating_duration_since(std::time::Instant::now()).as_millis() as u32);
+                    CloseHandle(h);
                 }
             }
         }
