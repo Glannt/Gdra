@@ -1,12 +1,12 @@
-pub mod components;
+//! The window toolkit of v0.5: tiny-skia for shapes, DirectWrite for text, one immediate pass per message. Nothing here
+//! opens a window; a window hands in its events and a canvas.
+pub mod canvas;
+pub mod core;
+#[cfg(debug_assertions)]
+mod gallery;
 pub mod i18n;
-pub mod editor_window;
-pub mod ffmpeg_prompt;
-pub mod icons;
-pub mod info_window;
-pub mod pages;
-pub mod season;
+#[cfg(debug_assertions)]
+pub mod shot;
+pub mod text;
 pub mod theme;
-pub mod tray_menu;
-pub mod wheel;
 pub mod widgets;

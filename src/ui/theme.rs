@@ -1,132 +1,165 @@
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, RichText, Stroke, Visuals};
-use std::sync::{Arc, atomic::{AtomicU32, Ordering}};
+//! The colour tokens of the design, one table per theme. Contrast was computed for these values; do not adjust one alone.
+use super::canvas::Color;
 
-// Tokens from psh-release (app/ui/theme.slint): charcoal (dark) / ice-cream (light).
-// Buttons keep the green accent of the reference design instead of psh's pink accent.
-
-/// 0 = charcoal, 1 = ice-cream; eased while the theme animates.
-static LIGHTNESS: AtomicU32 = AtomicU32::new(0);
-
-const BOLD: &str = "bold";
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode { System, Light, Dark }
-
-impl Mode {
-    pub fn key(self) -> &'static str { match self { Self::System => "system", Self::Light => "light", Self::Dark => "dark" } }
-    pub fn from_key(k: &str) -> Self { match k { "light" => Self::Light, "dark" => Self::Dark, _ => Self::System } }
-    pub fn next(self) -> Self { match self { Self::System => Self::Light, Self::Light => Self::Dark, Self::Dark => Self::System } }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Theme {
+    /// Solid colour behind everything when there is no Mica.
+    pub window: Color,
+    pub popup: Color,
+    pub text: Color,
+    pub text2: Color,
+    pub disabled: Color,
+    pub card: Color,
+    pub card_stroke: Color,
+    pub divider: Color,
+    pub ctl: Color,
+    pub ctl_hover: Color,
+    pub ctl_press: Color,
+    pub ctl_dis: Color,
+    pub ctl_stroke: Color,
+    /// Edges that carry meaning: switch off, check box, slider track.
+    pub strong: Color,
+    pub subtle: Color,
+    pub subtle_press: Color,
+    pub seg_on: Color,
+    pub field_edit: Color,
+    pub thumb: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_press: Color,
+    pub on_accent: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub focus: Color,
+    pub focus_in: Color,
+    pub pop_stroke: Color,
+    pub wheel_back: Color,
+    pub wheel_item: Color,
+    pub wheel_hub: Color,
+    /// Fills say nothing here, so a selected row gets a line.
+    pub high_contrast: bool,
 }
 
-/// Sets the light/dark mix (0..=1, already animated) used by every token below.
-pub fn set_lightness(t: f32) { let e = t * t * (3.0 - 2.0 * t); LIGHTNESS.store(e.to_bits(), Ordering::Relaxed); }
-pub fn lightness() -> f32 { f32::from_bits(LIGHTNESS.load(Ordering::Relaxed)) }
-pub fn is_light() -> bool { lightness() > 0.5 }
-
-fn mix(dark: u32, light: u32) -> Color32 {
-    let e = lightness();
-    let ch = |c: u32, s: u32| ((c >> s) & 0xFF) as f32;
-    let m = |s| (ch(dark, s) + (ch(light, s) - ch(dark, s)) * e).round() as u8;
-    Color32::from_rgb(m(16), m(8), m(0))
+/// What `GetSysColor` answers while Windows is in a contrast theme.
+pub struct SysColors {
+    pub window: Color,
+    pub window_text: Color,
+    pub gray_text: Color,
+    pub button_face: Color,
+    pub button_text: Color,
+    pub highlight: Color,
+    pub highlight_text: Color,
 }
 
-pub fn bg() -> Color32 { mix(0x1C1D21, 0xFFF6EC) }
-pub fn sidebar() -> Color32 { mix(0x212226, 0xFFF0E0) }
+const WHITE: u32 = 0xFFFFFF;
+const BLACK: u32 = 0;
+const fn solid(rgb: u32) -> Color { Color::new(rgb, 100) }
 
-/// Opacity of the main window background over the Windows 11 Acrylic backdrop; 255 = solid (backdrop off,
-/// unsupported, or window inactive).
-static GLASS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
-pub fn set_glass(alpha: u8) { GLASS.store(alpha, std::sync::atomic::Ordering::Relaxed); }
-fn glass(c: Color32) -> Color32 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), GLASS.load(std::sync::atomic::Ordering::Relaxed)) }
-/// Main window background: one tinted layer over the backdrop (no extra layers, no noise texture).
-pub fn window_bg() -> Color32 { glass(bg()) }
-pub fn sidebar_bg() -> Color32 { glass(sidebar()) }
-/// Cards over the Acrylic: a little more opaque than the window so text stays sharp, still see-through.
-pub fn card_bg() -> Color32 {
-    let a = GLASS.load(std::sync::atomic::Ordering::Relaxed) as u32;
-    let c = surface();
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a + (255 - a) / 3) as u8)
-}
-/// psh `glass-fill-opaque`.
-pub fn surface() -> Color32 { mix(0x26272C, 0xFFFDF8) }
-pub fn surface_alt() -> Color32 { mix(0x303137, 0xF7EDE3) }
-/// psh `glass-border` flattened onto the surface (white 12% on dark; warm line on light so it stays visible).
-pub fn border() -> Color32 { mix(0x3E3F44, 0xE8DCD0) }
-pub fn fg() -> Color32 { mix(0xECEAE6, 0x3A2E2A) }
-pub fn fg_muted() -> Color32 { mix(0xA3A09A, 0x7A6A62) }
-pub fn danger() -> Color32 { mix(0xF59E7B, 0xC2410C) }
-pub fn warning() -> Color32 { mix(0xEBB24B, 0xB45309) }
-// Brand accent. Every accent colour in the app comes from these four tokens: change the brand here only.
-pub fn accent() -> Color32 { Color32::from_rgb(34, 163, 79) }
-pub fn accent_active() -> Color32 { mix(0x1E693A, 0x1F9447) }
-/// Background of a hovered neutral control.
-pub fn hover() -> Color32 { mix(0x3C3D44, 0xF0E3D6) }
-pub fn accent_soft() -> Color32 { mix(0x1C3A27, 0xDCF3E2) }
-pub fn accent_text() -> Color32 { mix(0x4ADE80, 0x15803D) }
-/// Text and icons drawn on an `accent` fill.
-pub fn on_accent() -> Color32 { Color32::WHITE }
+pub const DARK: Theme = Theme {
+    window: solid(0x202020),
+    popup: solid(0x2C2C2C),
+    text: solid(WHITE),
+    text2: Color::new(WHITE, 77),
+    disabled: Color::new(WHITE, 36),
+    card: Color::new(WHITE, 5),
+    card_stroke: Color::new(BLACK, 10),
+    divider: Color::new(WHITE, 8),
+    ctl: Color::new(WHITE, 6),
+    ctl_hover: Color::new(WHITE, 9),
+    ctl_press: Color::new(WHITE, 3),
+    ctl_dis: Color::new(WHITE, 4),
+    ctl_stroke: Color::new(WHITE, 8),
+    strong: Color::new(WHITE, 54),
+    subtle: Color::new(WHITE, 8),
+    subtle_press: Color::new(WHITE, 4),
+    seg_on: Color::new(WHITE, 10),
+    field_edit: solid(0x1E1E1E),
+    thumb: solid(0x454545),
+    accent: solid(0x6CC5DE),
+    accent_hover: solid(0x62B3CA),
+    accent_press: solid(0x58A1B5),
+    on_accent: solid(0x00212B),
+    warning: solid(0xFCD34D),
+    danger: solid(0xFFA8B1),
+    focus: solid(WHITE),
+    focus_in: Color::new(BLACK, 70),
+    pop_stroke: Color::new(WHITE, 10),
+    wheel_back: solid(0x1F1F1F),
+    wheel_item: solid(0x333333),
+    wheel_hub: solid(0x262626),
+    high_contrast: false,
+};
 
-pub fn apply(ctx: &egui::Context) {
-    let mut v = if is_light() { Visuals::light() } else { Visuals::dark() };
-    v.panel_fill = bg();
-    v.window_fill = surface();
-    v.window_stroke = Stroke::new(1.0, border());
-    v.extreme_bg_color = surface_alt();
-    v.faint_bg_color = surface_alt();
-    v.override_text_color = Some(fg());
-    v.selection.bg_fill = accent();
-    v.selection.stroke = Stroke::new(1.0, accent_text());
-    v.slider_trailing_fill = true;
-    v.hyperlink_color = accent_text();
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.corner_radius = CornerRadius::same(8);
-        w.fg_stroke.color = fg();
+pub const LIGHT: Theme = Theme {
+    window: solid(0xF3F3F3),
+    popup: solid(0xFBFBFB),
+    text: Color::new(BLACK, 89),
+    text2: Color::new(BLACK, 62),
+    disabled: Color::new(BLACK, 36),
+    card: Color::new(WHITE, 70),
+    card_stroke: Color::new(BLACK, 6),
+    divider: Color::new(BLACK, 8),
+    ctl: Color::new(WHITE, 70),
+    ctl_hover: Color::new(0xF9F9F9, 50),
+    ctl_press: Color::new(0xF9F9F9, 30),
+    ctl_dis: Color::new(0xF9F9F9, 30),
+    ctl_stroke: Color::new(BLACK, 10),
+    strong: Color::new(BLACK, 50),
+    subtle: Color::new(BLACK, 5),
+    subtle_press: Color::new(BLACK, 3),
+    seg_on: solid(WHITE),
+    field_edit: solid(WHITE),
+    thumb: solid(WHITE),
+    accent: solid(0x0B5C75),
+    accent_hover: solid(0x236C83),
+    accent_press: solid(0x3B7C90),
+    on_accent: solid(WHITE),
+    warning: solid(0x8A5100),
+    danger: solid(0xB3261E),
+    focus: Color::new(BLACK, 89),
+    focus_in: solid(WHITE),
+    pop_stroke: Color::new(BLACK, 10),
+    wheel_back: solid(0xE2E2E2),
+    wheel_item: solid(0xFBFBFB),
+    wheel_hub: solid(0xF3F3F3),
+    high_contrast: false,
+};
+
+impl Theme {
+    pub fn high_contrast(c: &SysColors) -> Self {
+        Self {
+            window: c.window,
+            popup: c.window,
+            text: c.window_text,
+            text2: c.window_text,
+            disabled: c.gray_text,
+            card: c.window,
+            card_stroke: c.window_text,
+            divider: c.window_text,
+            ctl: c.button_face,
+            ctl_hover: c.button_face,
+            ctl_press: c.button_face,
+            ctl_dis: c.button_face,
+            ctl_stroke: c.button_text,
+            strong: c.button_text,
+            subtle: c.window,
+            subtle_press: c.window,
+            seg_on: c.window,
+            field_edit: c.window,
+            thumb: c.button_face,
+            accent: c.highlight,
+            accent_hover: c.highlight,
+            accent_press: c.highlight,
+            on_accent: c.highlight_text,
+            warning: c.window_text,
+            danger: c.window_text,
+            focus: c.window_text,
+            focus_in: c.window,
+            pop_stroke: c.window_text,
+            wheel_back: c.window_text,
+            wheel_item: c.window,
+            wheel_hub: c.window,
+            high_contrast: true,
+        }
     }
-    let hover = hover();
-    v.widgets.noninteractive.bg_fill = surface();
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
-    v.widgets.inactive.bg_fill = surface_alt();
-    v.widgets.inactive.weak_bg_fill = surface_alt();
-    v.widgets.hovered.bg_fill = hover;
-    v.widgets.hovered.weak_bg_fill = hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, mix(0x5A5B62, 0xD8C8BA));
-    v.widgets.active.bg_fill = accent();
-    // Hover and press change the background only; egui grows widgets by 1 px by default.
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.expansion = 0.0; }
-    v.widgets.hovered.bg_stroke = v.widgets.inactive.bg_stroke;
-    v.window_corner_radius = CornerRadius::same(10);
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 5.0);
-        s.spacing.interact_size.y = 26.0;
-    });
 }
-
-/// Uses Segoe UI when present (Windows) for a cleaner look and a real bold face; falls back to egui's fonts.
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let defaults = fonts.families[&FontFamily::Proportional].clone();
-    let mut bold = defaults.clone();
-    let dir = std::path::Path::new("C:/Windows/Fonts");
-    if let Ok(bytes) = std::fs::read(dir.join("segoeui.ttf")) {
-        fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(bytes)));
-        fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "segoe".into());
-    }
-    if let Ok(bytes) = std::fs::read(dir.join("segoeuib.ttf")) {
-        fonts.font_data.insert("segoe-bold".into(), Arc::new(FontData::from_owned(bytes)));
-        bold.insert(0, "segoe-bold".into());
-    }
-    fonts.families.insert(FontFamily::Name(BOLD.into()), bold);
-    ctx.set_fonts(fonts);
-}
-
-pub fn bold(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).family(FontFamily::Name(BOLD.into())).size(size).color(fg())
-}
-
-pub fn muted(text: impl Into<String>, size: f32) -> RichText {
-    RichText::new(text).size(size).color(fg_muted())
-}
-
-pub fn bold_font(size: f32) -> egui::FontId { egui::FontId::new(size, FontFamily::Name(BOLD.into())) }

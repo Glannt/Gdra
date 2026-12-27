@@ -3,6 +3,7 @@
 mod egui_app;
 mod platform;
 mod state;
+#[path = "egui_ui/mod.rs"] // the v0.4 UI, deleted whole in step 11 of v0.5; the new toolkit is `image_converter::ui`
 mod ui;
 // The library holds the core; the app uses it instead of compiling the same modules a second time.
 use image_converter::{domain, engine, files, media, security, utils};

@@ -1659,6 +1659,7 @@ dependencies = [
  "rfd",
  "sha2",
  "sys-locale",
+ "tiny-skia",
  "tray-icon",
  "webp",
  "windows",
