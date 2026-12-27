@@ -41,7 +41,7 @@ impl FileInfo {
     fn poll(&mut self, app: &mut App) {
         if !std::mem::replace(&mut self.started, true) { app.copied = None; self.read(app); }
         if self.needs_ffmpeg() && app.ffmpeg.folder().is_some() && !std::mem::replace(&mut self.again, true) { self.read(app); }
-        if let Some(w) = &mut self.reading { while let Some(m) = w.next() { if let FromWorker::Field(f) = m { self.fields.push(f); } } }
+        if let Some(w) = &mut self.reading { while let Some(m) = w.answer() { if let FromWorker::Field(f) = m { self.fields.push(f); } } }
     }
 
     fn get(&self, section: &str, name: &str) -> Option<&str> { self.fields.iter().find(|f| f[0] == section && f[1] == name).map(|f| &*f[2]).filter(|v| *v != "—") }

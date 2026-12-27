@@ -29,7 +29,7 @@ impl Watch {
     }
 
     /// The next answer that is there; call after `notify`.
-    pub fn next(&mut self) -> Option<FromWorker> {
+    pub fn answer(&mut self) -> Option<FromWorker> {
         match self.rx.try_recv().ok()? { Event::Answer(m) => Some(m), Event::Ended(r) => { self.ended = Some(r); None } }
     }
 }

@@ -146,3 +146,30 @@ impl Jobs {
     /// The jobs that wait for FFmpeg.
     fn held(&self) -> impl Iterator<Item = u64> { self.list.iter().filter(|j| j.needs_ffmpeg).map(|j| j.id) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::{history::History, jobs::Status}, domain::registry::Op, media::audio::AudioFormat};
+
+    #[test]
+    fn only_audio_jobs_wait() {
+        let dir = std::env::temp_dir().join(format!("gdra-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.wav"), b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+        // Without a program a job that starts only fails.
+        let mut jobs = Jobs::new(PathBuf::new(), History::open(dir.join("jobs.tsv"), 30, 0), Arc::new(|| {}));
+        let files = || FileContext::new([dir.join("a.wav")]);
+        let work = |op| Work::Op { op, dest: None, suffix: String::new() };
+        jobs.hold(true);
+        let [mp3, wav] = [AudioFormat::Mp3, AudioFormat::Wav].map(|f| jobs.submit(work(Op::Audio(f)), files()).unwrap());
+        let other = jobs.submit(work(Op::Zip), files()).unwrap();
+        let status = |jobs: &Jobs, id| jobs.list.iter().find(|j| j.id == id).unwrap().status;
+        assert_eq!([mp3, wav, other].map(|id| status(&jobs, id)), [Status::Queued, Status::Queued, Status::Running]);
+        jobs.cancel(mp3);
+        assert_eq!((status(&jobs, mp3), jobs.held().collect::<Vec<_>>()), (Status::Cancelled, vec![wav]));
+        jobs.hold(false);
+        assert_eq!(jobs.held().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

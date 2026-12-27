@@ -342,14 +342,16 @@ pub struct Row<'a> {
     pub danger: bool,
     /// The name is that of a thing, not of a setting.
     pub strong: bool,
+    /// No room for an icon, where no row of the card has one.
+    pub flush: bool,
 }
 
-const ROW_TEXT: f32 = 16.0 + 20.0 + 16.0;
+impl Row<'_> { fn text_x(&self) -> f32 { if self.flush { 16.0 } else { 16.0 + 20.0 + 16.0 } } }
 
 /// Width of the text, and the heights of name and help, beside a control of `width`.
 fn row_text(ui: &Ui, row: &Row, width: f32) -> (f32, f32, f32) {
     let taken = if width > 0.0 { width + 16.0 } else { 0.0 };
-    let text = (ui.area.w - ROW_TEXT - 16.0 - taken).max(0.0);
+    let text = (ui.area.w - row.text_x() - 16.0 - taken).max(0.0);
     let height = |s: &str, style| if s.is_empty() { 0.0 } else { ui.text.measure(s, style, text).1 };
     (text, height(row.name, if row.strong { Style::Strong } else { Style::Body }), height(row.help, Style::Caption))
 }
@@ -367,8 +369,8 @@ pub fn setting_row(ui: &mut Ui, id: Id, row: &Row, width: f32, f: &mut dyn FnMut
     let (main, second) = (ink(ui, t.text), ink(ui, if row.danger { t.danger } else { t.text2 }));
     if let Some(icon) = row.icon { draw_icon(ui, icon, Style::IconL, r.cut_left(16.0).at_left(20.0, 20.0), main); }
     let top = r.y + (r.h - name - help) / 2.0;
-    ui.draw_text(row.name, if row.strong { Style::Strong } else { Style::Body }, Rect::new(r.x + ROW_TEXT, top, text, name), Align::Left, Overflow::Wrap, main);
-    ui.draw_text(row.help, Style::Caption, Rect::new(r.x + ROW_TEXT, top + name, text, help), Align::Left, Overflow::Wrap, second);
+    ui.draw_text(row.name, if row.strong { Style::Strong } else { Style::Body }, Rect::new(r.x + row.text_x(), top, text, name), Align::Left, Overflow::Wrap, main);
+    ui.draw_text(row.help, Style::Caption, Rect::new(r.x + row.text_x(), top + name, text, help), Align::Left, Overflow::Wrap, second);
     f(ui, r.cut_right(16.0).at_right(width, CONTROL));
 }
 

@@ -144,7 +144,7 @@ fn with_row(ui: &mut Ui, app: &mut App, e: &Entry, f: &mut dyn FnMut(&mut Ui, &m
     let trouble = app.scan.trouble.as_ref().filter(|t| t.0 == e.stored).map(|t| &t.1);
     let ((help, danger), name) = (about(e, trouble, l), name(&e.original));
     let w = button_width(ui, l.tr("Restore…", "Khôi phục…"), None) + 40.0;
-    f(ui, app, &Row { icon: Some(ICON), name: &name, help: &help, danger, strong: true }, w);
+    f(ui, app, &Row { icon: Some(ICON), name: &name, help: &help, danger, strong: true, ..Row::default() }, w);
 }
 
 #[cfg(test)]

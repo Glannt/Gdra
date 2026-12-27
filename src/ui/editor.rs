@@ -50,7 +50,7 @@ impl Editor {
             self.reading = Watch::picture(app, self.files.items[0].path.clone(), (side.min(crate::ipc::MAX_AREA.0), side.min(crate::ipc::MAX_AREA.1)));
         }
         let Some(w) = &mut self.reading else { return };
-        match w.next() {
+        match w.answer() {
             Some(FromWorker::Picture(p)) => self.original = Some(p),
             Some(FromWorker::Failed { reason, detail, .. }) => self.error = Some(reason.text(&detail)),
             _ => match w.ended { Some(Err(why)) => self.error = Some(why.key().into()), _ => return },

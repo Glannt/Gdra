@@ -33,7 +33,7 @@ impl View for Guide {
             &[Choice { text: l.tr("Got it", "Đã hiểu"), main: true, on: true }], &mut |ui| {
             for (i, (keys, title, text)) in steps.iter().enumerate() { step(ui, i, keys, title, text); }
             ui.space(20.0);
-            let row = Row { name: l.tr("Add Gdra to the right-click menu", "Thêm Gdra vào menu chuột phải"), help: l.tr("You can change this later under Explorer menu.", "Có thể đổi sau trong mục Menu Explorer."), ..Row::default() };
+            let row = Row { name: l.tr("Add Gdra to the right-click menu", "Thêm Gdra vào menu chuột phải"), help: l.tr("You can change this later under Explorer menu.", "Có thể đổi sau trong mục Menu Explorer."), flush: true, ..Row::default() };
             ui.card(ID.at(0), &mut |ui| setting_row(ui, ID.at(1), &row, 100.0, &mut |ui, r| turned = labelled_switch(ui, ID.at(2), r, row.name, on)));
         });
         if turned { app.set_module("menu", !on); }
