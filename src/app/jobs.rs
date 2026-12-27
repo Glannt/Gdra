@@ -44,6 +44,10 @@ pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** The f
 pub enum News { Ended(u64), Undone(Undone) }
 
 impl Job {
+    /// One that waits.
+    pub fn new(id: u64, work: Work, total: usize) -> Self {
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, undo: Vec::new(), finished: None, undone: false, cancelled: false }
+    }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
     pub fn undo_open(&self, window: Duration) -> bool {
@@ -89,7 +93,7 @@ impl Jobs {
         let id = self.next;
         self.next += 1;
         let total = if work.is_aggregate() { 1 } else { files.items.len() };
-        self.list.push(Job { id, work, status: Status::Queued, total, items: Vec::new(), current: None, undo: Vec::new(), finished: None, undone: false, cancelled: false });
+        self.list.push(Job::new(id, work, total));
         self.waiting.push_back((id, files));
         self.start_next();
         Some(id)

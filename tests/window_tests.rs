@@ -268,6 +268,139 @@ fn open_once(open: &dyn Fn() -> HWND) -> HWND {
     find(w!("Gdra.Window")).and_then(|w| unsafe { FindWindowExW(Some(w), None, w!("EDIT"), None) }.ok()).unwrap_or_else(open)
 }
 
+// ---- wheel, notices, dialogs. The hooks are never there in an isolated run; tests post what they would say.
+
+const WM_INPUT: u32 = WM_APP + 4;
+const SHORTCUT: usize = 0;
+const RECORDED: usize = 1;
+const DRAG_OPENS: usize = 2;
+const NEXT_RING: usize = 3;
+const CANCEL: usize = 4;
+const DRAG_ENDED: usize = 5;
+
+/// A visible window beside `w`, whichever of the two is on top.
+fn other(w: HWND) -> Option<HWND> {
+    let first = unsafe { FindWindowExW(None, None, w!("Gdra.Window"), None) }.ok();
+    std::iter::successors(first, |w| unsafe { FindWindowExW(None, Some(*w), w!("Gdra.Window"), None) }.ok()).find(|o| *o != w && unsafe { IsWindowVisible(*o) }.as_bool())
+}
+fn wheel() -> HWND { wait("the wheel", || find(w!("Gdra.Wheel")).filter(|w| unsafe { IsWindowVisible(*w) }.as_bool())) }
+fn no_wheel() { wait("the wheel to go", || find(w!("Gdra.Wheel")).is_none().then_some(())); }
+/// Clicks at this place of the 400 x 400 wheel.
+fn click(w: HWND, x: i32, y: i32) {
+    let r = rect(w);
+    let at = |v: i32| (v * (r.right - r.left) / 400) as isize;
+    post(w, WM_LBUTTONUP, 0, at(y) << 16 | at(x));
+}
+fn press(r: &Reader, w: HWND, name: &str) { unsafe { pattern::<IUIAutomationInvokePattern>(&r.get(w, UIA_ButtonControlTypeId, name), UIA_InvokePatternId).Invoke().unwrap() } }
+fn picture(g: &Gdra, name: &str) -> PathBuf {
+    let p = g.dir.join(name);
+    image::RgbImage::from_pixel(32, 24, image::Rgb([200, 40, 40])).save(&p).unwrap();
+    p
+}
+
+#[test]
+fn a_click_on_the_wheel_converts_and_the_notice_takes_it_back() {
+    if !hidden("a_click_on_the_wheel_converts_and_the_notice_takes_it_back") { return; }
+    let pick = std::env::temp_dir().join(format!("gdra-window-click-{}", std::process::id())).join("a.png");
+    let g = Gdra::start("click", "wheel_season=0\n", &["--minimized", "--pick", pick.to_str().unwrap()]);
+    let (made, r) = (picture(&g, "a.png").with_extension("jpg"), Reader::new());
+    post(g.hidden(), WM_INPUT, SHORTCUT, 0);
+    let w = wheel();
+    let style = unsafe { GetWindowLongW(w, GWL_EXSTYLE) } as u32;
+    assert_eq!(style & (WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST).0, (WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST).0);
+    click(w, 200, 80);
+    no_wheel();
+    let notice = g.window();
+    r.get(notice, UIA_TextControlTypeId, "Converted 1 image to JPG");
+    assert!(made.exists() && unsafe { GetWindowLongW(notice, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0);
+    let (at, mut work) = (rect(notice), RECT::default());
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut work).cast()), Default::default()).unwrap(); }
+    assert!(work.right - at.right == work.bottom - at.bottom && (12..=36).contains(&(work.right - at.right)), "{at:?} in {work:?}");
+    press(&r, notice, "Undo");
+    wait("the undo", || (!made.exists()).then_some(()));
+    r.get(g.window(), UIA_TextControlTypeId, "Undone");
+    press(&r, g.window(), "Close");
+    wait("the notice to go", || find(w!("Gdra.Window")).is_none().then_some(()));
+}
+
+#[test]
+fn the_wheel_goes_away_by_itself_and_when_told() {
+    if !hidden("the_wheel_goes_away_by_itself_and_when_told") { return; }
+    let g = Gdra::start("goes", "", &["--minimized"]);
+    let hidden = g.hidden();
+    let open = || { post(hidden, WM_INPUT, DRAG_OPENS, 300 << 32 | 300); wheel() };
+    open();
+    post(hidden, WM_INPUT, NEXT_RING, 0);
+    let t = Instant::now();
+    post(hidden, WM_INPUT, DRAG_ENDED, 0);
+    no_wheel();
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+    open();
+    post(hidden, WM_INPUT, CANCEL, 0);
+    no_wheel();
+    // Nothing is selected: the wheel says so, and a click beside the hub closes it.
+    post(hidden, WM_INPUT, SHORTCUT, 0);
+    click(wheel(), 200, 80);
+    no_wheel();
+    for bad in [(6, 0), (0, 9), (1, -1)] { post(hidden, WM_INPUT, bad.0, bad.1); }
+    post(hidden, WM_INPUT, SHORTCUT, 2);
+    g.wait_saved("module.wheel=0");
+    Reader::new().get(g.window(), UIA_TextControlTypeId, "Wheel paused");
+    post(hidden, WM_INPUT, DRAG_OPENS, 300 << 32 | 300);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(find(w!("Gdra.Wheel")).is_none(), "paused");
+}
+
+#[test]
+fn a_shortcut_is_recorded_and_saved() {
+    if !hidden("a_shortcut_is_recorded_and_saved") { return; }
+    let g = Gdra::start("record", "page=files\n", &[]);
+    let (main, r) = (g.window(), Reader::new());
+    let edit = || { press(&r, main, "Edit shortcut"); wait("the dialog", || other(main)) };
+    let enabled = || unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(main) }.as_bool();
+    let dialog = edit();
+    assert!(!enabled());
+    // Those of the wheel are taken.
+    post(g.hidden(), WM_INPUT, RECORDED, 0x20 << 32 | 3);
+    r.get(dialog, UIA_TextControlTypeId, "Already used for: For selected files");
+    assert!(!unsafe { r.get(dialog, UIA_ButtonControlTypeId, "Save").CurrentIsEnabled() }.unwrap().as_bool());
+    post(g.hidden(), WM_INPUT, RECORDED, 0x45 << 32 | 8);
+    r.get(dialog, UIA_TextControlTypeId, "Win");
+    press(&r, dialog, "Save");
+    g.wait_saved("hotkeys=3:32;8:69;0:0;0:0");
+    wait("the main window", || enabled().then_some(()));
+    post(edit(), WM_KEYDOWN, 0x1B, 0);
+    wait("Esc", || enabled().then_some(()));
+}
+
+#[test]
+fn a_long_job_shows_its_progress_and_the_exit_asks() {
+    if !hidden("a_long_job_shows_its_progress_and_the_exit_asks") { return; }
+    unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
+    let pick = std::env::temp_dir().join(format!("gdra-window-long-{}", std::process::id())).join("hang.png");
+    let mut g = Gdra::start("long", "wheel_season=0\n", &["--minimized", "--pick", pick.to_str().unwrap()]);
+    picture(&g, "hang.png");
+    let (hidden, r) = (g.hidden(), Reader::new());
+    post(hidden, WM_INPUT, SHORTCUT, 0);
+    let t = Instant::now();
+    click(wheel(), 200, 80);
+    let notice = g.window();
+    assert!(t.elapsed() > Duration::from_millis(900), "nothing pops up in the first second");
+    r.get(notice, UIA_TextControlTypeId, "Convert to JPG, 0 of 1");
+    r.get(notice, UIA_TextControlTypeId, "hang.png");
+    let exit = || {
+        post(hidden, WM_TRAY, 0, WM_CONTEXTMENU as isize);
+        wait("the menu", || find(w!("#32768")).filter(|m| unsafe { IsWindowVisible(*m) }.as_bool()));
+        for k in [VK_UP, VK_RETURN] { post(hidden, WM_KEYDOWN, k.0 as usize, 0); }
+        wait("the question", || other(notice))
+    };
+    press(&r, exit(), "Keep running");
+    wait("the answer", || other(notice).is_none().then_some(()));
+    r.get(notice, UIA_TextControlTypeId, "Convert to JPG, 0 of 1");
+    press(&r, exit(), "Stop and exit");
+    assert!(wait("the end", || g.process.try_wait().unwrap()).success());
+}
+
 // ---- memory and CPU
 
 /// `GDRA_EXE=<release exe> cargo test --test window_tests -- --ignored measure --nocapture`
@@ -299,6 +432,42 @@ fn measure() {
     report("tray after 20 times");
     show();
     report("General open after 20 times");
+}
+
+/// As `measure`, for the wheel, in a fresh process.
+#[test]
+#[ignore = "measures a release build for half a minute"]
+fn measure_wheel() {
+    let exe = std::env::var_os("GDRA_EXE").expect("GDRA_EXE is the release build");
+    if !hidden("measure_wheel") { return; }
+    let g = Gdra::start_exe(Path::new(&exe), "measure-wheel", "wheel_season=3\n", &["--minimized"]);
+    let hidden = g.hidden();
+    std::thread::sleep(Duration::from_secs(3));
+    println!("tray: {}", g.state());
+    let open = || {
+        let t = Instant::now();
+        post(hidden, WM_INPUT, DRAG_OPENS, 300 << 32 | 300);
+        // Answers after the wheel was painted and shown.
+        unsafe { SendMessageW(hidden, WM_NULL, None, None); }
+        wheel();
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    let close = || { post(hidden, WM_INPUT, CANCEL, 0); no_wheel(); };
+    println!("first open: {:.1} ms", open());
+    std::thread::sleep(Duration::from_secs(2));
+    println!("wheel open: {}", g.state());
+    let (before, cores) = (g.cpu(), std::thread::available_parallelism().unwrap().get() as f64);
+    std::thread::sleep(Duration::from_secs(10));
+    let used = g.cpu() - before;
+    println!("particles for 10 s: {used:.0} ms of CPU = {:.1} % of a core, {:.2} % of {cores} cores", used / 100.0, used / 100.0 / cores);
+    close();
+    let times: Vec<f64> = (0..20).map(|_| { let t = open(); close(); t }).collect();
+    println!("opened again: {:.1} ms on average, {:.1} at most", times.iter().sum::<f64>() / 20.0, times.iter().fold(0.0_f64, |a, b| a.max(*b)));
+    std::thread::sleep(Duration::from_secs(3));
+    println!("tray after 20 times: {}", g.state());
+    open();
+    std::thread::sleep(Duration::from_secs(2));
+    println!("wheel open after 20 times: {}", g.state());
 }
 
 impl Gdra {

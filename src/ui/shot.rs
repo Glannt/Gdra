@@ -1,8 +1,8 @@
-//! `gdra --shot <gallery, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200]`: draws a view
+//! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200]`: draws a view
 //! into a picture without making a window, and prints how long painting took and what memory the process holds.
-use super::{canvas::{self, Canvas, Color}, core::{Env, Event, Ui, UiState}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, text::TextEngine, theme::{self, SysColors, Theme}, window::View};
-use crate::app::App;
-use std::{ffi::OsString, path::Path, sync::Arc, time::Instant};
+use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, SetShortcut}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
+use crate::{app::{App, jobs::{ItemResult, Job, Status, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::Work, win::keys::{Combo, Shortcut}};
+use std::{ffi::OsString, path::Path, sync::Arc, time::{Duration, Instant, SystemTime}};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::{CreateCompatibleDC, DeleteDC}, System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetCurrentProcess}};
 
 pub const ARG: &str = "--shot";
@@ -16,10 +16,76 @@ type Scene = (Box<dyn FnMut(&mut Ui)>, (f32, f32));
 /// The gallery, or the main window on the page `name`. `dir`: for the settings of the app.
 fn scene(name: &str, dir: &Path) -> Scene {
     if name == "gallery" { let g = Gallery::default(); return (Box::new(move |ui| g.ui(ui)), gallery::SIZE); }
+    if let Some(what) = name.strip_prefix("wheel-") {
+        let (mut wheel, now) = pose(what);
+        return (Box::new(move |ui| {
+            if ui.theme.high_contrast { wheel.config.season = None; }
+            let (theme, lang) = (ui.theme, ui.lang);
+            if let Some(c) = ui.canvas() { wheel_paint::paint(c, &wheel, theme, lang, now); }
+        }), (wheel_paint::SIZE, wheel_paint::SIZE));
+    }
     let mut app = App::open(dir, Default::default(), Arc::new(|| {}));
     app.windows.transparency = true;
+    if let Some((mut view, size)) = small(name, &mut app) { return (Box::new(move |ui| view.ui(ui, &mut app)), size); }
     app.store.set("page", name);
     (Box::new(move |ui| MainWindow.ui(ui, &mut app)), MAIN)
+}
+
+/// A notice or a dialog, and the size of its inside.
+fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
+    let convert = Work::Op { op: Op::Convert(OutputFormat::WebP), dest: None, suffix: String::new() };
+    let mut job = Job::new(1, convert, 12);
+    let item = |i: usize| ItemResult { input: format!(r"D:\Ảnh\DSC_{:04}.png", 417 + i).into(), output: Ok(format!(r"D:\Ảnh\DSC_{:04}.webp", 417 + i).into()) };
+    (job.status, job.items, job.current) = (Status::Running, (0..3).map(item).collect(), Some(r"D:\Ảnh\DSC_0419.png".into()));
+    let mut ended = |status, total, failed: Option<(usize, &str)>| {
+        (job.status, job.total, job.finished) = (status, total, Some(SystemTime::now()));
+        job.items = (0..total).map(item).collect();
+        if let Some((n, why)) = failed { for i in &mut job.items[..n] { i.output = Err(why.into()); } }
+        job.undo = job.items.iter().filter_map(|i| Some(Undo::after(None, &i.input, i.output.as_ref().ok()?))).collect();
+    };
+    let notice = match name {
+        "notice-runs" => Notice::Job(1),
+        "notice-done" => { ended(Status::Succeeded, 12, None); Notice::Job(1) }
+        "notice-partly" => { ended(Status::Partial, 20, Some((2, "Not enough memory for this image"))); Notice::Job(1) }
+        "notice-failed" => { ended(Status::Failed, 1, Some((1, "The content does not match the file type"))); Notice::Job(1) }
+        "notice-folder" => Notice::NoFolder("Ctrl+Alt+V".into()),
+        "notice-undone" => Notice::Undone(Undone { job: 1, count: 12, refused: None }),
+        "notice-changed" => Notice::Undone(Undone { job: 1, count: 11, refused: Some((r"D:\Ảnh\DSC_0417.webp".into(), Reason::Changed)) }),
+        "notice-paused" => Notice::Wheel { on: false },
+        "dialog-move" => {
+            let file = |i| Item { path: format!(r"D:\Downloads\{i}.pdf").into(), name: format!("{i}.pdf"), kind: FileKind::Pdf };
+            return Some((Box::new(Confirm::Move { files: FileContext { items: (0..12).map(file).collect() }, to: r"E:\Lưu trữ\2026".into() }), (440.0, 176.0)));
+        }
+        "dialog-stop" => return Some((Box::new(Confirm::Stop { job: "WebP".into(), done: 3, all: 12 }), (440.0, 176.0))),
+        "dialog-shortcut" => {
+            app.recorded = Some(Combo { mods: 3, vk: 0x56 });
+            return Some((Box::new(SetShortcut::new(Shortcut::Wheel, app)), (440.0, 236.0)));
+        }
+        _ => return None,
+    };
+    app.jobs.list.push(job);
+    Some((Box::new(notice), (360.0, 100.0)))
+}
+
+/// A wheel 8 seconds after it opened: a ring (convert, tools, actions), group, empty, nothing, or a season.
+fn pose(what: &str) -> (Wheel, Instant) {
+    let season = [("spring", Season::Spring), ("summer", Season::Summer), ("autumn", Season::Autumn), ("winter", Season::Winter)].into_iter().find(|s| s.0 == what).map(|s| s.1);
+    let images = |n: usize| FileContext { items: (0..n).map(|i| Item { path: format!("{i}.svg").into(), name: format!("{i}.svg"), kind: FileKind::Image }).collect() };
+    let (mode, files, hot) = match what {
+        "tools" => (Mode::Tools, None, 0),
+        "summer" | "winter" => (Mode::Tools, None, 3),
+        "actions" => (Mode::Actions, Some(images(1)), 1),
+        "group" => (Mode::Tools, None, 0),
+        "empty" => (Mode::Convert, Some(FileContext { items: vec![Item { path: "a.txt".into(), name: "a.txt".into(), kind: FileKind::Other }] }), 0),
+        "nothing" => (Mode::Convert, Some(FileContext::default()), 0),
+        _ => (Mode::Convert, Some(images(3)), 2),
+    };
+    let opened = Instant::now();
+    let mut w = Wheel::new(Config::plain(season), mode, true, files, opened);
+    let point = |w: &mut Wheel| { let a = hot as f32 * std::f32::consts::TAU / w.ring.len().max(1) as f32; w.point(Some(Pt { x: a.sin() * 120.0, y: -a.cos() * 120.0 }), opened); };
+    point(&mut w);
+    if what == "group" { w.tick(opened + Duration::from_secs(1)); point(&mut w); }
+    (w, opened + Duration::from_secs(8))
 }
 
 /// The exit code.
@@ -45,6 +111,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let env = Env { text: &text, theme: &theme, lang };
     let mut state = UiState::default();
     state.handle(env, size, Event::None, &mut view);
+    // What takes its height from its content, and the back of a notice, are as on screen.
+    let size = if own.0 == 360.0 || own.0 == 440.0 { state.handle(env, (own.0, state.height), Event::None, &mut view); (own.0, state.height) } else { size };
+    let back = match own.0 { 360.0 => theme.popup, 400.0 => Color::new(0x808890, 100), _ => theme.window };
     if own == gallery::SIZE { Gallery::pose(&mut state); }
     let mut draw = |c: Canvas| state.draw(env, size, c, &mut view);
 
@@ -55,7 +124,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         let dc = CreateCompatibleDC(None);
         let mut time = |r: RECT, times: u32| {
             let start = Instant::now();
-            for _ in 0..times { canvas::paint(dc, r, scale, theme.window, &text, &mut draw); }
+            for _ in 0..times { canvas::paint(dc, r, scale, back, &text, &mut draw); }
             start.elapsed().as_secs_f64() * 1000.0 / times as f64
         };
         let full = RECT { left: 0, top: 0, right: width, bottom: height };
@@ -65,7 +134,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         let (private_ws, private) = memory();
         println!("{width}x{height}: first paint {first:.1} ms, full {full:.1} ms, one row {row:.2} ms, private working set {private_ws:.1} MB, private bytes {private:.1} MB");
     }
-    let mut buf = image((width, height), scale, theme.window, &text, &mut draw);
+    let mut buf = image((width, height), scale, back, &text, &mut draw);
     for p in buf.as_chunks_mut::<4>().0 { p.swap(0, 2); }
     image::save_buffer(out, &buf, width as u32, height as u32, image::ExtendedColorType::Rgba8)?;
     let _ = std::fs::remove_dir_all(dir);
@@ -112,6 +181,22 @@ mod tests {
             text.cut.take();
             image((size.0 as i32, size.1 as i32), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
             assert_eq!(text.cut.take(), [""; 0], "{page} in {} at {width}", lang.tr("English", "Vietnamese"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_text_of_the_small_windows_fits_in_both_languages() {
+        let (dir, text) = (std::env::temp_dir().join(format!("gdra-small-{}", std::process::id())), TextEngine::new().unwrap());
+        let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
+            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut"];
+        for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
+            let (mut view, size) = scene(name, &dir);
+            let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang }, UiState::default());
+            state.handle(env, size, Event::None, &mut view);
+            text.cut.take();
+            image((size.0 as i32, 400), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
+            assert_eq!(text.cut.take(), [""; 0], "{name} in {}", lang.tr("English", "Vietnamese"));
         }
         let _ = std::fs::remove_dir_all(dir);
     }

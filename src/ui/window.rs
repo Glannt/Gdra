@@ -3,15 +3,15 @@
 //! Windows can come back as a message.
 use super::{access, canvas::{self, Color, Pt, Rect}, core::{Ask, Env, Event, Id, Key, Ui, UiState}, edit_box, i18n::Lang, text::TextEngine, theme::Theme};
 use crate::{app::App, domain::settings::Window as Saved, win::{menu, system::{self, Monitor}}};
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::{Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute}, Gdi::{BeginPaint, ClientToScreen, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient}},
+    Graphics::{Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute}, Gdi::{BeginPaint, ClientToScreen, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient}},
     System::LibraryLoader::GetModuleHandleW,
     UI::{Controls::{MARGINS, SetWindowTheme, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE},
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP},
+        Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP},
         WindowsAndMessaging::*},
-}, core::{HSTRING, PCWSTR, PWSTR, Result, w}};
+}, core::{HSTRING, PCWSTR, PWSTR, w}};
 
 /// What a window shows. It gets the same calls to draw and to answer events.
 pub trait View {
@@ -21,9 +21,19 @@ pub trait View {
     fn closed(&mut self, _app: &mut App, _at: Saved) {}
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Main,
+    /// A question. Its width is that of the inside, its height that of the content; the main window waits for it.
+    Dialog,
+    /// Bottom right on the primary monitor, never with the focus, gone after `life`. Its size is as that of a dialog.
+    Notice { life: Option<Duration> },
+}
+
 pub struct Spec {
-    /// There is one window with this key; opening it again brings it to the front.
+    /// There is one window with this key; opening it again brings it to the front, or shows the new notice in it.
     pub key: &'static str,
+    pub kind: Kind,
     /// Outer size in DIPs.
     pub size: (f32, f32),
     pub min: (f32, f32),
@@ -36,11 +46,14 @@ struct Look { theme: Theme, lang: Lang, mica: bool }
 struct Win {
     hwnd: HWND,
     key: &'static str,
+    kind: Kind,
+    /// When a notice goes; `Err`: what is left of its time while the pointer is on it.
+    ends: Option<Result<Instant, Duration>>,
     min: (f32, f32),
     view: Box<dyn View>,
     state: UiState,
     scale: f32,
-    /// Windows draws the background; false also when it refused to.
+    /// Windows draws the background (Mica, for a notice Acrylic); false also when it refused to.
     mica: bool,
     /// Windows will tell when the pointer leaves.
     tracked: bool,
@@ -55,7 +68,7 @@ struct Host {
     app: App,
     look: Look,
     /// Only while a window is open: it holds dwrite.dll and its fonts.
-    text: Option<TextEngine>,
+    text: Option<Rc<TextEngine>>,
     windows: Vec<Win>,
     /// Never in front and without the focus (measuring and tests beside a working user). As a tool window, because
     /// FancyZones moves normal new windows to the monitor in use.
@@ -79,6 +92,13 @@ pub fn start(app: App, quiet: bool) {
 /// Uses the state. `f` must not call anything that sends a message to a window.
 pub fn app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> { host(|h| f(&mut h.app)) }
 pub fn lang() -> Lang { host(|h| h.look.lang).unwrap_or(Lang::En) }
+
+/// For the wheel, which draws by itself.
+pub fn look() -> Option<(Rc<TextEngine>, Theme, Lang)> {
+    host(|h| Some((match &h.text { Some(t) => t.clone(), None => TextEngine::new().ok()?.into() }, h.look.theme, h.look.lang))).flatten()
+}
+/// The open window with this key.
+pub fn find(key: &str) -> Option<HWND> { host(|h| h.windows.iter().find(|w| w.key == key).map(|w| w.hwnd)).flatten() }
 
 /// Reads the look from the settings and Windows again and gives it to every window.
 pub fn refresh() {
@@ -109,13 +129,17 @@ pub fn close_all() {
 }
 
 /// Shows the window, or brings it to the front when it is open.
-pub fn open(spec: Spec, view: Box<dyn View>) -> Result<()> {
+pub fn open(spec: Spec, view: Box<dyn View>) -> windows::core::Result<()> {
     const CLASS: PCWSTR = w!("Gdra.Window");
     let quiet = host(|h| h.quiet).unwrap_or(false);
     // SAFETY: plain window calls on the thread that owns all windows; nothing is borrowed while they run.
     unsafe {
-        if let Some(w) = host(|h| h.windows.iter().find(|w| w.key == spec.key).map(|w| w.hwnd)).flatten() {
-            if !quiet {
+        if let Some(w) = find(spec.key) {
+            if matches!(spec.kind, Kind::Notice { .. }) {
+                on(w, |win| (win.kind, win.view, win.state) = (spec.kind, view, UiState::default()));
+                update(w);
+                live(w);
+            } else if !quiet {
                 if IsIconic(w).as_bool() { let _ = ShowWindow(w, SW_RESTORE); }
                 let _ = SetForegroundWindow(w);
             }
@@ -126,19 +150,85 @@ pub fn open(spec: Spec, view: Box<dyn View>) -> Result<()> {
         RegisterClassW(&class); // fails when it is there already
         let at = place(spec.saved, spec.size, spec.min, &system::monitors());
         let title = HSTRING::from(view.title(lang()));
-        let hwnd = CreateWindowExW(if quiet { WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW } else { WINDOW_EX_STYLE(0) }, CLASS, &title, WS_OVERLAPPEDWINDOW, at.left, at.top, at.right - at.left, at.bottom - at.top, None, None, Some(exe.into()), None)?;
+        let owner = if spec.kind == Kind::Dialog { find("main") } else { None };
+        let (more, style) = match spec.kind {
+            Kind::Main => (WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW),
+            Kind::Dialog => (WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU),
+            Kind::Notice { .. } => (WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP),
+        };
+        let quiet = quiet || matches!(spec.kind, Kind::Notice { .. });
+        let hwnd = CreateWindowExW(if quiet { more | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW } else { more }, CLASS, &title, style, at.left, at.top, at.right - at.left, at.bottom - at.top, owner, None, Some(exe.into()), None)?;
         let made = host(|h| {
-            if h.text.is_none() { h.text = Some(TextEngine::new()?); }
+            if h.text.is_none() { h.text = Some(TextEngine::new()?.into()); }
             let access = accesskit_windows::Adapter::new(hwnd, false, access::Sender::new(hwnd));
-            h.windows.push(Win { hwnd, key: spec.key, min: spec.min, view, state: UiState::default(), scale: scale_of(hwnd), mica: false, tracked: false, access, edit: None, tip: None, tipped: None });
+            h.windows.push(Win { hwnd, key: spec.key, kind: spec.kind, ends: None, min: spec.min, view, state: UiState::default(), scale: scale_of(hwnd), mica: false, tracked: false, access, edit: None, tip: None, tipped: None });
             Ok(())
         });
         if let Some(Err(e)) = made { let _ = DestroyWindow(hwnd); return Err(e); }
         dress(hwnd);
         event(hwnd, Event::None);
+        if let Some(o) = owner { let _ = EnableWindow(o, false); }
+        live(hwnd);
         let _ = ShowWindow(hwnd, if quiet { SW_SHOWNOACTIVATE } else if spec.saved.is_some_and(|s| s.maximized) { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         if !quiet { let _ = SetForegroundWindow(hwnd); }
         Ok(())
+    }
+}
+
+// ---- dialogs and notices
+
+const LIFE: usize = 1;
+
+/// Starts the time a notice has.
+fn live(hwnd: HWND) {
+    let time = on(hwnd, |w| {
+        let Kind::Notice { life } = w.kind else { return None };
+        w.ends = life.map(|l| Ok(Instant::now() + l));
+        Some(life)
+    }).flatten();
+    if let Some(t) = time { set_timer(hwnd, t); }
+}
+
+/// The clock of a notice stands still while the pointer is on it.
+fn hold(hwnd: HWND, still: bool) {
+    let left = on(hwnd, |w| {
+        let (end, left) = match w.ends? {
+            Ok(at) if still => (Err(at.saturating_duration_since(Instant::now())), None),
+            Err(left) if !still => (Ok(Instant::now() + left), Some(left)),
+            _ => return None,
+        };
+        w.ends = Some(end);
+        Some(left)
+    }).flatten();
+    if let Some(left) = left { set_timer(hwnd, left); }
+}
+
+fn set_timer(hwnd: HWND, after: Option<Duration>) {
+    // SAFETY: a timer of our own window.
+    unsafe { match after { Some(t) => { SetTimer(Some(hwnd), LIFE, t.as_millis() as u32, None); } None => { let _ = KillTimer(Some(hwnd), LIFE); } } }
+}
+
+/// Gives a dialog or notice the height its content took.
+fn fit(hwnd: HWND, height: f32, scale: f32) {
+    let Some((kind, wide)) = on(hwnd, |w| (w.kind, w.min.0)) else { return };
+    let (w, h) = ((wide * scale).round() as i32, (height * scale).ceil() as i32);
+    if kind == Kind::Main || client(hwnd) == (w, h) { return; }
+    let (mut now, monitors) = (RECT::default(), system::monitors());
+    // SAFETY: plain window calls; nothing is borrowed.
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut now);
+        let (cw, ch) = client(hwnd);
+        let (w, h) = (w + width(now) - cw, h + self::height(now) - ch);
+        let (x, y) = match kind {
+            Kind::Notice { .. } => {
+                let Some(m) = monitors.iter().find(|m| m.primary).or(monitors.first()) else { return };
+                let gap = (12.0 * m.scale).round() as i32;
+                (m.work.right - gap - w, m.work.bottom - gap - h)
+            }
+            // The middle stays where it is.
+            _ => ((now.left + now.right - w) / 2, (now.top + now.bottom - h) / 2),
+        };
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -213,14 +303,17 @@ fn client(hwnd: HWND) -> (i32, i32) {
     (r.right, r.bottom)
 }
 
-/// Dark title bar and Mica, as the look says.
+/// Dark title bar and Mica or Acrylic, as the look says.
 fn dress(hwnd: HWND) {
     let Some((dark, mica)) = host(|h| (h.look.theme.is_dark() as i32, h.look.mica)) else { return };
-    let backdrop = if mica { 2_i32 } else { 1 }; // DWMSBT_MAINWINDOW, DWMSBT_NONE
+    let notice = on(hwnd, |w| matches!(w.kind, Kind::Notice { .. })) == Some(true);
+    let backdrop = match (mica, notice) { (false, _) => 1_i32, (_, false) => 2, (_, true) => 3 }; // DWMSBT_NONE, _MAINWINDOW, _TRANSIENTWINDOW
+    let round = 2_i32; // DWMWCP_ROUND
     let edge = if mica { -1 } else { 0 };
     // SAFETY: each attribute is a 4-byte number on this stack.
     let taken = unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
+        if notice { let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4); }
         // Windows 10 and the first Windows 11 do not know it.
         let taken = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const backdrop).cast(), 4).is_ok();
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: edge, cxRightWidth: edge, cyTopHeight: edge, cyBottomHeight: edge });
@@ -243,20 +336,25 @@ fn update(hwnd: HWND) {
 fn close(hwnd: HWND) {
     let at = saved_place(hwnd, scale_of(hwnd));
     host(|h| if let Some(w) = h.windows.iter_mut().find(|w| w.hwnd == hwnd) { w.view.closed(&mut h.app, at); });
-    // SAFETY: a window of this thread; `WM_NCDESTROY` forgets it.
-    unsafe { let _ = DestroyWindow(hwnd); }
+    // SAFETY: a window of this thread; `WM_NCDESTROY` forgets it. The owner must be back before, or another program would
+    // come to the front.
+    unsafe {
+        if let Ok(owner) = GetWindow(hwnd, GW_OWNER) { let _ = EnableWindow(owner, true); }
+        let _ = DestroyWindow(hwnd);
+    }
 }
 
 // ---- events
 
 /// What must wait until nothing is borrowed.
 #[derive(Default)]
-struct After { events: Option<accesskit_windows::QueuedEvents>, ask: Option<Ask>, tip: Option<Option<(Rect, String)>>, scale: f32 }
+struct After { events: Option<accesskit_windows::QueuedEvents>, ask: Option<Ask>, tip: Option<Option<(Rect, String)>>, height: f32, scale: f32 }
 
 fn event(hwnd: HWND, e: Event) {
     let Some(after) = host(|h| h.pass(hwnd, e)).flatten() else { return };
     if let Some(events) = after.events { events.raise(); }
     if let Some(tip) = after.tip { show_tip(hwnd, tip, after.scale); }
+    fit(hwnd, after.height, after.scale);
     match after.ask {
         Some(Ask::Menu { id, at, items, chosen }) => {
             let items: Vec<menu::Item> = items.into_iter().enumerate().map(|(i, text)| menu::Item { checked: i == chosen, ..menu::Item::new(text) }).collect();
@@ -266,6 +364,7 @@ fn event(hwnd: HWND, e: Event) {
             Ok(edit) => { on(hwnd, |w| w.edit = Some((edit, id))); }
             Err(_) => event(hwnd, Event::Edited(id, false)),
         },
+        Some(Ask::Close) => close(hwnd),
         None => {}
     }
 }
@@ -295,7 +394,7 @@ impl Host {
         w.tipped = new_tip;
         let title = w.view.title(look.lang);
         let events = w.access.update_if_active(|| access::tree(w.state.nodes(), w.state.focused(), w.scale, &title));
-        Some(After { events, ask: w.state.ask.take(), tip, scale: w.scale })
+        Some(After { events, ask: w.state.ask.take(), tip, height: w.state.height, scale: w.scale })
     }
 
     fn paint(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) {
@@ -303,9 +402,10 @@ impl Host {
         let (Some(w), Some(text)) = (windows.iter_mut().find(|w| w.hwnd == hwnd), text) else { return };
         let env = Env { text, theme: &look.theme, lang: look.lang };
         let (cw, ch) = client(hwnd);
-        let Win { state, view, scale, mica, .. } = w;
+        let Win { state, view, scale, mica, kind, .. } = w;
         let size = (cw as f32 / *scale, ch as f32 / *scale);
-        canvas::paint(dc, dirty, *scale, if *mica { Color::CLEAR } else { look.theme.window }, text, &mut |c| state.draw(env, size, c, &mut |ui| view.ui(ui, app)));
+        let back = match (kind, *mica) { (Kind::Notice { .. }, m) => look.theme.popup.fade(if m { 0.85 } else { 1.0 }), (_, true) => Color::CLEAR, _ => look.theme.window };
+        canvas::paint(dc, dirty, *scale, back, text, &mut |c| state.draw(env, size, c, &mut |ui| view.ui(ui, app)));
     }
 }
 
@@ -383,14 +483,20 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             WM_ERASEBKGND => return LRESULT(1),
             WM_MOUSEMOVE => {
                 if on(hwnd, |w| std::mem::replace(&mut w.tracked, true)) == Some(false) {
+                    hold(hwnd, true);
                     let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 });
                 }
                 event(hwnd, Event::Move(point(hwnd, l)));
             }
-            WM_MOUSELEAVE => { on(hwnd, |w| w.tracked = false); event(hwnd, Event::Leave); }
+            WM_MOUSELEAVE => { on(hwnd, |w| w.tracked = false); event(hwnd, Event::Leave); hold(hwnd, false); }
+            WM_TIMER if w.0 == LIFE => close(hwnd),
+            // Windows takes the Acrylic away from an inactive window, and a notice is never active.
+            WM_NCACTIVATE if on(hwnd, |w| matches!(w.kind, Kind::Notice { .. })) == Some(true) => return DefWindowProcW(hwnd, m, WPARAM(1), LPARAM(-1)),
+            WM_MOUSEACTIVATE if on(hwnd, |w| matches!(w.kind, Kind::Notice { .. })) == Some(true) => return LRESULT(MA_NOACTIVATE as isize),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 end_edit(hwnd, edit_box::KEEP);
-                let _ = SetFocus(Some(hwnd));
+                // A notice must not become the active window.
+                if on(hwnd, |w| matches!(w.kind, Kind::Notice { .. })) == Some(false) { let _ = SetFocus(Some(hwnd)); }
                 SetCapture(hwnd);
                 let p = point(hwnd, l);
                 event(hwnd, if m == WM_LBUTTONDOWN { Event::Down(p) } else { Event::Double(p) });

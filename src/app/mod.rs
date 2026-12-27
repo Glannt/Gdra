@@ -5,7 +5,7 @@ pub mod import_ron;
 pub mod jobs;
 pub mod store;
 
-use crate::{domain::{context::FileContext, registry::{self, Descriptor}}, ipc::Work};
+use crate::{domain::{context::FileContext, registry::{self, Descriptor}}, ipc::Work, win::keys::{Combo, Shortcut}};
 use history::History;
 use jobs::Jobs;
 use std::{path::{Path, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
@@ -21,6 +21,25 @@ pub enum Command {
     StartWithWindows(bool),
     Open(PathBuf),
     Licences,
+    EditShortcut(Shortcut),
+    /// The shortcuts or the wheel key changed, or their dialog was opened or closed.
+    Keys,
+    /// The user chose this in a notice or a dialog.
+    Do(Act),
+    /// The user chose this on the wheel. The files of a drag may still have to be looked at, then there are none.
+    Picked(Descriptor, Option<FileContext>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    Undo(u64),
+    Cancel(u64),
+    Reveal(PathBuf),
+    /// Shows the page Activity.
+    Details,
+    /// The user agreed to move these files.
+    Move { files: FileContext, to: PathBuf },
+    StopAndExit,
 }
 
 /// What Windows is set to, as far as pages show it.
@@ -33,6 +52,8 @@ pub struct App {
     /// The data folder.
     pub dir: PathBuf,
     pub windows: Windows,
+    /// Keys pressed for the shortcut dialog, until it takes them.
+    pub recorded: Option<Combo>,
     commands: Vec<Command>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
@@ -44,7 +65,7 @@ impl App {
         let store = Store::open(dir);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now);
-        Self { store, jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), commands: Vec::new(), notify }
+        Self { store, jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, commands: Vec::new(), notify }
     }
 
     pub fn later(&mut self, c: Command) { self.commands.push(c); (self.notify)(); }

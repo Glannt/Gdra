@@ -1,0 +1,224 @@
+//! The small window at the bottom right that says what became of a job or shortcut. There is one; the newest replaces it.
+use super::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use crate::{app::{Act, App, Command, jobs::{Job, Status, Undone}}, domain::{reason::Reason, registry::{self, Op, Text}}, ipc::Work};
+use std::{path::{Path, PathBuf}, time::Duration};
+
+const WIDTH: f32 = 360.0;
+/// How long a result stays, and how long its Undo is offered.
+const LIFE: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    /// This job runs, or it ended.
+    Job(u64),
+    Undone(Undone),
+    /// The clipboard became this file.
+    Saved(PathBuf),
+    NotSaved(String),
+    NothingToSave,
+    /// The keys of the clipboard shortcut.
+    NoFolder(String),
+    Copied(Text),
+    Wheel { on: bool },
+    /// The chosen action cannot be done with the files.
+    NoFit,
+}
+
+impl Notice {
+    pub const KEY: &str = "notice";
+    pub fn spec(&self, app: &App) -> Spec {
+        let runs = matches!(self, Self::Job(id) if app.jobs.list.iter().any(|j| j.id == *id && j.status.active()));
+        Spec { key: Self::KEY, kind: Kind::Notice { life: (!runs).then_some(LIFE) }, size: (WIDTH, 100.0), min: (WIDTH, 0.0), saved: None }
+    }
+
+    fn content(&self, app: &App, l: Lang) -> Content {
+        let say = |icon, title: &str, detail: String| Content { icon, title: title.into(), detail, ..Content::default() };
+        match self {
+            Self::Job(id) => app.jobs.list.iter().find(|j| j.id == *id).map(|j| of_job(j, l)).unwrap_or_default(),
+            Self::Undone(u) => match &u.refused {
+                None => say(UNDO, l.tr("Undone", "Đã hoàn tác"), count(u.count, l)),
+                Some((path, why)) => {
+                    let name = name(path);
+                    let title = if *why == Reason::Changed { [l.tr("Not undone: ", "Chưa hoàn tác: "), &name, l.tr(" was changed.", " đã bị sửa.")].concat() } else { [l.tr("Not undone: ", "Chưa hoàn tác: "), &name].concat() };
+                    Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::WARNING, &title, if u.count > 0 { [l.tr("Undone: ", "Đã hoàn tác: "), &count(u.count, l)].concat() } else { String::new() }) }
+                }
+            },
+            Self::Saved(path) => Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::CHECK, l.tr("Clipboard saved", "Đã lưu clipboard"), name(path)) },
+            Self::NotSaved(why) => say(icon::FAILED, l.tr("Clipboard not saved", "Chưa lưu được clipboard"), reason(why, l)),
+            Self::NothingToSave => say(INFO, l.tr("Nothing to save", "Không có gì để lưu"), l.tr("Copy an image or text first.", "Hãy sao chép ảnh hoặc chữ trước.").into()),
+            Self::NoFolder(keys) => say(INFO, l.tr("No folder in front", "Chưa mở thư mục nào"), [l.tr("Open a folder in Explorer, then press ", "Mở một thư mục trong Explorer rồi nhấn lại "), keys, l.tr(" again.", ".")].concat()),
+            Self::Copied(what) => say(icon::CHECK, l.pick(*what), String::new()),
+            Self::NoFit => say(icon::FAILED, l.tr("Not done", "Không thực hiện"), l.tr("This action does not fit all these files.", "Thao tác này không hợp với tất cả tệp này.").into()),
+            Self::Wheel { on: true } => say(icon::CHECK, l.tr("Wheel is on", "Đã bật vòng thao tác"), String::new()),
+            Self::Wheel { on: false } => say('\u{E769}', l.tr("Wheel paused", "Đã tạm dừng vòng thao tác"), String::new()),
+        }
+    }
+}
+
+const UNDO: char = '\u{E7A7}';
+const INFO: char = '\u{E946}';
+const RUNS: char = '\u{E895}';
+const SHOW: Text = ("Show", "Hiện tệp");
+const DETAILS: Text = ("Details", "Chi tiết");
+
+#[derive(Default, Debug, PartialEq)]
+struct Content { icon: char, title: String, detail: String, done: Option<f32>, buttons: Vec<(Text, Act)> }
+
+fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into() }
+fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
+/// "3 of 12"
+pub fn part(done: usize, all: usize, l: Lang) -> String { format!("{done}{}{all}", l.tr(" of ", "/")) }
+
+/// The stored text of a reason for the user.
+fn reason(text: &str, l: Lang) -> String {
+    let (r, detail) = Reason::parse(text);
+    match (r, detail) { (Reason::Other, d) => d.into(), (r, "") => l.pick(r.label()).into(), (r, d) => format!("{}: {d}", l.pick(r.label())) }
+}
+
+/// What a job does, as in the list of jobs.
+pub fn job_title(work: &Work, l: Lang) -> String {
+    let op = match work {
+        Work::Images { settings, .. } => Op::Convert(settings.format),
+        Work::Op { op, .. } => *op,
+    };
+    let label = registry::all().find(|d| d.id == registry::id_of(op)).map_or("", |d| l.pick(d.label));
+    match op {
+        Op::Convert(_) | Op::Audio(_) if label.is_empty() => l.tr("Compress images", "Nén ảnh").into(), // every file keeps its format
+        Op::Convert(_) | Op::Audio(_) => format!("{} {label}", l.tr("Convert to", "Chuyển sang")),
+        Op::Compress(_) => format!("{}, {}", l.tr("Compress", "Nén"), label.to_lowercase()),
+        Op::Rotate(_) => format!("{} {}", l.tr("Rotate", "Xoay"), label.to_lowercase()),
+        Op::Flip(_) => format!("{} {}", l.tr("Flip", "Lật"), label.to_lowercase()),
+        _ => label.trim_end_matches('…').into(),
+    }
+}
+
+fn of_job(j: &Job, l: Lang) -> Content {
+    let title = job_title(&j.work, l);
+    let good: Vec<&PathBuf> = j.items.iter().filter_map(|i| i.output.as_ref().ok()).collect();
+    let bad = j.items.iter().find_map(|i| i.output.as_ref().err().map(|e| format!("{}: {}", name(&i.input), reason(e, l)))).unwrap_or_default();
+    let image = match &j.work { Work::Op { op: Op::Convert(f), .. } => Some(f), _ => None };
+    let results = good.first().map(|p| name(p) + &if good.len() > 1 { format!("{}{}{}", l.tr(" and ", " và "), good.len() - 1, l.tr(" more", " tệp khác")) } else { String::new() }).unwrap_or_default();
+    let mut buttons = Vec::new();
+    if !j.status.active() && j.undo_open(Duration::MAX) { buttons.push((("Undo", "Hoàn tác"), Act::Undo(j.id))); }
+    if let Some(first) = good.first().filter(|_| !j.status.active()) { buttons.push((SHOW, Act::Reveal((*first).clone()))); }
+    match j.status {
+        Status::Queued | Status::Validating | Status::Running => Content {
+            icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: j.current.as_deref().map(name).unwrap_or_default(), done: Some(j.progress()),
+            buttons: vec![(("Cancel", "Hủy"), Act::Cancel(j.id))],
+        },
+        Status::Succeeded => {
+            let title = match image {
+                Some(f) => format!("{} {} {} {}", l.tr("Converted", "Đã chuyển"), good.len(), l.tr(if good.len() == 1 { "image to" } else { "images to" }, "ảnh sang"), f.label()),
+                None => format!("{title}, {}", l.tr("done", "xong")),
+            };
+            Content { icon: icon::CHECK, title, detail: results, done: None, buttons }
+        }
+        Status::Partial => {
+            buttons.push((DETAILS, Act::Details));
+            Content { icon: icon::WARNING, title: format!("{}, {}", l.tr("Partly done", "Xong một phần"), part(good.len(), j.total, l)), detail: bad, done: None, buttons }
+        }
+        Status::Failed => {
+            let title = if image.is_some() { l.tr("Not converted", "Không chuyển đổi được").into() } else { format!("{title}, {}", l.tr("failed", "lỗi")) };
+            Content { icon: icon::FAILED, title, detail: bad, done: None, buttons: vec![(DETAILS, Act::Details)] }
+        }
+        Status::Cancelled => Content { icon: INFO, title: format!("{title}, {}", l.tr("cancelled", "đã hủy")), detail: results, done: None, buttons },
+    }
+}
+
+const ID: Id = Id::new("notice");
+
+impl View for Notice {
+    fn title(&self, _: Lang) -> String { "Gdra".into() }
+
+    fn ui(&mut self, ui: &mut Ui, app: &mut App) {
+        let (t, l, c) = (ui.theme, ui.lang, self.content(app, ui.lang));
+        let whole = Rect { x: 0.0, y: 0.0, ..ui.area };
+        if let Some(canvas) = ui.canvas() { canvas.stroke(whole, 8.0, 1.0, t.pop_stroke); }
+        let color: Color = match c.icon { icon::WARNING => t.warning, icon::FAILED => t.danger, _ => t.text };
+
+        ui.space(4.0);
+        let head = ui.row(32.0).cut_left(16.0).cut_right(4.0);
+        ui.draw_text(c.icon.encode_utf8(&mut [0; 4]), Style::Icon, head.at_left(16.0, 16.0), Align::Center, Overflow::End, color);
+        label(ui, head.cut_left(28.0).cut_right(36.0), &c.title, Style::Strong, Align::Left, Overflow::End, t.text);
+        if icon_button(ui, ID.at(0), head.at_right(32.0, 32.0), icon::CLOSE, l.tr("Close", "Đóng")) { ui.close(); }
+
+        let inside = |r: Rect| r.cut_left(44.0).cut_right(16.0);
+        if !c.detail.is_empty() {
+            // Beside buttons the detail has one line, alone it has two.
+            let (h, overflow) = if c.buttons.is_empty() { (ui.text.measure(&c.detail, Style::Caption, WIDTH - 60.0).1.min(32.0), Overflow::Wrap) } else { (16.0, Overflow::End) };
+            let r = inside(ui.row(h));
+            label(ui, r, &c.detail, Style::Caption, Align::Left, overflow, t.text2);
+        }
+        if let Some(done) = c.done {
+            ui.space(12.0);
+            let r = inside(ui.row(4.0));
+            progress(ui, r, &c.title, done);
+        }
+        if !c.buttons.is_empty() {
+            ui.space(12.0);
+            let mut r = inside(ui.row(32.0));
+            for (i, (text, act)) in c.buttons.into_iter().enumerate() {
+                let text = l.pick(text);
+                let w = button_width(ui, text, None);
+                if button(ui, ID.at(1 + i), r.at_left(w, 32.0), text, None, Look::Normal) { app.later(Command::Do(act)); ui.close(); }
+                r = r.cut_left(w + 8.0);
+            }
+        }
+        ui.space(12.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::jobs::ItemResult, domain::{conversion::OutputFormat, undo::Undo}};
+    use std::time::SystemTime;
+
+    fn job(op: Op, status: Status, total: usize, results: &[Result<&str, &str>]) -> Job {
+        let items: Vec<_> = results.iter().enumerate().map(|(i, r)| ItemResult { input: format!(r"D:\in\{i}.png").into(), output: r.map(PathBuf::from).map_err(String::from) }).collect();
+        let undo = items.iter().filter_map(|i| i.output.as_ref().ok().map(|o| Undo::after(Some(op), &i.input, o))).collect();
+        let mut j = Job::new(7, Work::Op { op, dest: None, suffix: String::new() }, total);
+        (j.status, j.items, j.undo, j.finished) = (status, items, undo, (!status.active()).then(SystemTime::now));
+        j
+    }
+    /// Title, detail and buttons.
+    fn both(j: &Job) -> [(String, String, Vec<&'static str>); 2] {
+        [Lang::En, Lang::Vi].map(|l| { let c = of_job(j, l); (c.title, c.detail, c.buttons.iter().map(|b| l.pick(b.0)).collect()) })
+    }
+    fn is(title: &str, detail: &str, buttons: &[&'static str]) -> (String, String, Vec<&'static str>) { (title.into(), detail.into(), buttons.to_vec()) }
+
+    #[test]
+    fn a_running_job_shows_its_file_and_can_be_cancelled() {
+        let mut j = job(Op::Convert(OutputFormat::WebP), Status::Running, 12, &[Ok("a.webp"), Ok("b.webp"), Err("x")]);
+        j.current = Some(r"D:\DSC_0419.png".into());
+        assert_eq!(both(&j), [is("Convert to WebP, 3 of 12", "DSC_0419.png", &["Cancel"]), is("Chuyển sang WebP, 3/12", "DSC_0419.png", &["Hủy"])]);
+        assert_eq!(of_job(&j, Lang::En).done, Some(0.25));
+    }
+
+    #[test]
+    fn a_result_says_what_was_done_and_offers_undo() {
+        let j = job(Op::Convert(OutputFormat::WebP), Status::Succeeded, 2, &[Ok(r"D:\a.webp"), Ok(r"D:\b.webp")]);
+        assert_eq!(both(&j), [is("Converted 2 images to WebP", "a.webp and 1 more", &["Undo", "Show"]), is("Đã chuyển 2 ảnh sang WebP", "a.webp và 1 tệp khác", &["Hoàn tác", "Hiện tệp"])]);
+        let mut j = job(Op::Zip, Status::Succeeded, 1, &[Ok("Archive.zip")]);
+        assert_eq!(both(&j)[1], is("Nén thành ZIP, xong", "Archive.zip", &["Hoàn tác", "Hiện tệp"]));
+        j.undone = true;
+        assert_eq!(both(&j)[0], is("Compress to ZIP, done", "Archive.zip", &["Show"]));
+    }
+
+    #[test]
+    fn a_failure_names_the_file_and_the_reason() {
+        let j = job(Op::Compress(70), Status::Partial, 3, &[Ok("a.png"), Err("Not enough memory for this image"), Ok("c.png")]);
+        assert_eq!(both(&j), [is("Partly done, 2 of 3", "1.png: Not enough memory for this image", &["Undo", "Show", "Details"]), is("Xong một phần, 2/3", "1.png: Không đủ bộ nhớ cho ảnh này", &["Hoàn tác", "Hiện tệp", "Chi tiết"])]);
+        let j = job(Op::Convert(OutputFormat::Png), Status::Failed, 1, &[Err("Blocked: odd bytes")]);
+        assert_eq!(both(&j)[1], is("Không chuyển đổi được", "0.png: Đã chặn: odd bytes", &["Chi tiết"]));
+        assert_eq!(both(&job(Op::Extract, Status::Failed, 1, &[Err("Not a readable zip")]))[0].0, "Extract here, failed");
+    }
+
+    #[test]
+    fn titles_read_like_a_sentence() {
+        let title = |op, l| job_title(&Work::Op { op, dest: None, suffix: String::new() }, l);
+        for (op, en, vi) in [(Op::Compress(70), "Compress, balanced", "Nén, cân bằng"), (Op::Rotate(90), "Rotate 90° right", "Xoay phải 90°"), (Op::MoveTo, "Move to", "Di chuyển tới"), (Op::StripMetadata, "Remove metadata", "Xóa metadata")] {
+            assert_eq!((title(op, Lang::En).as_str(), title(op, Lang::Vi).as_str()), (en, vi));
+        }
+    }
+}

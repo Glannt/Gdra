@@ -1,6 +1,6 @@
 //! Every control in every state on one page, for `--shot gallery`. Its upper half has the layout of "Controls, every
 //! state" in the mockup, so that the two pictures can be laid over each other.
-use super::{canvas::{Pixels, Rect}, core::{Id, Ui, UiState}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Spec, View}};
+use super::{canvas::{Pixels, Rect}, core::{Id, Ui, UiState}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::app::App;
 
 pub const SIZE: (f32, f32) = (838.0, 1392.0);
@@ -23,7 +23,7 @@ const ADD: char = '\u{E710}';
 pub struct Gallery { before: Pixels, after: Pixels, typed: String }
 
 /// As a window, for what only a real one shows: the text box on Mica.
-pub fn spec(app: &App) -> Spec { Spec { key: "gallery", size: (870.0, 700.0), min: (300.0, 200.0), saved: app.store.settings().window() } }
+pub fn spec(app: &App) -> Spec { Spec { key: "gallery", kind: Kind::Main, size: (870.0, 700.0), min: (300.0, 200.0), saved: app.store.settings().window() } }
 impl View for Gallery {
     fn title(&self, _: Lang) -> String { "Gdra gallery".into() }
     fn ui(&mut self, ui: &mut Ui, _: &mut App) {

@@ -32,6 +32,28 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Never in a loop over pixels: reading SVG and fonts, screen readers, archives. Small instead of fast keeps the exe under 18 MB.
+[profile.release.package.accesskit]
+opt-level = "s"
+[profile.release.package.accesskit_consumer]
+opt-level = "s"
+[profile.release.package.accesskit_windows]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.fontdb]
+opt-level = "s"
+[profile.release.package.harfrust]
+opt-level = "s"
+[profile.release.package.read-fonts]
+opt-level = "s"
+[profile.release.package.skrifa]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.zip]
+opt-level = "s"
+
 # Every pixel of the windows goes through these; without optimisation one paint takes 0.3 s in debug builds.
 [profile.dev.package.tiny-skia]
 opt-level = 3
@@ -61,7 +83,7 @@ opt-level = 3
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_Globalization", "Win32_System_SystemInformation", "Win32_System_Console"] }
 windows-core = "0.62" # `#[implement]` needs it by name
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_DirectWrite", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading",
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_DirectWrite", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading",
     "Wdk_System_SystemServices", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Security", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 accesskit = "0.25" # tells screen readers what is in our windows; asleep until one asks
 accesskit_windows = "0.35"

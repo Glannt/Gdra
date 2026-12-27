@@ -8,6 +8,8 @@ pub mod media;
 pub mod resident;
 pub mod security;
 #[cfg(windows)]
+mod shortcuts;
+#[cfg(windows)]
 pub mod ui;
 pub mod utils;
 #[cfg(windows)]

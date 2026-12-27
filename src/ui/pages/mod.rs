@@ -3,7 +3,7 @@ pub mod files;
 pub mod general;
 
 use super::{canvas::Rect, core::{Id, Ui}, text::{Align, Overflow, Style}, widgets::*};
-use crate::{app::App, win::keys::{self, Shortcut}};
+use crate::{app::{App, Command}, win::keys::{self, Shortcut}};
 
 /// A row with a switch for the setting `flag`. True when the user turned it.
 fn flag_row(ui: &mut Ui, id: Id, row: &Row, on: bool) -> bool {
@@ -19,15 +19,14 @@ fn button_row(ui: &mut Ui, id: Id, row: &Row, label: &str, on: bool) -> bool {
     clicked
 }
 
-/// A row with the keys of a shortcut.
-/// shortcut: the pen is disabled until step 5 of the build order brings the keyboard hook that records keys.
-fn shortcut_row(ui: &mut Ui, id: Id, row: &Row, app: &App, which: Shortcut) {
-    let caps = keys::caps(app.store.settings().get("hotkeys"), which);
-    let caps: Vec<&str> = caps.iter().flatten().map(String::as_str).collect();
+/// A row with the keys of a shortcut and a pen to change them.
+fn shortcut_row(ui: &mut Ui, id: Id, row: &Row, app: &mut App, which: Shortcut) {
+    let caps = keys::parse(app.store.settings().get("hotkeys"))[which as usize].caps();
+    let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
     let (off, edit) = (ui.lang.tr("Off", "Tắt"), ui.lang.tr("Edit shortcut", "Sửa phím tắt"));
     let w = if caps.is_empty() { ui.text.measure(off, Style::Body, f32::INFINITY).0.ceil() } else { key_caps_width(ui, &caps) };
     setting_row(ui, id, row, w + 8.0 + 32.0, &mut |ui, r: Rect| {
         if caps.is_empty() { label(ui, r.cut_right(40.0), off, Style::Body, Align::Left, Overflow::End, ui.theme.text2); } else { key_caps(ui, r, &caps); }
-        ui.enabled(false, &mut |ui| { icon_button(ui, id.at(0), r.at_right(32.0, 32.0), icon::EDIT, edit); });
+        if icon_button(ui, id.at(0), r.at_right(32.0, 32.0), icon::EDIT, edit) { app.later(Command::EditShortcut(which)); }
     });
 }

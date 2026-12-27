@@ -1,7 +1,7 @@
 //! The program that stays: one hidden window for the tray icon, for news from other threads and processes and for
 //! changes of Windows itself; it does what pages asked for (`app::Command`). Its thread owns all windows and sleeps in
 //! `GetMessageW`.
-use crate::{app::{App, Command}, security, ui::{i18n::Lang, main_window::MainWindow, window}, win::{WM_SHOW, WM_TRAY, WM_WORK, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
+use crate::{app::{App, Command}, security, shortcuts, ui::{i18n::Lang, main_window::MainWindow, window}, win::{WM_INPUT, WM_SHOW, WM_TRAY, WM_WORK, hooks::Signal, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
 use std::{cell::{Cell, RefCell}, ffi::OsString, path::PathBuf, sync::Arc};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM}, System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::{NIN_SELECT, NINF_KEY}, WindowsAndMessaging::*}}, core::{HSTRING, PCWSTR, w}};
@@ -22,6 +22,8 @@ struct Options {
     at: Option<(i32, i32)>,
     /// Debug builds: opens the gallery of controls instead.
     gallery: bool,
+    /// Debug builds: these count as selected in Explorer in an isolated run.
+    pick: Vec<PathBuf>,
 }
 
 impl Options {
@@ -36,6 +38,8 @@ impl Options {
                 Some("--at") => o.at = args.next().and_then(|v| { let v = v.into_string().ok()?; let (x, y) = v.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }),
                 #[cfg(debug_assertions)]
                 Some("--gallery") => o.gallery = true,
+                #[cfg(debug_assertions)]
+                Some("--pick") => o.pick.extend(args.next().map(PathBuf::from)),
                 _ => {} // from another version, or the "-Embedding" of COM
             }
         }
@@ -76,6 +80,7 @@ fn run(o: Options) -> windows::core::Result<()> {
     if let Some((x, y)) = o.at { move_to(&mut app, x, y); }
     window::start(app, o.at.is_some());
     if !isolated { TRAY.set(Some(Tray::new(hidden, &tip()))); }
+    shortcuts::start(hidden, o.pick);
     if o.gallery { show_gallery(); } else if !hide { show_main(None); }
     let mut m = MSG::default();
     // SAFETY: the message loop of this thread. `TranslateMessage` is for the text boxes.
@@ -118,8 +123,10 @@ fn show_gallery() {
 #[cfg(not(debug_assertions))]
 fn show_gallery() {}
 
+pub fn is_isolated() -> bool { ALONE.get() }
+
 /// Opens the main window, on `page` or where the user left it.
-fn show_main(page: Option<&str>) {
+pub fn show_main(page: Option<&str>) {
     let Some(spec) = window::app(|a| {
         if let Some(p) = page { a.store.set("page", p); }
         a.windows.starts_gdra = !ALONE.get() && system::starts_with_windows();
@@ -165,20 +172,21 @@ fn show_tray_menu(hidden: HWND, x: i32, y: i32) {
         Some(Choice::Activity) => show_main(Some("activity")),
         Some(Choice::Settings) => show_main(Some("general")),
         Some(Choice::Pause) => { let on = paused(); window::app(|a| a.set_module("wheel", on)); }
-        Some(Choice::Exit) => exit(hidden),
+        Some(Choice::Exit) if !shortcuts::ask_to_stop() => leave(),
         _ => {}
     }
 }
 
-/// shortcut: a running job is stopped without a question; the question comes with the first page that can start jobs.
-fn exit(hidden: HWND) {
+/// Ends the program.
+pub fn leave() {
     end();
-    // SAFETY: our window; `WM_DESTROY` ends the message loop.
-    unsafe { let _ = DestroyWindow(hidden); }
+    // SAFETY: ends the loop of this thread; Windows takes the hidden window with it.
+    unsafe { PostQuitMessage(0); }
 }
 
 /// Saves the windows and ends the workers, so that no temp file stays behind.
 fn end() {
+    shortcuts::stop();
     window::close_all();
     window::app(|a| a.jobs.stop());
     TRAY.set(None);
@@ -190,7 +198,7 @@ fn work() {
     for c in window::app(App::take_commands).unwrap_or_default() {
         match c {
             Command::Look => { window::refresh(); set_tip(); }
-            Command::Modules => { window::update_all(); set_tip(); }
+            Command::Modules => { window::update_all(); set_tip(); shortcuts::set_hooks(); }
             Command::StartWithWindows(on) => {
                 let done = ALONE.get() || std::env::current_exe().is_ok_and(|exe| system::start_with_windows(on, &exe));
                 if done { window::app(|a| a.windows.starts_gdra = on); }
@@ -198,9 +206,13 @@ fn work() {
             }
             Command::Open(path) => system::open(&path),
             Command::Licences => open_licences(),
+            Command::EditShortcut(which) => shortcuts::edit(which),
+            Command::Keys => shortcuts::set_hooks(),
+            Command::Do(act) => shortcuts::act(act),
+            Command::Picked(d, files) => shortcuts::picked(d, files),
         }
     }
-    if window::app(|a| !a.jobs.poll().is_empty()).unwrap_or(false) { window::update_all(); }
+    shortcuts::work();
 }
 
 fn set_tip() { let tip = tip(); TRAY.with_borrow_mut(|t| if let Some(t) = t { t.set_tip(&tip); }); }
@@ -218,6 +230,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
     match m {
         WM_WORK => work(),
         WM_SHOW => show_main(None),
+        WM_INPUT => if let Some(s) = Signal::unpack(w, l) { shortcuts::signal(s); },
+        WM_TIMER => shortcuts::timer(w.0),
         WM_TRAY => match l.0 as u32 & 0xFFFF {
             NIN_SELECT | NIN_KEYSELECT => show_main(None),
             WM_CONTEXTMENU => show_tray_menu(hwnd, w.0 as i16 as i32, (w.0 >> 16) as i16 as i32),
@@ -226,8 +240,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
         // Theme, contrast, transparency, language, wallpaper: too many names to tell apart, and it is cheap.
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => { window::refresh(); set_tip(); }
         WM_ENDSESSION if w.0 != 0 => end(),
-        // SAFETY: ends the loop of this thread.
-        WM_DESTROY => unsafe { PostQuitMessage(0) },
+
         _ if m == TASKBAR_CREATED.get() && m != 0 => TRAY.with_borrow(|t| if let Some(t) = t { t.show(); }),
         // SAFETY: the values Windows gave.
         _ => return unsafe { DefWindowProcW(hwnd, m, w, l) },

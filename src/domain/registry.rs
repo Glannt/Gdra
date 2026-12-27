@@ -80,7 +80,7 @@ impl EditParams {
     pub fn is_noop(&self) -> bool { *self == Self { quality: self.quality, ..Self::default() } }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Descriptor {
     pub id: &'static str,
     pub mode: Mode,

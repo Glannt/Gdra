@@ -1,5 +1,5 @@
 //! The main window: navigation at the left, one page at the right. To add a page, add a row to `PAGES`.
-use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{files, general}, text::{Align, Overflow, Style}, widgets::*, window::{Spec, View}};
+use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{files, general}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{App, Command, store::Notice}, domain::{modules::MODULES, registry::Text, settings::Window}};
 
 pub const KEY: &str = "main";
@@ -37,7 +37,7 @@ impl Page {
 pub struct MainWindow;
 
 impl MainWindow {
-    pub fn spec(app: &App) -> Spec { Spec { key: KEY, size: (1120.0, 700.0), min: (640.0, 480.0), saved: app.store.settings().window() } }
+    pub fn spec(app: &App) -> Spec { Spec { key: KEY, kind: Kind::Main, size: (1120.0, 700.0), min: (640.0, 480.0), saved: app.store.settings().window() } }
 }
 
 /// Below this width the navigation shows only icons.

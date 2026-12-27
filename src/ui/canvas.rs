@@ -57,6 +57,12 @@ impl Color {
         let [b, g, r] = std::array::from_fn(|i| (self.0[i] as u32 * a + below.0[i] as u32 * (255 - a) + 127) / 255);
         b << 16 | g << 8 | r
     }
+    /// `part` of `other` in it, 0 to 1. Both are solid.
+    pub fn mix(self, other: Self, part: f32) -> Self {
+        Self(std::array::from_fn(|i| (self.0[i] as f32 + (other.0[i] as f32 - self.0[i] as f32) * part).round() as u8))
+    }
+    /// The same colour, less visible.
+    pub fn fade(self, by: f32) -> Self { let [b, g, r, a] = self.0; Self([b, g, r, (a as f32 * by).round() as u8]) }
     fn paint(self) -> Paint<'static> {
         let mut p = Paint::default();
         let [b, g, r, a] = self.0;
@@ -180,6 +186,9 @@ impl<'a> Canvas<'a> {
         let scale = self.scale;
         if let Some((mut px, t)) = self.target() { px.fill_path(p, &c.paint(), FillRule::Winding, t.pre_scale(scale, scale), None); }
     }
+
+    /// Width and height of a text that may be this wide.
+    pub fn measure(&self, s: &str, style: Style, width: f32) -> (f32, f32) { self.text.measure(s, style, width) }
 
     /// Text in `r`, centred between its top and bottom.
     pub fn text(&mut self, s: &str, style: Style, r: Rect, align: Align, overflow: Overflow, c: Color) {

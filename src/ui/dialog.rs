@@ -1,0 +1,133 @@
+//! Questions in a small window of their own: a confirmation, and the recording of a shortcut.
+use super::{canvas::Rect, core::{Id, Key, Ui}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use crate::{app::{Act, App, Command}, domain::{context::FileContext, settings::{Settings, Window}}, win::keys::{self, Combo, Problem, Shortcut}};
+use std::path::{Path, PathBuf};
+
+const WIDTH: f32 = 440.0;
+const PAD: f32 = 24.0;
+const ID: Id = Id::new("dialog");
+
+fn spec(key: &'static str) -> Spec { Spec { key, kind: Kind::Dialog, size: (WIDTH, 200.0), min: (WIDTH, 0.0), saved: None } }
+
+/// A button; `main` is the one Enter presses.
+struct Choice<'a> { text: &'a str, main: bool, on: bool }
+
+/// Title, text, `content`, and the buttons at the bottom right. The answer is the button that was used.
+fn frame(ui: &mut Ui, title: &str, text: &str, buttons: &[Choice], content: &mut dyn FnMut(&mut Ui)) -> Option<usize> {
+    let t = ui.theme;
+    ui.space(12.0);
+    let used = ui.within(ui.area.inset(PAD, 0.0), &mut |ui| {
+        paragraph(ui, title, Style::Title, t.text);
+        ui.space(8.0);
+        paragraph(ui, text, Style::Body, t.text2);
+        content(ui);
+    });
+    ui.space(used + 20.0);
+    let foot = ui.row(64.0);
+    ui.divider(foot);
+    let widths: Vec<f32> = buttons.iter().map(|b| button_width(ui, b.text, None)).collect();
+    let mut rest = foot.cut_right(PAD).at_right(widths.iter().sum::<f32>() + 8.0 * (widths.len() - 1) as f32, 32.0);
+    let mut used = None;
+    for (i, b) in buttons.iter().enumerate() {
+        ui.enabled(b.on, &mut |ui| if button(ui, ID.at(i), rest.at_left(widths[i], 32.0), b.text, None, if b.main { Look::Accent } else { Look::Normal }) { used = Some(i); });
+        rest = rest.cut_left(widths[i] + 8.0);
+    }
+    used
+}
+
+/// A question before something that cannot be taken back easily. Esc answers it the safe way: nothing happens.
+pub enum Confirm {
+    Move { files: FileContext, to: PathBuf },
+    /// Title of the job, its finished and all files.
+    Stop { job: String, done: usize, all: usize },
+}
+
+impl Confirm {
+    pub const KEY: &str = "confirm";
+    pub fn spec() -> Spec { spec(Self::KEY) }
+}
+
+impl View for Confirm {
+    fn title(&self, _: Lang) -> String { "Gdra".into() }
+
+    fn ui(&mut self, ui: &mut Ui, app: &mut App) {
+        let l = ui.lang;
+        let cancel = l.tr("Cancel", "Hủy");
+        let (title, text, [yes, no], safe_first, act) = match self {
+            Self::Move { files, to } => {
+                let n = files.items.len();
+                let from = files.items[0].path.parent().unwrap_or(Path::new("")).display();
+                (format!("{} {n} {}?", l.tr("Move", "Di chuyển"), l.tr(if n == 1 { "file" } else { "files" }, "tệp")),
+                    match (l, n) {
+                        (Lang::Vi, _) => format!("Các tệp rời {from} và chuyển tới {}. Bạn có thể hoàn tác.", to.display()),
+                        (_, 1) => format!("It leaves {from} and goes to {}. You can undo this.", to.display()),
+                        _ => format!("They leave {from} and go to {}. You can undo this.", to.display()),
+                    },
+                    [l.tr("Move", "Di chuyển"), cancel], false, Act::Move { files: files.clone(), to: to.clone() })
+            }
+            Self::Stop { job, done, all } => (l.tr("Stop the running job?", "Dừng việc đang chạy?").into(),
+                format!("{job} {} {}. {}", l.tr("is at", "đang ở"), super::notice::part(*done, *all, l), l.tr("Finished files stay.", "Các tệp đã xong vẫn còn.")),
+                [l.tr("Stop and exit", "Dừng và thoát"), l.tr("Keep running", "Chạy tiếp")], true, Act::StopAndExit),
+        };
+        match frame(ui, &title, &text, &[Choice { text: yes, main: !safe_first, on: true }, Choice { text: no, main: safe_first, on: true }], &mut |_| {}) {
+            Some(0) => { app.later(Command::Do(act)); ui.close(); }
+            Some(_) => ui.close(),
+            None => if ui.take_key(Key::Escape) { ui.close(); },
+        }
+    }
+}
+
+/// Shows the keys that are pressed (they come as `App::recorded` from the hook) and saves them.
+pub struct SetShortcut { which: Shortcut, combo: Combo }
+
+impl SetShortcut {
+    pub const KEY: &str = "shortcut";
+    pub fn spec() -> Spec { spec(Self::KEY) }
+    pub fn new(which: Shortcut, app: &App) -> Self { Self { which, combo: keys::parse(app.store.settings().get("hotkeys"))[which as usize] } }
+}
+
+impl View for SetShortcut {
+    fn title(&self, _: Lang) -> String { "Gdra".into() }
+
+    fn ui(&mut self, ui: &mut Ui, app: &mut App) {
+        if let Some(c) = app.recorded.take() { self.combo = c; }
+        let (l, t) = (ui.lang, ui.theme);
+        let mut all = keys::parse(app.store.settings().get("hotkeys"));
+        let error = keys::problem(&all, self.which, self.combo).map(|p| match p {
+            Problem::NoModifier => l.tr("Add Ctrl, Alt or Win", "Thêm Ctrl, Alt hoặc Win").to_string(),
+            Problem::UsedBy(s) => format!("{}: {}", l.tr("Already used for", "Đã dùng cho"), l.pick(s.label())),
+        });
+        let button = |en, vi, main| Choice { text: l.tr(en, vi), main, on: !main || error.is_none() };
+        let buttons = [button("Save", "Lưu", true), button("Reset", "Đặt lại", false), button("Turn off", "Tắt", false), button("Cancel", "Hủy", false)];
+        let caps = self.combo.caps();
+        let used = frame(ui, l.tr("Set a shortcut", "Đặt phím tắt"), l.tr("Press the keys you want. Use Ctrl, Alt or Win.", "Nhấn tổ hợp phím bạn muốn. Cần có Ctrl, Alt hoặc Win."), &buttons, &mut |ui| {
+            ui.space(16.0);
+            ui.card(ID.at(10), &mut |ui| {
+                let r = ui.row(54.0);
+                if caps.is_empty() { return label(ui, r, l.tr("Off", "Tắt"), Style::Body, Align::Center, Overflow::End, t.text2); }
+                let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
+                let w = key_caps_width(ui, &caps);
+                key_caps(ui, Rect { x: r.x + (r.w - w) / 2.0, w, ..r }, &caps);
+            });
+            // The line is always there, so the window does not jump.
+            ui.space(8.0);
+            let r = ui.row(16.0);
+            if let Some(e) = &error { label(ui, r, e, Style::Caption, Align::Left, Overflow::End, t.danger); }
+        });
+        let mut save = None;
+        match used {
+            Some(0) => save = Some(self.combo),
+            Some(1) => self.combo = keys::parse(Settings::default().get("hotkeys"))[self.which as usize],
+            Some(2) => save = Some(Combo::OFF),
+            Some(_) => ui.close(),
+            None => if ui.take_key(Key::Escape) { ui.close(); },
+        }
+        if let Some(c) = save {
+            all[self.which as usize] = c;
+            app.store.set("hotkeys", &keys::print(&all));
+            ui.close();
+        }
+    }
+
+    fn closed(&mut self, app: &mut App, _: Window) { app.later(Command::Keys); }
+}

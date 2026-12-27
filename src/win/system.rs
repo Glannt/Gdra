@@ -3,9 +3,9 @@ use super::wide;
 use std::{path::Path, process::Command};
 use windows::{Wdk::System::SystemServices::RtlGetVersion, Win32::{
     Foundation::{ERROR_SUCCESS, LPARAM, RECT},
-    Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
+    Globalization::{GEO_LATITUDE, GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, GetSysColor, HDC, HMONITOR, MONITORINFO, SYS_COLOR_INDEX},
-    System::{Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW}, SystemInformation::OSVERSIONINFOW},
+    System::{Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW}, SystemInformation::{GetLocalTime, OSVERSIONINFOW}},
     UI::{Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW}, HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, WindowsAndMessaging::{MONITORINFOF_PRIMARY, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW}},
 }, core::{BOOL, PCWSTR, PWSTR, w}};
 
@@ -47,6 +47,20 @@ pub fn speaks_vietnamese() -> bool {
     // SAFETY: `len` is the room in `text`.
     let known = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(PWSTR(text.as_mut_ptr())), &mut len).is_ok() };
     known && String::from_utf16_lossy(&text[..2]).eq_ignore_ascii_case("vi")
+}
+
+/// Month on the clock of this PC, 1 to 12.
+pub fn month() -> u32 {
+    // SAFETY: only asks.
+    unsafe { GetLocalTime() }.wMonth as u32
+}
+
+/// The region of Windows lies south of the equator, where the seasons are the other way round.
+pub fn is_south() -> bool {
+    let mut text = [0_u16; 32];
+    // SAFETY: Windows writes no further than the buffer.
+    let n = unsafe { GetGeoInfoW(GetUserGeoID(GEOCLASS_NATION), GEO_LATITUDE, Some(&mut text), 0) };
+    String::from_utf16_lossy(&text[..(n as usize).saturating_sub(1).min(text.len())]).trim().starts_with('-')
 }
 
 // ---- monitors

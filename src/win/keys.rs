@@ -10,7 +10,7 @@ impl Shortcut {
 
     pub fn label(self) -> Text {
         match self {
-            Self::Wheel => ("Wheel for selected files", "Vòng thao tác cho tệp đang chọn"),
+            Self::Wheel => ("For selected files", "Cho tệp đang chọn"),
             Self::Clipboard => ("Save clipboard as a file", "Lưu clipboard thành tệp"),
             Self::Pause => ("Pause or resume", "Tạm dừng hoặc bật lại"),
             Self::Open => ("Open Gdra", "Mở Gdra"),

@@ -9,7 +9,7 @@ impl FileKind {
     pub const ALL: [Self; 8] = [Self::Image, Self::Pdf, Self::Archive, Self::Video, Self::Audio, Self::Document, Self::Folder, Self::Other];
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Item { pub path: PathBuf, pub name: String, pub kind: FileKind }
 
 impl Item {
@@ -19,7 +19,7 @@ impl Item {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileContext { pub items: Vec<Item> }
 
 impl FileContext {

@@ -51,6 +51,7 @@ pub enum Event {
 pub enum Ask {
     Menu { id: Id, at: Rect, items: Vec<String>, chosen: usize },
     Edit { id: Id, at: Rect, text: String },
+    Close,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -107,6 +108,8 @@ pub struct UiState {
     pub(super) typed: String,
     /// Tooltip of the node under the pointer.
     pub(super) tip: Option<(Id, Rect, String)>,
+    /// Height the view took; a dialog or notice becomes that high.
+    pub(super) height: f32,
     nodes: Vec<Node>,
     areas: Vec<Area>,
 }
@@ -244,7 +247,8 @@ impl UiState {
             let mut ui = Ui::new(env, size, self, None);
             ui.routed = routed;
             view(&mut ui);
-            let (used, nodes, areas) = (ui.used, ui.nodes, ui.areas);
+            let (used, nodes, areas, height) = (ui.used, ui.nodes, ui.areas, ui.area.y);
+            self.height = height;
             let before = std::mem::replace(&mut self.nodes, nodes);
             old.get_or_insert(before);
             self.areas = areas;
@@ -422,6 +426,9 @@ impl<'a> Ui<'a> {
     }
 
     pub fn focus(&mut self, id: Id) { self.state.focus = Some(id); }
+
+    /// Closes the window after this pass.
+    pub fn close(&mut self) { self.state.ask = Some(Ask::Close); }
 
     /// Opens a native menu beside `at` after this pass; `picked` has the answer in a later one.
     pub fn menu(&mut self, id: Id, at: Rect, items: &[&str], chosen: usize) {
