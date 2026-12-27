@@ -187,6 +187,34 @@ fn the_window_comes_back_where_it_was() {
     assert_eq!(rect(g.window()), moved, "and the size below it is kept");
 }
 
+/// The files that v0.4.1 left behind; it had Gdra start in the tray, maximized, in Vietnamese.
+#[test]
+fn the_first_start_after_v041_takes_its_settings_and_history() {
+    if !hidden("the_first_start_after_v041_takes_its_settings_and_history") { return; }
+    let dir = std::env::temp_dir().join(format!("gdra-window-v041-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ron = include_str!("fixtures/app.ron");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let job = format!("{now}\t{}", include_str!("fixtures/jobs.tsv").split_once('\t').unwrap().1);
+    std::fs::write(dir.join("app.ron"), ron).unwrap();
+    std::fs::write(dir.join("jobs.tsv"), &job).unwrap();
+    let mut g = Gdra { process: run(Path::new(env!("CARGO_BIN_EXE_gdra")), &dir, &[]), dir };
+    g.hidden();
+    g.wait_saved("theme_mode=dark");
+    assert!(find(w!("Gdra.Window")).is_none(), "it starts in the tray");
+    post(g.hidden(), WM_SHOW, 0, 0);
+    let (w, r) = (g.window(), Reader::new());
+    assert!(unsafe { IsZoomed(w) }.as_bool());
+    open_page(&r, w, "Hoạt động");
+    r.get(w, UIA_TextControlTypeId, "Ảnh xám");
+    g.wait_saved("page=activity");
+    g.again();
+    g.hidden();
+    for line in ["lang=vi", "convert_format=avif", "hotkeys=6:71;3:86;0:0;1:80", "trigger=17", "page=activity"] { g.wait_saved(line); }
+    assert_eq!(std::fs::read_to_string(g.dir.join("app.ron")).unwrap(), ron);
+    assert_eq!(std::fs::read_to_string(g.dir.join("jobs.tsv")).unwrap(), job);
+}
+
 /// Whoever checks a real window beside a working user relies on this.
 #[test]
 fn a_debug_window_opens_exactly_where_it_was_told() {

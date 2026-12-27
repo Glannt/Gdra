@@ -41,14 +41,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          $v = (Get-Item target\release\image-converter.exe).VersionInfo.ProductVersion
+          $v = (Get-Item target\release\gdra.exe).VersionInfo.ProductVersion
           if ("v$v" -ne "${{ github.ref_name }}") { throw "exe version $v does not match tag ${{ github.ref_name }}" }
 
       - name: Stage exe
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target\release\image-converter.exe out\Gdra-${{ github.ref_name }}-windows-x64.exe
+          Copy-Item target\release\gdra.exe out\Gdra-${{ github.ref_name }}-windows-x64.exe
 
       - name: Upload unsigned exe
         id: unsigned
@@ -84,7 +84,7 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          $v = (Get-Item target\release\image-converter.exe).VersionInfo.ProductVersion
+          $v = (Get-Item target\release\gdra.exe).VersionInfo.ProductVersion
           $exe = (Get-Item out\*.exe).FullName
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" "/DSourceExe=$exe" "/O$PWD\out" installer\gdra.iss
           if ($LASTEXITCODE) { throw "ISCC failed: $LASTEXITCODE" }

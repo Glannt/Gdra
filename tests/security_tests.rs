@@ -353,7 +353,7 @@ fn scanner_never_panics_on_broken_input() {
 // ---- Phase 2/3: decode sandbox and steganalysis ----
 
 fn sandboxed(deep: bool, test: Option<&'static str>) -> Options {
-    Options { sandbox: Some(PathBuf::from(env!("CARGO_BIN_EXE_image-converter"))), deep, worker_test: test,
+    Options { sandbox: Some(PathBuf::from(env!("CARGO_BIN_EXE_gdra"))), deep, worker_test: test,
         sandbox_limits: security::sandbox::Limits { memory: 256 << 20, timeout: std::time::Duration::from_secs(4) }, ..Default::default() }
 }
 

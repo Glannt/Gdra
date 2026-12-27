@@ -6,7 +6,7 @@
   #define AppVersion "0.0.0"
 #endif
 #ifndef SourceExe
-  #define SourceExe "..\target\release\image-converter.exe"
+  #define SourceExe "..\target\release\gdra.exe"
 #endif
 
 [Setup]
@@ -40,7 +40,7 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-; The running app holds this mutex (platform::first_instance): setup asks to close it first.
+; The running app holds this mutex (win::process::is_first): setup asks to close it first.
 AppMutex=Gdra.SingleInstance
 CloseApplications=yes
 OutputBaseFilename=Gdra-v{#AppVersion}-windows-x64-setup
@@ -63,7 +63,7 @@ Name: "{group}\Uninstall Gdra"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Gdra"; Filename: "{app}\Gdra.exe"; Tasks: desktopicon
 
 [Registry]
-; Same entry the app's own "Start with Windows" setting writes (platform::set_autostart).
+; Same entry the app's own "Start with Windows" setting writes (win::system).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Gdra"; ValueData: """{app}\Gdra.exe"" --minimized"; Tasks: autostart
 
 [Run]

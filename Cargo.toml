@@ -4,7 +4,6 @@ version = "0.4.0"
 edition = "2024"
 description = "Offline batch image compressor and converter"
 license = "MIT"
-default-run = "image-converter" # `gdra` takes over in step 11 of v0.5
 
 [dependencies]
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts", "raster-images"] } # app icon; SVG input (text needs fonts, embedded images)
@@ -24,6 +23,10 @@ miniz_oxide = "0.8"
 memchr = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tray-icon = "0.21"
+
+[[bin]] # shipped as Gdra.exe
+name = "gdra"
+path = "src/main.rs"
 
 [[example]] # window_tests.rs packs it where it needs an FFmpeg
 name = "fake_ffmpeg"
