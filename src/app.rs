@@ -200,8 +200,7 @@ impl ImageConverterApp {
         let (tx, generation, settings) = (self.tx.clone(), self.generation, self.state.effective_settings());
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let scratch = std::env::temp_dir().join(format!("pixelforge-preview-{}-{generation}", std::process::id()));
-            let result = preview::render(&key.0, &settings, &scratch).map_err(|e| format!("{e:#}"));
+            let result = preview::render(&key.0, &settings).map_err(|e| format!("{e:#}"));
             let _ = tx.send((generation, key, result));
             ctx.request_repaint();
         });

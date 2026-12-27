@@ -194,14 +194,16 @@ fn triage_quarantines_and_restores() {
 
 #[test]
 fn compressing_a_suspicious_file_never_copies_its_payload() {
-    use image_converter::{engine::processor, models::conversion::ConversionSettings};
+    use image_converter::{engine::pipeline, models::conversion::ConversionSettings};
     let d = workdir("cdr");
     let input = d.join("padded.png");
-    let junk: Vec<u8> = format!("<?php /* {MARK} */ ?>").bytes().cycle().take(4096).collect();
+    // Unknown data after the image: suspicious, so it is still converted (code there would be blocked).
+    let junk: Vec<u8> = MARK.bytes().cycle().take(4096).collect();
     std::fs::write(&input, [encoded(ImageFormat::Png), junk].concat()).unwrap();
-    let out = processor::convert_one(&input, &ConversionSettings { output_dir: Some(d.join("out")), ..Default::default() }).unwrap();
+    assert_eq!(security::scan(&input, &Options::default()).verdict, Verdict::Suspicious);
+    let out = pipeline::convert(&input, &ConversionSettings { output_dir: Some(d.join("out")), ..Default::default() }, None).unwrap();
     let bytes = std::fs::read(&out.output_path).unwrap();
-    assert!(memchr::memmem::find(&bytes, b"<?php").is_none(), "output must be rebuilt from pixels only");
+    assert!(memchr::memmem::find(&bytes, MARK.as_bytes()).is_none(), "output must be rebuilt from pixels only");
     assert_eq!(security::scan(&out.output_path, &Options::default()).verdict, Verdict::Clean);
 }
 

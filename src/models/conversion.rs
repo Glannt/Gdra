@@ -28,7 +28,6 @@ pub struct ConversionSettings {
     pub quality: u8,
     pub avif_speed: u8,
     pub output_dir: Option<PathBuf>,
-    pub overwrite: bool,
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
     pub compression: Compression,
@@ -37,7 +36,7 @@ pub struct ConversionSettings {
 impl Default for ConversionSettings {
     fn default() -> Self {
         Self { format: OutputFormat::Same, quality: 85, avif_speed: 6,
-            output_dir: None, overwrite: false, max_width: None, max_height: None, compression: Compression::Balanced }
+            output_dir: None, max_width: None, max_height: None, compression: Compression::Balanced }
     }
 }
 

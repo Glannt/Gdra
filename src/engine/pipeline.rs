@@ -1,0 +1,106 @@
+//! The only path from image file to image file: read once, scan, decode, edit, encode, check, write to a temp file,
+//! publish. No input is ever replaced (see `output::Replace`).
+use super::{decoder, edit, encoder};
+use crate::{domain::{output::{Replace, Temp}, registry::EditParams}, models::conversion::{Compression, ConversionSettings, OutputFormat}, security::{self, Verdict}};
+use anyhow::{bail, ensure, Context, Result};
+use image::{DynamicImage, ImageFormat};
+use std::path::{Path, PathBuf};
+
+pub struct Plan<'a> {
+    pub settings: &'a ConversionSettings,
+    /// Rotate, resize and so on; the format and quality in here are not used, `settings` has them.
+    pub edit: Option<&'a EditParams>,
+    pub dir: &'a Path,
+    /// Name of the result without extension; " (2)" is added when it is taken.
+    pub stem: &'a str,
+    /// The original bytes win when the same format came out larger (see `encode`).
+    pub keep_smaller: bool,
+    pub replace: Option<&'a Replace>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Done { pub output_path: PathBuf, pub input_bytes: u64, pub output_bytes: u64 }
+
+pub fn run(input: &Path, plan: &Plan) -> Result<Done> {
+    let source = load(input)?;
+    let input_bytes = source.bytes.len() as u64;
+    let (format, bytes) = encode(source, plan.settings, plan.edit, plan.keep_smaller)?;
+    check(&bytes, format)?;
+    std::fs::create_dir_all(plan.dir).with_context(|| format!("Cannot create {}", plan.dir.display()))?;
+    let temp = Temp::new(plan.dir)?;
+    std::fs::write(temp.path(), &bytes)?;
+    let output_path = match plan.replace {
+        Some(r) => temp.publish_replacing(plan.dir, plan.stem, format.extension(), r)?,
+        None => temp.publish(plan.dir, plan.stem, format.extension())?,
+    };
+    Ok(Done { output_path, input_bytes, output_bytes: bytes.len() as u64 })
+}
+
+/// `run` as the Images page needs it: into the chosen folder, or `converted` next to the input, under the same name.
+pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Replace>) -> Result<Done> {
+    let dir = settings.output_dir.clone().or_else(|| input.parent().map(|p| p.join("converted"))).unwrap_or_else(|| "converted".into());
+    let stem = input.file_stem().context("Input file has no file name")?.to_string_lossy();
+    run(input, &Plan { settings, edit: None, dir: &dir, stem: &stem, keep_smaller: true, replace })
+}
+
+/// An input that passed the scan, with its pixels.
+pub struct Source {
+    pub image: DynamicImage,
+    pub bytes: Vec<u8>,
+    clean: bool,
+    path: PathBuf,
+}
+
+/// The built-in scan runs on the bytes that are decoded: a file judged malicious never reaches a decoder.
+pub fn load(input: &Path) -> Result<Source> {
+    let cannot_read = || format!("Cannot read {}", input.display());
+    ensure!(std::fs::metadata(input).with_context(cannot_read)?.len() <= security::MAX_BYTES, "File too large");
+    let bytes = std::fs::read(input).with_context(cannot_read)?;
+    let report = security::scan_loaded(input, &bytes);
+    if report.verdict == Verdict::Malicious {
+        bail!("Blocked: {}", report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; "));
+    }
+    Ok(Source { image: decoder::decode_bytes(input, &bytes)?, bytes, clean: report.verdict == Verdict::Clean, path: input.to_path_buf() })
+}
+
+impl Source {
+    /// The file really holds this format, not only by its name (an SVG counts as PNG by name).
+    fn is(&self, format: OutputFormat) -> bool {
+        match image::guess_format(&self.bytes) {
+            Ok(f) => f.extensions_str().contains(&format.extension()),
+            Err(_) => self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case(format.extension())),
+        }
+    }
+}
+
+/// The finished bytes and their format. With `keep_smaller`, compressing into the same format at the same size never
+/// grows the file: the original bytes are returned instead. Only for files that scan clean, because the re-encoded
+/// output is the safe (payload-free) copy.
+pub fn encode(source: Source, settings: &ConversionSettings, edit: Option<&EditParams>, keep_smaller: bool) -> Result<(OutputFormat, Vec<u8>)> {
+    let mut settings = settings.clone();
+    if settings.format == OutputFormat::Same { settings.format = OutputFormat::of_path(&source.path); }
+    // A size target never allows an output bigger than the input.
+    if let Compression::TargetKb(kb) = settings.compression {
+        settings.compression = Compression::TargetKb(kb.min((source.bytes.len() / 1024).max(1) as u32));
+    }
+    let may_keep = keep_smaller && source.clean && edit.is_none() && source.is(settings.format);
+    let Source { mut image, bytes: original, .. } = source;
+    let size = (image.width(), image.height());
+    if let Some(p) = edit { image = edit::apply(image, p); }
+    let (max_w, max_h) = (settings.max_width.unwrap_or(u32::MAX), settings.max_height.unwrap_or(u32::MAX));
+    if image.width() > max_w || image.height() > max_h { image = image.thumbnail(max_w, max_h); }
+    let bytes = encoder::encode(&image, &settings)?;
+    let keep = may_keep && bytes.len() > original.len() && size == (image.width(), image.height());
+    Ok((settings.format, if keep { original } else { bytes }))
+}
+
+/// The result must open again before anything is published. Runs after the input pixels are freed.
+fn check(bytes: &[u8], format: OutputFormat) -> Result<()> {
+    let ok = match format {
+        OutputFormat::WebP => webp::Decoder::new(bytes).decode().is_some(),
+        OutputFormat::Avif => av1oxide::avif::parse_info(bytes).is_ok(),
+        _ => ImageFormat::from_extension(format.extension()).is_some_and(|f| image::load_from_memory_with_format(bytes, f).is_ok()),
+    };
+    ensure!(ok, "Output failed validation");
+    Ok(())
+}

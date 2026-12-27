@@ -1,7 +1,7 @@
 //! P1 exit corpus (SPEC v0.2 §4 P1): awkward images built in code (no real photos), each run through the real
 //! conversion. Every case checks the outcome and that the source file is byte-for-byte unchanged.
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use image_converter::engine::{decoder, processor};
+use image_converter::engine::{decoder, pipeline};
 use image_converter::models::conversion::{ConversionSettings, OutputFormat};
 use std::path::{Path, PathBuf};
 
@@ -31,9 +31,9 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 }
 
 /// Converts `input` to `format` in `out`, and checks the source did not change.
-fn convert(input: &Path, format: OutputFormat, out: &Path) -> anyhow::Result<processor::ConversionResult> {
+fn convert(input: &Path, format: OutputFormat, out: &Path) -> anyhow::Result<pipeline::Done> {
     let before = std::fs::read(input).unwrap();
-    let r = processor::convert_one(input, &ConversionSettings { format, output_dir: Some(out.to_path_buf()), ..Default::default() });
+    let r = pipeline::convert(input, &ConversionSettings { format, output_dir: Some(out.to_path_buf()), ..Default::default() }, None);
     assert_eq!(std::fs::read(input).unwrap(), before, "source unchanged");
     r
 }
@@ -138,5 +138,16 @@ fn sixteen_bit_and_grayscale_inputs_convert() {
             convert(src, f, &d.join("out")).unwrap_or_else(|e| panic!("{} → {f:?}: {e:#}", src.display()));
         }
     }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// By name an SVG counts as PNG, but its text must never end up in a `.png` because it is smaller than the pixels.
+#[test]
+fn svg_becomes_a_real_png() {
+    let d = dir("svg");
+    let p = d.join("icon.svg");
+    std::fs::write(&p, r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><circle cx="12" cy="6" r="5" fill="#ff0000"/></svg>"##).unwrap();
+    let r = convert(&p, OutputFormat::Png, &d.join("out")).unwrap();
+    assert_eq!(image::guess_format(&std::fs::read(&r.output_path).unwrap()).unwrap(), ImageFormat::Png);
     let _ = std::fs::remove_dir_all(d);
 }

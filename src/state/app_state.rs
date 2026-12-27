@@ -8,6 +8,8 @@ pub struct AppState {
     pub failed: usize, pub skipped: usize, pub job_total: usize,
     pub selected_index: Option<usize>, pub message: String,
     pub recursive_scan: bool,
+    /// "Replace earlier results": a result with the same name goes to the Recycle Bin. Inputs are never replaced.
+    pub replace_results: bool,
     pub resize_enabled: bool, pub resize_w: u32, pub resize_h: u32, pub target_kb: u32,
     /// Format picked on the Convert tab; restored when switching back to it.
     pub convert_format: OutputFormat,
@@ -27,7 +29,7 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self { Self { files: vec![], settings: ConversionSettings::default(), output_dir_text: String::new(),
         is_running: false, completed: 0, failed: 0, skipped: 0, job_total: 0, selected_index: None,
-        message: tr("Add images to begin", "Thêm ảnh để bắt đầu").into(), recursive_scan: true,
+        message: tr("Add images to begin", "Thêm ảnh để bắt đầu").into(), recursive_scan: true, replace_results: false,
         resize_enabled: false, resize_w: 1920, resize_h: 1080, target_kb: 200, convert_format: OutputFormat::WebP, task: None, scans: vec![],
         auto_scan: true, scan_opts: security::Options { blocklist: std::sync::Arc::new(security::load_blocklist(&security::data_dir().join("blocklist.txt"))),
             sandbox: std::env::current_exe().ok(), ..Default::default() },
@@ -123,7 +125,7 @@ impl AppState {
         self.completed=0; self.failed=0; self.skipped=0; self.job_total=paths.len();
         for f in self.files.iter_mut().filter(|f| paths.contains(&f.path)) { f.status=FileStatus::Queued; f.output_size=None; f.output_path=None; }
         let workers=std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
-        self.task=Some(worker::start(paths,self.effective_settings(),workers));
+        self.task=Some(worker::start(paths,self.effective_settings(),self.replace_results,workers));
         self.is_running=true; self.message=tr("Compression started", "Bắt đầu nén").into();
     }
     pub fn progress(&self) -> f32 { (self.completed + self.failed + self.skipped) as f32 / self.job_total.max(1) as f32 }

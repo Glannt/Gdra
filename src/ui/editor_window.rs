@@ -1,6 +1,6 @@
 //! Image editor (SPEC S04): parameters for resize, rotate, flip, grayscale and output, applied to every chosen
 //! image as a new file. Opened from Tools › Edit… on the wheel.
-use crate::{domain::{context::FileContext, registry::{Descriptor, EditParams, Op}}, models::conversion::OutputFormat, ui::{i18n::tr, icons, theme, widgets}};
+use crate::{domain::{context::FileContext, registry::{Descriptor, EditParams, Op}}, engine::edit, models::conversion::OutputFormat, ui::{i18n::tr, icons, theme, widgets}};
 use eframe::egui;
 
 /// Preview source: the first image, decoded off the UI thread and shrunk to `THUMB` px, with its real size.
@@ -50,7 +50,7 @@ impl EditorWindow {
         };
         let look = EditParams { scale_pct: 100, max_side: 0, ..self.p };
         if self.tex.as_ref().map(|t| t.0) != Some(look) {
-            let img = crate::domain::exec::edit(thumb.clone(), &look).to_rgba8();
+            let img = edit::apply(thumb.clone(), &look).to_rgba8();
             let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             self.tex = Some((look, ui.ctx().load_texture("gdra-edit-preview", color, egui::TextureOptions::LINEAR)));
         }
@@ -59,7 +59,7 @@ impl EditorWindow {
         let fit = ((rect.width() - 16.0) / size.x).min((rect.height() - 30.0) / size.y);
         let shown = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 7.0), size * fit);
         painter.image(tex.id(), shown, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-        let (ow, oh) = crate::domain::exec::edit_size(*w, *h, &self.p);
+        let (ow, oh) = edit::size(*w, *h, &self.p);
         painter.text(rect.center_bottom() - egui::vec2(0.0, 5.0), egui::Align2::CENTER_BOTTOM, format!("{w} × {h}  →  {ow} × {oh} px"), egui::FontId::proportional(11.5), theme::fg_muted());
     }
 

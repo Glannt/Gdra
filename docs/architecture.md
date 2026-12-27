@@ -6,7 +6,7 @@ UI (eframe/egui)
        ├── models: ImageFile + ConversionSettings
        └── engine
             ├── decoder: ImageReader -> DynamicImage
-            ├── processor: resize -> output path -> encoder
+            ├── pipeline: scan -> decode -> edit/resize -> encoder -> check -> temp file -> publish
             ├── encoder: libwebp wrapper / image AVIF encoder
             └── worker: bounded Rayon pool + mpsc progress events
 ```
@@ -18,7 +18,7 @@ UI (eframe/egui)
 | 02 | JPG/JPEG/PNG detection, fast header dimension read, full decode, decode error propagation |
 | 03 | WebP lossy quality encoder via `webp` crate (`img` feature) |
 | 04 | AVIF encoder via `image::codecs::avif::AvifEncoder` |
-| 05 | Multi-file queue, recursive directory scan, duplicate input filtering, output path, overwrite guard |
+| 05 | Multi-file queue, recursive directory scan, duplicate input filtering, output path, inputs are never replaced |
 | 06 | Rayon thread pool capped at 8 workers, background execution, progress events, cooperative cancellation |
 | 07 | Settings panel, dimensions, cached thumbnail preview, per-file state, progress bar, output sizes and errors |
 

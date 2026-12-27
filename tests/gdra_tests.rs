@@ -114,6 +114,23 @@ fn malicious_input_is_never_processed() {
     let id = jobs.submit(op("convert.image.jpg"), &FileContext::new([p.clone()]), None, String::new());
     assert_eq!(wait(&mut jobs, id), Status::Failed);
     assert!(!d.join("cat.jpg").exists());
+    // The Images page goes through the same check, also when "scan on add" is off.
+    use image_converter::{engine::pipeline, models::conversion::ConversionSettings};
+    let e = pipeline::convert(&p, &ConversionSettings::default(), None).unwrap_err();
+    assert!(e.to_string().starts_with("Blocked: "), "{e}");
+}
+
+#[test]
+fn every_image_format_works_from_the_wheel() {
+    let d = dir("formats");
+    png(&d.join("a.png"));
+    image::open(d.join("a.png")).unwrap().save(d.join("b.jpg")).unwrap();
+    let mut jobs = Jobs::new(Arc::new(|| {}));
+    for o in registry::all().into_iter().filter(|o| matches!(o.op, registry::Op::Convert(_))) {
+        let id = jobs.submit(o, &FileContext::new([d.join("b.jpg")]), None, String::new());
+        let status = wait(&mut jobs, id);
+        assert_eq!(status, Status::Succeeded, "{}: {:?}", o.id, jobs.list.last().unwrap().items);
+    }
 }
 
 #[test]

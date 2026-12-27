@@ -1,7 +1,7 @@
 use anyhow::Result;
 use image::RgbaImage;
 use std::path::Path;
-use crate::{engine::{decoder, processor}, models::conversion::ConversionSettings};
+use crate::{engine::{decoder, pipeline}, models::conversion::ConversionSettings};
 
 /// Longest side of the images handed to the UI; keeps GPU textures small.
 pub const MAX_SIDE: u32 = 1400;
@@ -16,31 +16,28 @@ pub struct PreviewOutput {
     pub output_size: (u32, u32),
 }
 
-/// Runs the real conversion pipeline into `scratch` so size and quality match what "Compress" will produce.
-pub fn render(input: &Path, settings: &ConversionSettings, scratch: &Path) -> Result<PreviewOutput> {
-    // shortcut: the input is decoded twice (here and in convert_one); fine for one selected image.
-    let original = decoder::decode(input)?;
-    let mut s = settings.clone();
-    s.output_dir = Some(scratch.to_path_buf());
-    s.overwrite = true;
-    let result = processor::convert_one(input, &s);
-    let compressed = result.as_ref().ok().and_then(|r| decoder::decode(&r.output_path).ok());
-    let _ = std::fs::remove_dir_all(scratch);
-    let result = result?;
-    let (w, h) = (original.width(), original.height());
+/// Runs the real conversion pipeline up to the finished bytes, so size and quality match what "Compress" will
+/// produce. Writes nothing.
+pub fn render(input: &Path, settings: &ConversionSettings) -> Result<PreviewOutput> {
+    let source = pipeline::load(input)?;
+    let (w, h) = (source.image.width(), source.image.height());
+    let original = source.image.thumbnail(MAX_SIDE, MAX_SIDE).to_rgba8();
+    let input_bytes = source.bytes.len() as u64;
+    let (format, bytes) = pipeline::encode(source, settings, None, true)?;
+    let compressed = decoder::decode_bytes(&Path::new("preview").with_extension(format.extension()), &bytes).ok();
     let output_size = compressed.as_ref().map(|c| (c.width(), c.height()))
         .unwrap_or_else(|| fit_within(w, h, settings.max_width, settings.max_height));
     Ok(PreviewOutput {
-        original: original.thumbnail(MAX_SIDE, MAX_SIDE).to_rgba8(),
+        original,
         compressed: compressed.map(|c| c.thumbnail(MAX_SIDE, MAX_SIDE).to_rgba8()),
-        input_bytes: result.input_bytes,
-        output_bytes: result.output_bytes,
+        input_bytes,
+        output_bytes: bytes.len() as u64,
         original_size: (w, h),
         output_size,
     })
 }
 
-/// Size after `processor`'s optional downscale (aspect ratio kept, never upscaled).
+/// Size after `pipeline`'s optional downscale (aspect ratio kept, never upscaled).
 pub fn fit_within(w: u32, h: u32, max_w: Option<u32>, max_h: Option<u32>) -> (u32, u32) {
     let (mw, mh) = (max_w.unwrap_or(u32::MAX), max_h.unwrap_or(u32::MAX));
     if w <= mw && h <= mh { return (w, h); }

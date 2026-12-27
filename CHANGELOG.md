@@ -4,6 +4,21 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
+## Unreleased
+
+### Fixed
+- An image could be overwritten by its own result: with "Overwrite existing files" on, the output folder set to the image's folder and the format kept. No input of a job is ever replaced now, whatever the settings and however its path is written.
+- Two dangerous files with the same content, quarantined in the same second, got the same name and one was lost. Every file now has its own name, and restore never replaces a file.
+- Two images that differ only in extension (`a.png`, `a.jpg`), or in the part after a dot (`b.v1.png`, `b.v2.png`), no longer end up in one output file.
+- SVG to PNG could save the SVG text under a `.png` name when it was smaller.
+- Convert to TGA from the wheel failed with "Output failed validation".
+
+### Changed
+- "Overwrite existing files" is now "Replace earlier results": the old result goes to the Recycle Bin. Where there is none (USB stick, network drive), the new one gets " (2)".
+- An existing output is no longer an error: the new file gets " (2)".
+- Compress and Convert check every image before decoding, also with scan on add off. A dangerous file is reported as "Blocked".
+- The preview decodes the original once and writes no temp files; the target size needs about a third fewer encodes.
+
 ## v0.4.0
 
 ### Added

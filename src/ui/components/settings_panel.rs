@@ -136,7 +136,8 @@ fn advanced(ui: &mut egui::Ui, state: &mut AppState) {
             if let Some(p) = rfd::FileDialog::new().set_title(tr("Choose output folder", "Chọn thư mục đầu ra")).pick_folder() { state.output_dir_text = p.display().to_string(); }
         }
     });
-    ui.checkbox(&mut state.settings.overwrite, tr("Overwrite existing files", "Ghi đè file đã có"));
+    ui.checkbox(&mut state.replace_results, tr("Replace earlier results", "Thay kết quả cũ"))
+        .on_hover_text(tr("The old file goes to the Recycle Bin. Your originals are never replaced.", "File cũ vào Thùng rác. Ảnh gốc không bao giờ bị thay."));
     ui.checkbox(&mut state.recursive_scan, tr("Scan subfolders when adding a folder", "Quét cả thư mục con khi thêm thư mục"));
     ui.label(theme::muted(tr("Metadata (EXIF) is not copied.", "Metadata (EXIF) không được giữ lại."), 11.0));
 }

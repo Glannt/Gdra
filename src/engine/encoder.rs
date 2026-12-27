@@ -1,30 +1,44 @@
 use anyhow::{Context, Result};
 use image::{codecs::png::{CompressionType, FilterType, PngEncoder}, DynamicImage, ImageEncoder, ImageFormat};
-use std::path::Path;
 use crate::models::conversion::{Compression, ConversionSettings, OutputFormat};
 
-pub fn encode(image: &DynamicImage, output: &Path, settings: &ConversionSettings) -> Result<()> {
-    if let Some(parent) = output.parent() { std::fs::create_dir_all(parent)?; }
-    let bytes = match settings.compression {
-        Compression::TargetKb(kb) => fit_target(image, settings, kb as usize * 1024)?,
-        _ => encode_bytes(image, settings, settings.quality)?,
-    };
-    std::fs::write(output, &bytes).with_context(|| format!("Cannot write {}", output.display()))
+pub fn encode(image: &DynamicImage, settings: &ConversionSettings) -> Result<Vec<u8>> {
+    match settings.compression {
+        // Lossless formats ignore quality: one encode is the answer.
+        Compression::TargetKb(kb) if settings.format.lossy() => fit_target(kb as usize * 1024, |q| encode_bytes(image, settings, q)),
+        _ => encode_bytes(image, settings, settings.quality),
+    }
 }
 
-/// Binary search for the highest quality whose output is at most `limit` bytes.
-fn fit_target(image: &DynamicImage, settings: &ConversionSettings, limit: usize) -> Result<Vec<u8>> {
-    // Lossless formats ignore quality: one encode is the answer.
-    if !settings.format.lossy() { return encode_bytes(image, settings, 100); }
-    let (mut lo, mut hi) = (1u8, 100u8);
-    let mut best = encode_bytes(image, settings, 1)?;
-    if best.len() > limit { return Ok(best); }
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let bytes = encode_bytes(image, settings, mid)?;
-        if bytes.len() <= limit { best = bytes; lo = mid; } else { hi = mid - 1; }
+/// The output of the highest quality that is at most `limit` bytes (of quality 1 when none is). File size grows
+/// about exponentially with quality, so each guess lies on a straight line through log(size) of the nearest known
+/// qualities; when that did not halve the range, the next guess does. A result within 1 % of the limit is taken:
+/// that is at most one step of quality away.
+fn fit_target(limit: usize, mut encode: impl FnMut(u8) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    /// Typical growth of log(size) per step of quality, used until both sides are known.
+    const SLOPE: f64 = 0.035;
+    let log = |n: usize| (n.max(1) as f64).ln();
+    let goal = log(limit);
+    // `lo` fits, `hi` does not: (quality, log(size)), the size unknown (None) for the ends nobody encoded.
+    let (mut lo, mut hi) = ((0.0, None), (101.0, None));
+    let (mut q, mut last_range) = (75.0, f64::INFINITY);
+    let mut best = None;
+    loop {
+        let bytes = encode(q as u8)?;
+        let (fits, size) = (bytes.len() <= limit, bytes.len());
+        if fits { lo = (q, Some(log(size))); } else { hi = (q, Some(log(size))); }
+        if fits || q == 1.0 { best = Some(bytes); }
+        let range = hi.0 - lo.0;
+        if let Some(best) = best.take_if(|_| range <= 1.0 || fits && size >= limit - limit / 100) { return Ok(best); }
+        let guess = match (lo.1, hi.1) {
+            _ if range > last_range / 2.0 => (lo.0 + hi.0) / 2.0,
+            (Some(l), Some(h)) => lo.0 + (goal - l) / (h - l) * range,
+            (Some(l), None) => lo.0 + (goal - l) / SLOPE,
+            (None, h) => hi.0 - (h.unwrap_or(goal) - goal) / SLOPE,
+        };
+        last_range = range;
+        q = guess.round().clamp(lo.0 + 1.0, hi.0 - 1.0);
     }
-    Ok(best)
 }
 
 pub fn encode_bytes(image: &DynamicImage, settings: &ConversionSettings, quality: u8) -> Result<Vec<u8>> {
@@ -98,8 +112,31 @@ fn on_white(image: &DynamicImage) -> image::RgbImage {
 }
 
 #[cfg(test)]
-mod jpeg_tests {
+mod tests {
     use super::*;
+
+    /// The quality found by trying every one, or one step less, in fewer encodes than the 8 of a binary search.
+    #[test]
+    fn target_size_finds_the_best_quality_quickly() {
+        let img = DynamicImage::ImageRgb8(image::RgbImage::from_fn(320, 240, |x, y| image::Rgb([(x * y / 40) as u8, (x + y) as u8, ((x / 9 * 6) ^ (y / 7 * 9)) as u8])));
+        let (mut total, mut cases) = (0, 0);
+        for format in [OutputFormat::WebP, OutputFormat::Jpeg] {
+            let s = ConversionSettings { format, ..Default::default() };
+            let all: Vec<Vec<u8>> = (1..=100).map(|q| encode_bytes(&img, &s, q).unwrap()).collect();
+            let limits = (0..100).step_by(3).flat_map(|i| [all[i].len() - 1, all[i].len() + 20]).chain([10, all[99].len() * 2]);
+            for limit in limits {
+                let mut calls = 0;
+                let out = fit_target(limit, |q| { calls += 1; Ok(all[q as usize - 1].clone()) }).unwrap();
+                let best = all.iter().rposition(|b| b.len() <= limit).unwrap_or(0);
+                assert!(out.len() <= limit || out == all[0], "{format:?} over {limit}");
+                assert!(out.len() >= all[best.saturating_sub(1)].len().min(all[best].len()), "{format:?} under {limit}: {} bytes, quality {} has {}", out.len(), best + 1, all[best].len());
+                assert!(calls <= 10, "{format:?} under {limit}: {calls} encodes");
+                total += calls;
+                cases += 1;
+            }
+        }
+        assert!(total <= cases * 6, "{total} encodes for {cases} limits");
+    }
 
     #[test]
     fn transparent_becomes_white_in_jpeg() {
