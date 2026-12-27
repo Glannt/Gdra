@@ -104,7 +104,7 @@ accesskit_windows = "0.35"
 
 [dev-dependencies]
 # The window tests start Gdra on a desktop of its own, which nobody sees.
-windows = { version = "0.62", features = ["Win32_System_StationsAndDesktops", "Win32_System_Diagnostics_ToolHelp"] }
+windows = { version = "0.62", features = ["Win32_System_Com_Marshal", "Win32_System_StationsAndDesktops", "Win32_System_Diagnostics_ToolHelp"] }
 
 [build-dependencies]
 miniz_oxide = "0.8" # deflates THIRD-PARTY-LICENSES.txt into the exe

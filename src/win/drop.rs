@@ -34,7 +34,8 @@ impl Drop for Accept {
     fn drop(&mut self) { unsafe { let _ = RevokeDragDrop(self.0); OleUninitialize(); } }
 }
 
-#[implement(IDropTarget)]
+// Not agile: COM would call an agile object on the thread of the caller, and these events belong to that of the window.
+#[implement(IDropTarget, Agile = false)]
 struct Target(Events);
 
 impl Target_Impl {
@@ -68,8 +69,9 @@ impl IDropTarget_Impl for Target_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use windows::{Win32::{System::Ole::DROPEFFECT_MOVE, UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName}}, core::HSTRING};
+    use std::{cell::RefCell, sync::Mutex, thread::ThreadId};
+    use windows::{Win32::{Foundation::{HGLOBAL, LPARAM, WPARAM}, System::{Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IStream, MSHCTX_INPROC, MSHCTX_LOCAL, MSHLFLAGS_NORMAL, STREAM_SEEK_SET, Marshal::{CoMarshalInterface, CoUnmarshalInterface}, StructuredStorage::CreateStreamOnHGlobal}, Ole::DROPEFFECT_MOVE, Threading::GetCurrentThreadId},
+        UI::{Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName}, WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, WM_QUIT}}}, core::{HSTRING, Interface}};
 
     thread_local! { static SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
     fn seen(what: String) { SEEN.with_borrow_mut(|s| s.push(what)); }
@@ -101,5 +103,36 @@ mod tests {
         std::fs::remove_file(file).unwrap();
         assert_eq!(effects, [DROPEFFECT_COPY, DROPEFFECT_NONE, DROPEFFECT_NONE]);
         assert_eq!(SEEN.take(), ["enter 1", "drop png", "enter 1", "leave", "enter 1", "drop png"]);
+    }
+
+    /// COM brings a call from another apartment to the thread of the window, whose state the events use.
+    #[test]
+    fn a_call_from_another_thread_arrives_on_the_thread_of_the_window() {
+        static CALLED_ON: Mutex<Option<ThreadId>> = Mutex::new(None);
+        for context in [MSHCTX_INPROC, MSHCTX_LOCAL] { // for a thread of this process, and as Explorer gets it
+            let events = Events { enter: |_| (), over: |_| false, leave: || *CALLED_ON.lock().unwrap() = Some(std::thread::current().id()), dropped: |_| () };
+            let called = unsafe {
+                OleInitialize(None).unwrap();
+                let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).unwrap();
+                CoMarshalInterface(&stream, &IDropTarget::IID, &IDropTarget::from(Target(events)), context.0 as u32, None, MSHLFLAGS_NORMAL.0 as u32).unwrap();
+                stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
+                let (stream, us) = (stream.into_raw() as usize, GetCurrentThreadId());
+                let caller = std::thread::spawn(move || {
+                    CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+                    let stream = IStream::from_raw(stream as _); // a stream on memory works on every thread
+                    let called = CoUnmarshalInterface::<_, IDropTarget>(&stream).and_then(|t| t.DragLeave());
+                    drop(stream);
+                    CoUninitialize();
+                    let _ = PostThreadMessageW(us, WM_QUIT, WPARAM(0), LPARAM(0));
+                    called
+                });
+                let mut m = MSG::default();
+                while GetMessageW(&mut m, None, 0, 0).as_bool() { DispatchMessageW(&m); }
+                OleUninitialize();
+                caller.join().unwrap()
+            };
+            called.unwrap();
+            assert_eq!(CALLED_ON.lock().unwrap().take(), Some(std::thread::current().id()), "{context:?}");
+        }
     }
 }
