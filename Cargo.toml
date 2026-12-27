@@ -22,7 +22,7 @@ sha2 = "0.10"
 crc32fast = "1.5"
 miniz_oxide = "0.8"
 memchr = "2"
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tray-icon = "0.21"
 
 
@@ -52,6 +52,16 @@ opt-level = "s"
 [profile.release.package.roxmltree]
 opt-level = "s"
 [profile.release.package.zip]
+opt-level = "s"
+[profile.release.package.kurbo]
+opt-level = "s"
+[profile.release.package.svgtypes]
+opt-level = "s"
+[profile.release.package.simplecss]
+opt-level = "s"
+[profile.release.package.moxcms]
+opt-level = "s"
+[profile.release.package.pxfm]
 opt-level = "s"
 
 # Every pixel of the windows goes through these; without optimisation one paint takes 0.3 s in debug builds.
