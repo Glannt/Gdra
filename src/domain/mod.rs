@@ -9,4 +9,5 @@ pub mod output;
 pub mod preset;
 pub mod reason;
 pub mod registry;
+pub mod settings;
 pub mod undo;

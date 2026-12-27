@@ -3,7 +3,8 @@
 ```text
 UI (eframe/egui)
   └── AppState
-       ├── models: ImageFile + ConversionSettings
+       ├── domain: formats, presets, operations (registry), modules, settings, failure reasons; no UI
+       ├── app: settings.txt, import of the v0.4.0 app.ron, job history (not used by the egui UI yet)
        └── engine
             ├── decoder: ImageReader -> DynamicImage
             ├── pipeline: scan -> decode -> edit/resize -> encoder -> check -> temp file -> publish
@@ -37,4 +38,4 @@ UI (eframe/egui)
 - Output defaults to a `converted` folder beside each input file. A selected output folder receives all results directly.
 - The current implementation does not preserve EXIF/ICC metadata. Decoding and re-encoding writes pixel data only.
 - Resize values are maximum dimensions and preserve aspect ratio.
-- A shared output folder can have filename collisions when source folders contain files with the same basename. Use separate output folders or distinct source filenames for now.
+- Files with the same name in a shared output folder get " (2)", " (3)" and so on.

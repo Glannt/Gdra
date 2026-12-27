@@ -11,29 +11,23 @@ impl Preset {
 
     /// One line: `name|mode|quality|w|h` (mode: b, s or a size in KB; w = h = 0 means no resize).
     fn line(&self) -> String {
-        let mode = match self.compression { Compression::Balanced => "b".to_string(), Compression::Smallest => "s".into(), Compression::TargetKb(kb) => kb.to_string() };
         let (w, h) = self.resize.unwrap_or((0, 0));
-        format!("{}|{mode}|{}|{w}|{h}", self.name, self.quality)
+        format!("{}|{}|{}|{w}|{h}", self.name, self.compression.code(), self.quality)
     }
 
     fn parse(line: &str) -> Option<Self> {
         let f: Vec<&str> = line.split('|').collect();
         let [name, mode, q, w, h] = f[..] else { return None };
-        let compression = match mode { "b" => Compression::Balanced, "s" => Compression::Smallest, kb => Compression::TargetKb(kb.parse().ok().filter(|k| *k >= 5)?) };
+        let compression = Compression::from_code(mode)?;
         let (w, h): (u32, u32) = (w.parse().ok()?, h.parse().ok()?);
         Some(Self { name: name.to_string(), compression, quality: q.parse().ok().filter(|q| (1..=100).contains(q))?,
             resize: (w > 0 && h > 0).then_some((w, h)) }).filter(|p| !p.name.is_empty())
     }
 }
 
-/// Built-in presets, shown when the user has saved none.
-pub fn defaults() -> Vec<Preset> {
-    vec![
-        Preset { name: "Web".into(), compression: Compression::Balanced, quality: 80, resize: Some((1920, 1920)) },
-        Preset { name: "Email".into(), compression: Compression::TargetKb(300), quality: 75, resize: Some((1280, 1280)) },
-        Preset { name: "Archive".into(), compression: Compression::Smallest, quality: 92, resize: None },
-    ]
-}
+/// Built-in presets, shown until the user has saved a list.
+pub const DEFAULTS: &str = "Web|b|80|1920|1920\nEmail|300|75|1280|1280\nArchive|s|92|0|0";
+pub fn defaults() -> Vec<Preset> { load(DEFAULTS) }
 
 pub fn save(list: &[Preset]) -> String { list.iter().map(Preset::line).collect::<Vec<_>>().join("\n") }
 
@@ -47,6 +41,7 @@ mod tests {
     #[test]
     fn round_trip_and_bad_lines() {
         let list = defaults();
+        assert_eq!((list.len(), &list[1].compression, list[1].resize), (3, &Compression::TargetKb(300), Some((1280, 1280))));
         assert_eq!(load(&save(&list)), list);
         assert!(load("x|b|0|0|0\n|b|80|0|0\nonly|two\nok|z|80|0|0").is_empty(), "quality 0, empty name, short line, bad mode");
     }

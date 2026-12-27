@@ -1,6 +1,6 @@
 // Release builds are GUI apps: no console window. Debug builds keep one for eprintln! output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod app;
+mod egui_app;
 mod platform;
 mod state;
 mod ui;
@@ -35,7 +35,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Gdra", // stable app id: window state lives in %APPDATA%/Gdra
         options,
-        Box::new(|cc| Ok(Box::new(app::ImageConverterApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(egui_app::ImageConverterApp::new(cc)))),
     )
 }
 

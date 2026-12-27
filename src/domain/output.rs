@@ -119,14 +119,26 @@ pub fn publish_free(from: &Path, dir: &Path, stem: &str, ext: &str) -> io::Resul
 
 #[cfg(windows)]
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH};
-    let w = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
     // No MOVEFILE_REPLACE_EXISTING: fails with ERROR_ALREADY_EXISTS / ERROR_FILE_EXISTS (→ AlreadyExists).
     // COPY_ALLOWED lets "move to" cross volumes; temp files are always on the same volume.
-    let ok = unsafe { MoveFileExW(w(from).as_ptr(), w(to).as_ptr(), MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED) };
+    move_file(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_COPY_ALLOWED)
+}
+
+/// For Gdra's own data files: `to` is replaced in one step.
+#[cfg(windows)]
+pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> { move_file(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING) }
+
+#[cfg(windows)]
+fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let w = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let ok = unsafe { MoveFileExW(w(from).as_ptr(), w(to).as_ptr(), MOVEFILE_WRITE_THROUGH | flags) };
     if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
+
+#[cfg(not(windows))]
+pub fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> { std::fs::rename(from, to) }
 
 #[cfg(not(windows))]
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {

@@ -51,6 +51,14 @@ pub enum Compression {
     TargetKb(u32),
 }
 
+impl Compression {
+    /// As stored in settings and presets: `b`, `s`, or a size in KB.
+    pub fn code(self) -> String { match self { Self::Balanced => "b".into(), Self::Smallest => "s".into(), Self::TargetKb(kb) => kb.to_string() } }
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code { "b" => Some(Self::Balanced), "s" => Some(Self::Smallest), kb => kb.parse().ok().filter(|k| *k >= 5).map(Self::TargetKb) }
+    }
+}
+
 /// Extensions of the images Gdra opens.
 pub const SUPPORTED_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "avif", "bmp", "tif", "tiff", "gif", "ico", "tga", "qoi", "svg"];
 
