@@ -12,6 +12,7 @@ Gdra uses semantic versioning while it is 0.x:
 - Two images that differ only in extension (`a.png`, `a.jpg`), or in the part after a dot (`b.v1.png`, `b.v2.png`), no longer end up in one output file.
 - SVG to PNG could save the SVG text under a `.png` name when it was smaller.
 - Convert to TGA from the wheel failed with "Output failed validation".
+- Cancelling an audio conversion could leave a `.gdra-*.tmp` file behind when ffmpeg on `PATH` is a Chocolatey or Scoop shim.
 
 ### Changed
 - "Overwrite existing files" is now "Replace earlier results": the old result goes to the Recycle Bin. Where there is none (USB stick, network drive), the new one gets " (2)".
