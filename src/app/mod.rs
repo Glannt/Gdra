@@ -21,7 +21,10 @@ pub enum Command {
     StartWithWindows(bool),
     Open(PathBuf),
     Licences,
-    EditShortcut(Shortcut),
+    /// `None`: the wheel key of a drag.
+    EditShortcut(Option<Shortcut>),
+    /// Asks before the history is cleared.
+    ClearHistory,
     /// The shortcuts or the wheel key changed, or their dialog was opened or closed.
     Keys,
     /// The user chose this in a notice or a dialog.
@@ -34,6 +37,9 @@ pub enum Command {
 pub enum Act {
     Undo(u64),
     Cancel(u64),
+    /// Runs the failed files again.
+    Retry(u64),
+    ClearHistory,
     Reveal(PathBuf),
     /// Shows the page Activity.
     Details,
@@ -41,6 +47,9 @@ pub enum Act {
     Move { files: FileContext, to: PathBuf },
     StopAndExit,
 }
+
+/// Seconds since 1970.
+pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 /// What Windows is set to, as far as pages show it.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -63,8 +72,7 @@ impl App {
     /// other threads, when `take_commands` or `jobs.poll` has something.
     pub fn open(dir: &Path, exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let store = Store::open(dir);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now);
+        let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now());
         Self { store, jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, commands: Vec::new(), notify }
     }
 
@@ -76,6 +84,12 @@ impl App {
     pub fn set_flag(&mut self, name: &str, on: bool) { self.store.set(name, if on { "1" } else { "0" }); }
     pub fn module_on(&self, id: &str) -> bool { self.store.settings().module_on(id) }
     pub fn set_module(&mut self, id: &str, on: bool) { self.set_flag(&format!("module.{id}"), on); self.later(Command::Modules); }
+
+    /// Keeps the history for so many days from now on. Anything that is no such number changes nothing.
+    pub fn set_history_days(&mut self, days: &str) {
+        self.store.set("history_days", days.trim());
+        self.jobs.history.prune(self.store.settings().int("history_days"), now());
+    }
 
     /// Starts an operation of the wheel or the Explorer menu that runs as a job. `dest`: the folder for Copy to and Move
     /// to. `vietnamese`: the UI language, for the names of the results. The error says why it does not fit these files.

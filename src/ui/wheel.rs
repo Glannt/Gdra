@@ -97,7 +97,11 @@ impl Config {
 
 /// `hidden` and `order` are lists of ids with commas. What the user never moved comes after, as in the registry.
 fn chosen(ops: impl Iterator<Item = Descriptor>, hidden: &str, order: &str) -> Vec<Descriptor> {
-    let mut ops: Vec<Descriptor> = ops.filter(|d| !hidden.split(',').any(|h| h == d.id)).collect();
+    ordered(ops.filter(|d| !hidden.split(',').any(|h| h == d.id)), order)
+}
+
+pub fn ordered(ops: impl Iterator<Item = Descriptor>, order: &str) -> Vec<Descriptor> {
+    let mut ops: Vec<Descriptor> = ops.collect();
     ops.sort_by_key(|d| order.split(',').position(|o| o == d.id).unwrap_or(usize::MAX));
     ops
 }

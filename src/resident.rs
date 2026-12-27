@@ -132,7 +132,7 @@ pub fn show_main(page: Option<&str>) {
         a.windows.starts_gdra = !ALONE.get() && system::starts_with_windows();
         MainWindow::spec(a)
     }) else { return };
-    let _ = window::open(spec, Box::new(MainWindow));
+    let _ = window::open(spec, Box::new(MainWindow::default()));
     if page.is_some() { window::update_all(); }
 }
 
@@ -207,6 +207,7 @@ fn work() {
             Command::Open(path) => system::open(&path),
             Command::Licences => open_licences(),
             Command::EditShortcut(which) => shortcuts::edit(which),
+            Command::ClearHistory => shortcuts::ask_to_clear(),
             Command::Keys => shortcuts::set_hooks(),
             Command::Do(act) => shortcuts::act(act),
             Command::Picked(d, files) => shortcuts::picked(d, files),

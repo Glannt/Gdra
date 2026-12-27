@@ -1,7 +1,7 @@
-//! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200]`: draws a view
+//! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200] [--pointer 700,400]`: draws a view
 //! into a picture without making a window, and prints how long painting took and what memory the process holds.
 use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, SetShortcut}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
-use crate::{app::{App, jobs::{ItemResult, Job, Status, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::Work, win::keys::{Combo, Shortcut}};
+use crate::{app::{App, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::Work, media::audio::AudioFormat, win::keys::{Combo, Shortcut}};
 use std::{ffi::OsString, path::Path, sync::Arc, time::{Duration, Instant, SystemTime}};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::{CreateCompatibleDC, DeleteDC}, System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetCurrentProcess}};
 
@@ -27,8 +27,36 @@ fn scene(name: &str, dir: &Path) -> Scene {
     let mut app = App::open(dir, Default::default(), Arc::new(|| {}));
     app.windows.transparency = true;
     if let Some((mut view, size)) = small(name, &mut app) { return (Box::new(move |ui| view.ui(ui, &mut app)), size); }
-    app.store.set("page", name);
-    (Box::new(move |ui| MainWindow.ui(ui, &mut app)), MAIN)
+    app.store.set("page", name.split('-').next().unwrap_or(name));
+    if name == "activity-jobs" { jobs(&mut app); }
+    let mut main = MainWindow::default();
+    (Box::new(move |ui| main.ui(ui, &mut app)), MAIN)
+}
+
+/// One job of each kind, as in the mockup and some more.
+fn jobs(app: &mut App) {
+    let item = |i: usize, output: Result<&str, &str>| ItemResult { input: format!(r"D:\Ảnh\scan_{i:02}.png").into(), output: output.map(Into::into).map_err(Into::into) };
+    let mut add = |id: u64, op: Op, status: Status, total: usize, fails: &[&str], ago: u64| {
+        let mut j = Job::new(id, Work::Op { op, dest: None, suffix: String::new() }, total);
+        let done = match status { Status::Queued => 0, Status::Running => 3, _ => total };
+        j.items = (0..done).map(|i| item(i + 4, fails.get(i).map_or(Ok(r"D:\Ảnh\a.png"), |e| Err(e)))).collect();
+        j.status = status;
+        if !status.active() {
+            j.finished = Some(SystemTime::now() - Duration::from_secs(ago));
+            j.undo = j.items.iter().filter_map(|i| Some(Undo::after(Some(op), &i.input, i.output.as_ref().ok()?))).collect();
+            let _ = app.jobs.history.append(id, crate::app::now() - ago, j.work.id(), status, total, &j.items);
+        }
+        app.jobs.list.push(j);
+    };
+    let (memory, changed) = ("Not enough memory for this image", "File changed or missing since it was picked");
+    add(1, Op::Zip, Status::Succeeded, 1, &[], 200_000);
+    add(2, Op::Convert(OutputFormat::Avif), Status::Failed, 8, &[memory; 8], 86_400);
+    add(3, Op::Convert(OutputFormat::Jpeg), Status::Failed, 1, &["Blocked: a program is hidden in this image"], 3);
+    add(4, Op::Rotate(90), Status::Succeeded, 1, &[], 2);
+    add(5, Op::Compress(70), Status::Partial, 20, &[memory, changed], 1);
+    add(6, Op::Convert(OutputFormat::WebP), Status::Running, 12, &[], 0);
+    add(7, Op::Audio(AudioFormat::Mp3), Status::Queued, 1, &[], 0);
+    if let Some(j) = app.jobs.list.iter_mut().find(|j| j.id == 4) { j.undone = Taken::All; }
 }
 
 /// A notice or a dialog, and the size of its inside.
@@ -59,8 +87,10 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
         "dialog-stop" => return Some((Box::new(Confirm::Stop { job: "WebP".into(), done: 3, all: 12 }), (440.0, 176.0))),
         "dialog-shortcut" => {
             app.recorded = Some(Combo { mods: 3, vk: 0x56 });
-            return Some((Box::new(SetShortcut::new(Shortcut::Wheel, app)), (440.0, 236.0)));
+            return Some((Box::new(SetShortcut::new(Some(Shortcut::Wheel), app)), (440.0, 236.0)));
         }
+        "dialog-key" => return Some((Box::new(SetShortcut::new(None, app)), (440.0, 236.0))),
+        "dialog-clear" => return Some((Box::new(Confirm::ClearHistory), (440.0, 176.0))),
         _ => return None,
     };
     app.jobs.list.push(job);
@@ -110,7 +140,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let text = TextEngine::new()?;
     let env = Env { text: &text, theme: &theme, lang };
     let mut state = UiState::default();
+    let pointer = option("--pointer", "").split_once(',').and_then(|(x, y)| Some(Pt { x: x.parse().ok()?, y: y.parse().ok()? }));
     state.handle(env, size, Event::None, &mut view);
+    if let Some(p) = pointer { state.handle(env, size, Event::Move(p), &mut view); }
     // What takes its height from its content, and the back of a notice, are as on screen.
     let size = if own.0 == 360.0 || own.0 == 440.0 { state.handle(env, (own.0, state.height), Event::None, &mut view); (own.0, state.height) } else { size };
     let back = match own.0 { 360.0 => theme.popup, 400.0 => Color::new(0x808890, 100), _ => theme.window };
@@ -171,7 +203,7 @@ mod tests {
     #[test]
     fn every_text_of_the_main_window_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
-        for (page, lang, width) in ["files", "general"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
+        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
             let (mut view, _) = scene(page, &dir);
             let mut state = UiState::default();
             // As high as it takes to see the whole page.
@@ -189,7 +221,7 @@ mod tests {
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-small-{}", std::process::id())), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
-            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut"];
+            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
             let (mut view, size) = scene(name, &dir);
             let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang }, UiState::default());

@@ -1,5 +1,5 @@
 //! The main window: navigation at the left, one page at the right. To add a page, add a row to `PAGES`.
-use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{files, general}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, files, general, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{App, Command, store::Notice}, domain::{modules::MODULES, registry::Text, settings::Window}};
 
 pub const KEY: &str = "main";
@@ -10,21 +10,21 @@ struct Page {
     /// `None`: the page of the module with this id, which knows its name.
     name: Option<Text>,
     purpose: Text,
-    draw: fn(&mut Ui, &mut App),
+    draw: fn(&mut MainWindow, &mut Ui, &mut App),
 }
 
 /// Lines in the navigation come before these.
 const NEW_GROUP: [&str; 2] = ["wheel", "activity"];
 
 static PAGES: &[Page] = &[
-    Page { id: "images", icon: '\u{EB9F}', name: None, purpose: ("Compress or convert images. Originals never change.", "Nén hoặc chuyển đổi ảnh. Ảnh gốc không bao giờ bị sửa."), draw: |_, _| {} },
-    Page { id: "audio", icon: '\u{E8D6}', name: None, purpose: ("Convert audio files and read their details.", "Chuyển đổi tệp âm thanh và xem thông tin của chúng."), draw: |_, _| {} },
-    Page { id: "files", icon: files::ICON, name: None, purpose: ("Everyday file actions, and a shortcut that turns the clipboard into a file.", "Thao tác tệp hằng ngày và phím tắt lưu clipboard thành tệp."), draw: files::ui },
-    Page { id: "scan", icon: '\u{EA18}', name: None, purpose: ("Checks images for hidden code before Gdra opens them.", "Kiểm tra mã ẩn trong ảnh trước khi Gdra mở."), draw: |_, _| {} },
-    Page { id: "wheel", icon: '\u{E7C9}', name: None, purpose: ("Drag files in Explorer, tap a key, drop on an action.", "Kéo tệp trong Explorer, bấm một phím, thả vào thao tác."), draw: |_, _| {} },
-    Page { id: "menu", icon: '\u{E8FD}', name: None, purpose: ("Gdra actions when you right-click a file.", "Thao tác của Gdra khi bấm chuột phải vào tệp."), draw: |_, _| {} },
-    Page { id: "activity", icon: '\u{E81C}', name: Some(("Activity", "Hoạt động")), purpose: ("What Gdra has done and is doing now.", "Những việc Gdra đã làm và đang làm."), draw: |_, _| {} },
-    Page { id: "general", icon: '\u{E713}', name: Some(("General", "Cài đặt chung")), purpose: ("", ""), draw: general::ui },
+    Page { id: "images", icon: '\u{EB9F}', name: None, purpose: ("Compress or convert images. Originals never change.", "Nén hoặc chuyển đổi ảnh. Ảnh gốc không bao giờ bị sửa."), draw: |_, _, _| {} },
+    Page { id: "audio", icon: '\u{E8D6}', name: None, purpose: ("Convert audio files and read their details.", "Chuyển đổi tệp âm thanh và xem thông tin của chúng."), draw: |_, _, _| {} },
+    Page { id: "files", icon: files::ICON, name: None, purpose: ("Everyday file actions, and a shortcut that turns the clipboard into a file.", "Thao tác tệp hằng ngày và phím tắt lưu clipboard thành tệp."), draw: |_, ui, app| files::ui(ui, app) },
+    Page { id: "scan", icon: '\u{EA18}', name: None, purpose: ("Checks images for hidden code before Gdra opens them.", "Kiểm tra mã ẩn trong ảnh trước khi Gdra mở."), draw: |_, _, _| {} },
+    Page { id: "wheel", icon: '\u{E7C9}', name: None, purpose: ("Drag files in Explorer, tap a key, drop on an action.", "Kéo tệp trong Explorer, bấm một phím, thả vào thao tác."), draw: |main, ui, app| wheel::ui(&mut main.wheel, ui, app) },
+    Page { id: "menu", icon: '\u{E8FD}', name: None, purpose: ("Gdra actions when you right-click a file.", "Thao tác của Gdra khi bấm chuột phải vào tệp."), draw: |_, _, _| {} },
+    Page { id: "activity", icon: '\u{E81C}', name: Some(("Activity", "Hoạt động")), purpose: ("What Gdra has done and is doing now.", "Những việc Gdra đã làm và đang làm."), draw: |main, ui, app| activity::ui(&mut main.activity, ui, app) },
+    Page { id: "general", icon: '\u{E713}', name: Some(("General", "Cài đặt chung")), purpose: ("", ""), draw: |_, ui, app| general::ui(ui, app) },
 ];
 
 impl Page {
@@ -34,7 +34,9 @@ impl Page {
     }
 }
 
-pub struct MainWindow;
+/// What the pages remember while the window is open.
+#[derive(Default)]
+pub struct MainWindow { wheel: wheel::State, activity: activity::State }
 
 impl MainWindow {
     pub fn spec(app: &App) -> Spec { Spec { key: KEY, kind: Kind::Main, size: (1120.0, 700.0), min: (640.0, 480.0), saved: app.store.settings().window() } }
@@ -56,7 +58,7 @@ impl View for MainWindow {
         let current = app.store.settings().get("page").to_string();
         ui.within(Rect { w: nav, ..all }.inset(pad, 8.0), &mut |ui| ui.group(NAV, &mut |ui| for (i, p) in PAGES.iter().enumerate() { nav_entry(ui, app, i, p, p.id == current, narrow); }));
         let page = PAGES.iter().find(|p| p.id == app.store.settings().get("page")).unwrap_or(&PAGES[0]);
-        ui.within(all.cut_left(nav), &mut |ui| show(ui, app, page, if narrow { 16.0 } else { 24.0 }));
+        ui.within(all.cut_left(nav), &mut |ui| show(self, ui, app, page, if narrow { 16.0 } else { 24.0 }));
     }
 
     fn closed(&mut self, app: &mut App, at: Window) { app.store.set("window", &at.to_string()); }
@@ -83,7 +85,7 @@ fn column(ui: &Ui, pad: f32) -> Rect {
     Rect { x: ui.area.x + (ui.area.w - w) / 2.0, w, ..ui.area }
 }
 
-fn show(ui: &mut Ui, app: &mut App, page: &Page, pad: f32) {
+fn show(main: &mut MainWindow, ui: &mut Ui, app: &mut App, page: &Page, pad: f32) {
     let on = !page.is_module() || app.module_on(page.id);
     let head = column(ui, pad);
     let used = ui.within(head, &mut |ui| {
@@ -102,7 +104,7 @@ fn show(ui: &mut Ui, app: &mut App, page: &Page, pad: f32) {
     // Every page has its own scroll position.
     let id = ID.at(PAGES.iter().position(|p| p.id == page.id).unwrap_or(0));
     ui.scroll(id, body, &mut |ui| {
-        let used = ui.within(column(ui, pad), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(ui, app)));
+        let used = ui.within(column(ui, pad), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(main, ui, app)));
         ui.space(used + 24.0);
     });
 }

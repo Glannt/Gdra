@@ -100,6 +100,19 @@ pub fn button(ui: &mut Ui, id: Id, r: Rect, label: &str, icon: Option<char>, loo
     u.clicked || main && ui.take_key(Key::Enter)
 }
 
+/// Text that does something, without the look of a button.
+pub fn link(ui: &mut Ui, id: Id, r: Rect, text: &str) -> bool {
+    let w = ui.text.measure(text, Style::Caption, f32::INFINITY).0.ceil();
+    let r = Rect { x: r.x - 4.0, w: (w + 8.0).min(r.w + 4.0), ..r };
+    let u = ui.node(id, r, Role::Button, text, "");
+    let t = ui.theme;
+    if let (Some(fill), Some(c)) = (subtle(t, u), ui.canvas()) { c.fill(r, RADIUS, fill); }
+    let color = ink(ui, t.accent);
+    ui.draw_text(text, Style::Caption, r.inset(4.0, 0.0), Align::Left, Overflow::End, color);
+    ui.focus_ring(r, RADIUS, u.focused);
+    u.clicked
+}
+
 /// Square button with only an icon; `name` is what a screen reader says.
 pub fn icon_button(ui: &mut Ui, id: Id, r: Rect, icon: char, name: &str) -> bool {
     let u = ui.node(id, r, Role::Button, name, "");

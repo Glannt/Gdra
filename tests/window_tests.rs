@@ -373,6 +373,83 @@ fn a_shortcut_is_recorded_and_saved() {
     wait("Esc", || enabled().then_some(()));
 }
 
+/// The middle of an element inside of `w`, for a posted mouse message.
+fn middle(w: HWND, e: &IUIAutomationElement) -> (i32, i32) {
+    let r = unsafe { e.CurrentBoundingRectangle() }.unwrap();
+    let mut p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+    unsafe { let _ = ScreenToClient(w, &mut p); }
+    (p.x, p.y)
+}
+fn at(p: (i32, i32)) -> isize { (p.1 << 16 | p.0) as isize }
+
+#[test]
+fn the_wheel_page_sets_the_key_and_the_actions() {
+    if !hidden("the_wheel_page_sets_the_key_and_the_actions") { return; }
+    let g = Gdra::start("wheel-page", "page=wheel\n", &[]);
+    let (w, r) = (g.window(), Reader::new());
+    press(&r, w, "Edit shortcut"); // the first one is the key for dragging
+    let dialog = wait("the dialog", || other(w));
+    r.get(dialog, UIA_TextControlTypeId, "Set the key");
+    post(g.hidden(), WM_INPUT, RECORDED, 0x11 << 32);
+    r.get(dialog, UIA_TextControlTypeId, "Ctrl");
+    press(&r, dialog, "Save");
+    g.wait_saved("trigger=17");
+    r.get(w, UIA_TextControlTypeId, "Ctrl");
+
+    let value = |name: &str, k: usize| { unsafe { r.get(w, UIA_SliderControlTypeId, name).SetFocus().unwrap(); } post(w, WM_KEYDOWN, k, 0); };
+    value("Delay before a group opens", 0x27);
+    g.wait_saved("dwell_ms=1050");
+
+    unsafe { toggle(&r.get(w, UIA_CheckBoxControlTypeId, "JPG")).Toggle().unwrap(); }
+    g.wait_saved("wheel_hidden=convert.image.jpg");
+    // The row with the focus has the arrows; Tab goes from its check box to the first of them.
+    unsafe { r.get(w, UIA_CheckBoxControlTypeId, "JPG").SetFocus().unwrap(); }
+    for k in [0x09, 0x20] { post(w, WM_KEYDOWN, k, 0); }
+    let first = |two: &str| { wait(two, || g.saved().lines().any(|l| l.starts_with(&format!("wheel_order={two}"))).then_some(())); };
+    first("convert.image.jpg,convert.image.png,convert.image.webp,");
+    assert_eq!(names(&r, w, UIA_CheckBoxControlTypeId)[..3], ["JPG", "PNG", "WebP"]);
+    // The handle at the right end of JPG goes to the row of WebP. The focus on AVIF brings all of them into view.
+    unsafe { r.get(w, UIA_CheckBoxControlTypeId, "AVIF").SetFocus().unwrap(); }
+    std::thread::sleep(Duration::from_millis(300));
+    let (from, to) = (r.get(w, UIA_CheckBoxControlTypeId, "JPG"), r.get(w, UIA_CheckBoxControlTypeId, "WebP"));
+    let x = middle(w, &r.get(w, UIA_ButtonControlTypeId, "Reset")).0 + 19;
+    let (from, to) = ((x, middle(w, &from).1), (x, middle(w, &to).1));
+    for (m, p) in [(WM_LBUTTONDOWN, from), (WM_MOUSEMOVE, (x, from.1 + 20)), (WM_MOUSEMOVE, to), (WM_LBUTTONUP, to)] { post(w, m, 0, at(p)); }
+    first("convert.image.png,convert.image.webp,convert.image.jpg,");
+    press(&r, w, "Reset");
+    wait("the reset", || g.saved().lines().all(|l| !l.contains("convert.image")).then_some(()));
+    assert!(!unsafe { r.get(w, UIA_ButtonControlTypeId, "Reset").CurrentIsEnabled() }.unwrap().as_bool());
+}
+
+#[test]
+fn a_failed_job_is_retried_and_the_history_cleared() {
+    if !hidden("a_failed_job_is_retried_and_the_history_cleared") { return; }
+    let pick = std::env::temp_dir().join(format!("gdra-window-activity-{}", std::process::id())).join("half.png");
+    let g = Gdra::start("activity", "wheel_season=0\nnotifications=0\npage=activity\n", &["--pick", pick.to_str().unwrap()]);
+    let (w, r) = (g.window(), Reader::new());
+    r.get(w, UIA_TextControlTypeId, "No jobs yet");
+    let whole = std::fs::read(picture(&g, "half.png")).unwrap();
+    std::fs::write(&pick, &whole[..whole.len() / 2]).unwrap();
+    post(g.hidden(), WM_INPUT, SHORTCUT, 0);
+    click(wheel(), 200, 80);
+    r.get(w, UIA_TextControlTypeId, "Convert to JPG");
+    r.get(w, UIA_ButtonControlTypeId, "Retry 1 failed");
+    std::fs::write(&pick, whole).unwrap();
+    press(&r, w, "Retry 1 failed");
+    r.get(w, UIA_ButtonControlTypeId, "Undo");
+    assert!(pick.with_extension("jpg").exists());
+    assert_eq!(names(&r, w, UIA_TextControlTypeId).iter().filter(|n| *n == "Convert to JPG").count(), 2);
+
+    let clear = || { press(&r, w, "Clear history…"); wait("the question", || other(w)) };
+    post(clear(), WM_KEYDOWN, 0x0D, 0);
+    wait("the answer", || other(w).is_none().then_some(()));
+    r.get(w, UIA_ButtonControlTypeId, "Undo"); // Enter was for Cancel
+    press(&r, clear(), "Clear");
+    r.get(w, UIA_TextControlTypeId, "No jobs yet");
+    assert_eq!(std::fs::read(g.dir.join("jobs.tsv")).unwrap(), b"");
+    assert!(pick.with_extension("jpg").exists(), "the files stay");
+}
+
 #[test]
 fn a_long_job_shows_its_progress_and_the_exit_asks() {
     if !hidden("a_long_job_shows_its_progress_and_the_exit_asks") { return; }

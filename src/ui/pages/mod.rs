@@ -1,6 +1,8 @@
 //! One file per page: a function that draws it and changes the settings of the `App`.
+pub mod activity;
 pub mod files;
 pub mod general;
+pub mod wheel;
 
 use super::{canvas::Rect, core::{Id, Ui}, text::{Align, Overflow, Style}, widgets::*};
 use crate::{app::{App, Command}, win::keys::{self, Shortcut}};
@@ -21,9 +23,14 @@ fn button_row(ui: &mut Ui, id: Id, row: &Row, label: &str, on: bool) -> bool {
 
 /// A row with the keys of a shortcut and a pen to change them.
 fn shortcut_row(ui: &mut Ui, id: Id, row: &Row, app: &mut App, which: Shortcut) {
-    let caps = keys::parse(app.store.settings().get("hotkeys"))[which as usize].caps();
+    let off = if which == Shortcut::Pause { ui.lang.tr("Not set", "Chưa đặt") } else { ui.lang.tr("Off", "Tắt") };
+    keys_row(ui, id, row, app, Some(which), &keys::parse(app.store.settings().get("hotkeys"))[which as usize].caps(), off);
+}
+
+/// `off`: said when there are no keys.
+fn keys_row(ui: &mut Ui, id: Id, row: &Row, app: &mut App, which: Option<Shortcut>, caps: &[String], off: &str) {
     let caps: Vec<&str> = caps.iter().map(String::as_str).collect();
-    let (off, edit) = (ui.lang.tr("Off", "Tắt"), ui.lang.tr("Edit shortcut", "Sửa phím tắt"));
+    let edit = ui.lang.tr("Edit shortcut", "Sửa phím tắt");
     let w = if caps.is_empty() { ui.text.measure(off, Style::Body, f32::INFINITY).0.ceil() } else { key_caps_width(ui, &caps) };
     setting_row(ui, id, row, w + 8.0 + 32.0, &mut |ui, r: Rect| {
         if caps.is_empty() { label(ui, r.cut_right(40.0), off, Style::Body, Align::Left, Overflow::End, ui.theme.text2); } else { key_caps(ui, r, &caps); }

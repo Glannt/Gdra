@@ -1,6 +1,6 @@
 //! The job pipeline as the resident uses it: real worker processes (`gdra --worker`, no window), started through `app`.
 //! Faults come from files named crash, panic, garbage or hang (debug builds, see `worker::batch`).
-use image_converter::{app::{App, history::History, host, jobs::{Job, Jobs, News, Status}},
+use image_converter::{app::{App, history::History, host, jobs::{Job, Jobs, News, Status, Taken}},
     domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, reason::Reason, registry::{self, Op}},
     ipc::{FromWorker, Task, Work}};
 use std::{collections::HashSet, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, mpsc}, time::{Duration, Instant}};
@@ -222,10 +222,12 @@ fn stale_files_fail_and_retry_runs_only_the_failed_ones() {
     assert_eq!(job.status, Status::Partial);
     assert_eq!(result(job, &inputs[1]).as_ref().unwrap_err(), Reason::Changed.key());
     picture(&inputs[2], 0);
-    let again = j.retry(id).unwrap();
+    let (work, files) = j.again(id).unwrap();
+    assert_eq!(files.len(), 2);
+    let again = j.submit(work, FileContext::new(files)).unwrap();
     let job = wait(&mut j, again);
     assert_eq!((job.status, job.total), (Status::Succeeded, 1), "gone.png is dropped");
-    assert_eq!(j.retry(again), None);
+    assert_eq!(j.again(again), None);
 }
 
 #[test]
@@ -238,6 +240,7 @@ fn file_actions_run_in_the_worker_and_can_be_undone() {
     assert_eq!(result(wait(&mut j, id), &inputs[0]).as_ref().unwrap(), &dest.join("a (2).png"));
     assert!(names(&d).is_empty());
     assert_eq!(undo(&mut j, id), (2, None));
+    assert_eq!(j.list.iter().find(|j| j.id == id).unwrap().undone, Taken::All);
     assert!(!j.undo(id), "once");
     assert_eq!((names(&d).len(), std::fs::read(dest.join("a.png")).unwrap()), (2, b"theirs".to_vec()));
     let id = run(&mut j, op(Op::Zip), &inputs);
@@ -253,6 +256,7 @@ fn undo_leaves_a_changed_result_alone_and_says_which() {
     let id = run(&mut j, op(Op::Grayscale), &inputs);
     std::fs::write(d.join("a-new.png"), b"edited").unwrap();
     assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed))));
+    assert_eq!(j.list.iter().find(|j| j.id == id).unwrap().undone, Taken::NotAll);
     assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "a-new.png"].map(String::from)));
 }
 

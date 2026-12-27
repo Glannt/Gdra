@@ -13,7 +13,7 @@ use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM}, System
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Signal {
     Fired(Shortcut),
-    /// Pressed while the shortcut dialog is in front.
+    /// Pressed while the shortcut dialog is in front; for the wheel key without modifiers.
     Recorded(Combo),
     /// The wheel key was pressed during a drag from Explorer, with the pointer here.
     Open { x: i32, y: i32 },
@@ -67,6 +67,10 @@ const DOWN: u8 = 1;
 const DRAGGING: u8 = 2;
 const OPENED: u8 = 3;
 
+/// What the shortcut dialog wants to hear when it is in front.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Record { No, Shortcut, /** One key, for the wheel. */ Key }
+
 /// Written by the main thread and by the hooks, read by the hooks.
 struct Watch {
     /// `modifiers << 16 | key`; 0 = off.
@@ -84,7 +88,7 @@ struct Watch {
 }
 
 #[derive(Clone, Copy)]
-struct Press { vk: u32, down: bool, /** Made by a program. */ injected: bool, mods: u32, /** The shortcut dialog is in front. */ recording: bool }
+struct Press { vk: u32, down: bool, /** Made by a program. */ injected: bool, mods: u32, recording: Record }
 
 #[derive(Clone, Copy)]
 enum Mouse { Down { on_explorer: bool, on_wheel: bool }, Up, Move }
@@ -134,13 +138,18 @@ impl Watch {
             return Answer { signal: Some(Signal::Open { x: self.at.0.load(Relaxed), y: self.at.1.load(Relaxed) }), ..Answer::default() };
         }
         if first && drag == OPENED { return Answer { signal: Some(Signal::Cycle), ..Answer::default() }; }
-        if is_trigger && click && !p.recording {
+        if is_trigger && click && p.recording == Record::No {
             let signal = first.then_some(Signal::Cycle);
             // A letter would select a file in Explorer; a modifier alone does nothing there, and swallowing one confuses programs.
             return if is_modifier(p.vk) { Answer { signal, ..Answer::default() } } else { swallow(signal) };
         }
+        // Win opens Start, so it cannot be the wheel key.
+        if p.recording == Record::Key && !p.injected && p.vk != 0x5B && !moves_in_dialog(p.vk) {
+            let signal = Some(Signal::Recorded(Combo { mods: 0, vk: p.vk }));
+            return if is_modifier(p.vk) { Answer { signal, ..Answer::default() } } else { swallow(signal) };
+        }
         if p.injected || is_modifier(p.vk) { return Answer::default(); }
-        if p.recording {
+        if p.recording == Record::Shortcut {
             if p.mods & (ALT | CTRL | WIN) == 0 && moves_in_dialog(p.vk) { return Answer::default(); }
             return Answer { mask: true, ..swallow(Some(Signal::Recorded(Combo { mods: p.mods, vk: p.vk }))) };
         }
@@ -180,6 +189,8 @@ static WATCH: Watch = Watch::new();
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 /// The shortcut dialog; 0 = closed. Keys are recorded only while it is in front, or no other program could be typed in.
 static DIALOG: AtomicIsize = AtomicIsize::new(0);
+/// The dialog wants a single key: `Record::Key`.
+static ONE_KEY: AtomicBool = AtomicBool::new(false);
 /// Hooks that should be there: see `MOUSE` and `KEYS`.
 static HOOKS: AtomicU8 = AtomicU8::new(0);
 const MOUSE: u8 = 1;
@@ -204,7 +215,7 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let mods = [(0x12, ALT), (0x11, CTRL), (0x10, SHIFT), (0x5B, WIN), (0x5C, WIN)].iter().fold(0, |all, (vk, bit)| if is_down(*vk) { all | bit } else { all });
             let dialog = DIALOG.load(Relaxed);
             // SAFETY: asks for a handle.
-            let recording = dialog != 0 && unsafe { GetForegroundWindow() }.0 as isize == dialog;
+            let recording = if dialog == 0 || unsafe { GetForegroundWindow() }.0 as isize != dialog { Record::No } else if ONE_KEY.load(Relaxed) { Record::Key } else { Record::Shortcut };
             let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let a = WATCH.key(Press { vk: generic(k.vkCode), down, injected: k.flags.contains(LLKHF_INJECTED), mods, recording });
             if let Some(s) = a.signal { tell(s); }
@@ -276,7 +287,7 @@ impl Class {
 // ---- the thread
 
 /// What the hooks are for at the moment.
-pub struct Want { pub combos: [Combo; 4], /** Virtual-key code of the wheel key. */ pub trigger: u32, pub wheel: bool, /** The shortcut dialog. */ pub dialog: Option<HWND> }
+pub struct Want { pub combos: [Combo; 4], /** Virtual-key code of the wheel key. */ pub trigger: u32, pub wheel: bool, /** The shortcut dialog and what it records. */ pub dialog: Option<(HWND, Record)> }
 
 impl Want {
     fn hooks(&self) -> u8 {
@@ -296,7 +307,8 @@ impl Hooks {
     pub fn set(&mut self, target: HWND, want: &Want) {
         WATCH.set(want);
         TARGET.store(target.0 as isize, Relaxed);
-        DIALOG.store(want.dialog.map_or(0, |d| d.0 as isize), Relaxed);
+        ONE_KEY.store(want.dialog.is_some_and(|d| d.1 == Record::Key), Relaxed);
+        DIALOG.store(want.dialog.map_or(0, |d| d.0.0 as isize), Relaxed);
         HOOKS.store(want.hooks(), Relaxed);
         if want.hooks() == 0 { return self.stop(); }
         if self.0.is_none() { self.0 = start(); }
@@ -352,7 +364,7 @@ mod tests {
     const Q: u32 = 0x51;
     fn want(hotkeys: &str, trigger: u32, wheel: bool) -> Want { Want { combos: keys::parse(hotkeys), trigger, wheel, dialog: None } }
     fn watch(trigger: u32) -> Watch { let w = Watch::new(); w.set(&want("3:32;3:86;0:0;8:71", trigger, true)); w }
-    fn press(vk: u32, mods: u32) -> Press { Press { vk, down: true, injected: false, mods, recording: false } }
+    fn press(vk: u32, mods: u32) -> Press { Press { vk, down: true, injected: false, mods, recording: Record::No } }
     fn release(vk: u32) -> Press { Press { down: false, ..press(vk, 0) } }
     const PASS: Answer = Answer { swallow: false, signal: None, mask: false };
     const SWALLOW: Answer = Answer { swallow: true, ..PASS };
@@ -418,7 +430,7 @@ mod tests {
     #[test]
     fn the_dialog_records_shortcuts_and_can_be_used_with_the_keyboard() {
         let w = watch(SHIFT_KEY);
-        let press = |vk, mods| w.key(Press { recording: true, ..press(vk, mods) });
+        let press = |vk, mods| w.key(Press { recording: Record::Shortcut, ..press(vk, mods) });
         for combo in [Combo { mods: 3, vk: 0x20 }, Combo { mods: WIN, vk: 0x45 }, Combo { mods: SHIFT, vk: 0x41 }, Combo { mods: CTRL, vk: 0x09 }] {
             assert_eq!(press(combo.vk, combo.mods), Answer { swallow: true, signal: Some(Signal::Recorded(combo)), mask: true });
             assert_eq!(w.key(release(combo.vk)), SWALLOW);
@@ -427,11 +439,21 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_key_can_be_a_modifier() {
+        let w = watch(SHIFT_KEY);
+        let press = |vk| w.key(Press { recording: Record::Key, ..press(vk, 0) });
+        let recorded = |vk| says(Signal::Recorded(Combo { mods: 0, vk }));
+        for vk in [SHIFT_KEY, 0x11, 0x12] { assert_eq!((press(vk), w.key(release(vk))), (recorded(vk), PASS), "programs must see a modifier"); }
+        assert_eq!((press(Q), w.key(release(Q))), (Answer { swallow: true, ..recorded(Q) }, SWALLOW));
+        for vk in [ESC, 0x09, 0x0D, 0x20, 0x26, 0x5B] { assert_eq!(press(vk), PASS, "{vk:#x}"); }
+    }
+
+    #[test]
     fn hooks_are_there_only_while_something_needs_them() {
         let hooks = |keys: &str, wheel| want(keys, SHIFT_KEY, wheel).hooks();
         assert_eq!((hooks("0:0;0:0;0:0;0:0", true), hooks("0:0;3:86;0:0;0:0", false)), (MOUSE | KEYS, KEYS));
         assert_eq!(hooks("3:32;0:0;0:0;0:0", false), 0, "the shortcut of a wheel that is off");
-        assert_eq!(Want { dialog: Some(HWND::default()), ..want("", SHIFT_KEY, false) }.hooks(), KEYS);
+        assert_eq!(Want { dialog: Some((HWND::default(), Record::Shortcut)), ..want("", SHIFT_KEY, false) }.hooks(), KEYS);
     }
 
     #[test]

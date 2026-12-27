@@ -3,7 +3,7 @@
 //! whose answers come back through `later`.
 use crate::{app::{Act, App, host, jobs::News}, domain::{context::{FileContext, Item}, reason::Reason, registry::{self, Descriptor, Op}},
     ipc::{FromWorker, Pick, Task}, resident, ui::{dialog::{Confirm, SetShortcut}, i18n::Lang, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
-    win::{WM_WORK, hooks::{Hooks, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system}};
+    win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system}};
 use std::{cell::{Cell, RefCell}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
 
@@ -19,6 +19,8 @@ type Then = Box<dyn FnOnce(Found)>;
 
 thread_local! {
     static HOOKS: RefCell<Hooks> = RefCell::default();
+    /// What the shortcut dialog is open for.
+    static RECORD: Cell<Record> = const { Cell::new(Record::No) };
     /// Who waits for Explorer, with the number of the question. A new question takes its place.
     static WAITING: RefCell<Option<(u32, Then)>> = const { RefCell::new(None) };
     static ASKED: Cell<u32> = const { Cell::new(0) };
@@ -91,7 +93,7 @@ fn stop_timer(id: usize) {
 pub fn set_hooks() {
     if resident::is_isolated() { return; } // a hook sees what the user types, also from an invisible desktop
     let Some(mut want) = window::app(|a| want(a)) else { return };
-    want.dialog = window::find(SetShortcut::KEY);
+    want.dialog = window::find(SetShortcut::KEY).map(|w| (w, RECORD.get()));
     HOOKS.with_borrow_mut(|h| h.set(main_window(), &want));
 }
 
@@ -102,7 +104,9 @@ fn want(app: &App) -> Want {
     Want { combos, trigger: s.int("trigger"), wheel: app.module_on("wheel"), dialog: None }
 }
 
-pub fn edit(which: Shortcut) {
+/// `None`: the wheel key of a drag.
+pub fn edit(which: Option<Shortcut>) {
+    RECORD.set(if which.is_some() { Record::Shortcut } else { Record::Key });
     let Some(view) = window::app(|a| { a.recorded = None; SetShortcut::new(which, a) }) else { return };
     let _ = window::open(SetShortcut::spec(), Box::new(view));
     set_hooks();
@@ -214,10 +218,21 @@ fn chosen(d: &Descriptor, files: FileContext, to: PathBuf) {
 fn start_job(d: &Descriptor, files: FileContext, to: Option<PathBuf>) {
     let vietnamese = window::lang() == Lang::Vi;
     match window::app(|a| a.run(d, files, to, vietnamese)) {
-        Some(Ok(id)) => start_timer(JOBS + id as usize, QUICK),
+        Some(Ok(id)) => started(id),
         Some(Err(_)) => say(Notice::NoFit),
         None => {}
     }
+}
+
+/// The job gets a notice when it takes longer.
+fn started(id: u64) { start_timer(JOBS + id as usize, QUICK); }
+
+/// Runs the failed files of a job as a new one. Another thread looks what they are now.
+fn retry(id: u64) {
+    let Some((work, files)) = window::app(|a| a.jobs.again(id)).flatten() else { return };
+    shell::ask(Query::Examine(files), move |f| later(move || {
+        if let Some(id) = window::app(|a| a.jobs.submit(work, f.files)).flatten() { started(id); window::update_all(); }
+    }));
 }
 
 /// Starts a worker whose end nobody waits for; Windows ends it together with Gdra.
@@ -259,12 +274,16 @@ pub fn act(a: Act) {
     match a {
         Act::Undo(id) => { window::app(|a| a.jobs.undo(id)); }
         Act::Cancel(id) => { window::app(|a| a.jobs.cancel(id)); }
+        Act::Retry(id) => retry(id),
+        Act::ClearHistory => { window::app(|a| a.jobs.clear()); }
         Act::Reveal(path) => if !resident::is_isolated() { shell::reveal(&path); },
         Act::Details => resident::show_main(Some("activity")),
         Act::Move { files, to } => if let Some(d) = registry::all().find(|d| d.op == Op::MoveTo) { start_job(&d, files, Some(to)); },
         Act::StopAndExit => resident::leave(),
     }
 }
+
+pub fn ask_to_clear() { let _ = window::open(Confirm::spec(), Box::new(Confirm::ClearHistory)); }
 
 /// Asks before the exit when a job runs. False when nobody must be asked.
 pub fn ask_to_stop() -> bool {

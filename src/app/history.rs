@@ -2,9 +2,8 @@
 //! `finished (unix seconds) \t operation id \t status \t total \t items`, where the items are `input \x1f output` or
 //! `input \x1f !error`, joined by `\x1e`. Windows paths cannot contain these characters.
 //! Only the newest jobs are kept in memory, without their items: a job of 10,000 files is read when it is opened.
-use super::store::write_atomic;
-use super::jobs::{ItemResult, Status};
-use std::{fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, path::PathBuf};
+use super::{jobs::{ItemResult, Status}, store::write_atomic};
+use std::{collections::HashMap, fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, path::PathBuf};
 
 /// Jobs listed; older ones stay in the file until they are too old.
 const SHOWN: usize = 200;
@@ -16,8 +15,31 @@ pub struct Entry {
     pub op: String,
     pub status: Status,
     pub total: usize,
+    pub summary: Summary,
+    /// Set for a job of this run: `Jobs::list` may still have it.
+    pub job: Option<u64>,
     /// Where the items are in the file.
     items: (u64, u64),
+}
+
+/// What a list of jobs shows of the items.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary { /** The first result. */ pub first: Option<PathBuf>, pub done: usize, /** Without those that were cancelled. */ pub failed: usize, /** The first few that failed. */ pub errors: Vec<ItemResult> }
+
+impl Summary {
+    pub const ERRORS: usize = 3;
+
+    pub fn of(items: impl Iterator<Item = ItemResult>) -> Self {
+        let mut s = Self::default();
+        for i in items {
+            match &i.output {
+                Ok(p) => { s.done += 1; if s.first.is_none() { s.first = Some(p.clone()); } }
+                Err(_) if !i.failed() => {}
+                Err(_) => { s.failed += 1; if s.errors.len() < Self::ERRORS { s.errors.push(i); } }
+            }
+        }
+        s
+    }
 }
 
 pub struct History { file: PathBuf, newest_first: Vec<Entry> }
@@ -26,25 +48,31 @@ impl History {
     /// Loads the list and drops jobs older than `days`, broken lines and a last line that was cut off.
     pub fn open(file: PathBuf, days: u32, now: u64) -> Self {
         let bytes = std::fs::read(&file).unwrap_or_default();
-        let (mut kept, mut list) = (Vec::with_capacity(bytes.len()), Vec::new());
-        for line in bytes.split_inclusive(|b| *b == b'\n') {
-            let Some(e) = parse(line, kept.len() as u64).filter(|e| now.saturating_sub(e.finished) <= days as u64 * 86_400) else { continue };
+        let mut h = Self { file, newest_first: lines(&bytes).filter_map(|(at, line)| parse(line, at)).collect() };
+        h.newest_first.reverse();
+        h.prune(days, now);
+        h.newest_first.truncate(SHOWN);
+        h
+    }
+
+    /// Drops jobs older than `days` from the list and the file. When the file cannot be written, both stay as they are.
+    pub fn prune(&mut self, days: u32, now: u64) {
+        let bytes = std::fs::read(&self.file).unwrap_or_default();
+        // By how much the items of each job that stays move to the front.
+        let (mut kept, mut moved) = (Vec::with_capacity(bytes.len()), HashMap::new());
+        for (at, line) in lines(&bytes) {
+            let Some(e) = parse(line, at).filter(|e| now.saturating_sub(e.finished) <= days as u64 * 86_400) else { continue };
+            moved.insert(e.items.0, at - kept.len() as u64);
             kept.extend_from_slice(line);
-            list.push(e);
         }
-        // When the clean-up cannot be written, the file still has the old lines: read them as they are.
-        if kept.len() != bytes.len() && write_atomic(&file, &kept).is_err() {
-            let mut at = 0;
-            list = bytes.split_inclusive(|b| *b == b'\n').filter_map(|line| { let e = parse(line, at); at += line.len() as u64; e }).collect();
-        }
-        list.reverse();
-        list.truncate(SHOWN);
-        Self { file, newest_first: list }
+        if kept.len() == bytes.len() || write_atomic(&self.file, &kept).is_err() { return; }
+        self.newest_first.retain_mut(|e| moved.get(&e.items.0).map(|by| e.items.0 -= by).is_some());
     }
 
     pub fn entries(&self) -> &[Entry] { &self.newest_first }
 
-    pub fn append(&mut self, finished: u64, op: &str, status: Status, total: usize, items: &[ItemResult]) -> io::Result<()> {
+    /// `job`: its id in `Jobs::list`.
+    pub fn append(&mut self, job: u64, finished: u64, op: &str, status: Status, total: usize, items: &[ItemResult]) -> io::Result<()> {
         let items: Vec<String> = items.iter().map(|i| match &i.output {
             Ok(p) => format!("{}\x1f{}", i.input.display(), p.display()),
             Err(e) => format!("{}\x1f!{}", i.input.display(), e.replace(['\t', '\n', '\r', '\x1e', '\x1f'], " ")),
@@ -57,7 +85,7 @@ impl History {
             let _ = f.set_len(at); // a half line would swallow the next one
             return Err(e);
         }
-        if let Some(e) = parse(line.as_bytes(), at) { self.newest_first.insert(0, e); }
+        if let Some(e) = parse(line.as_bytes(), at) { self.newest_first.insert(0, Entry { job: Some(job), ..e }); }
         self.newest_first.truncate(SHOWN);
         Ok(())
     }
@@ -68,10 +96,7 @@ impl History {
         let mut f = File::open(&self.file)?;
         f.seek(SeekFrom::Start(at))?;
         f.take(len).read_to_end(&mut bytes)?;
-        Ok(String::from_utf8_lossy(&bytes).split('\x1e').filter_map(|s| {
-            let (input, out) = s.split_once('\x1f')?;
-            Some(ItemResult { input: input.into(), output: match out.strip_prefix('!') { Some(e) => Err(e.to_string()), None => Ok(out.into()) } })
-        }).collect())
+        Ok(read_items(&bytes).collect())
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -79,6 +104,20 @@ impl History {
         self.newest_first.clear();
         Ok(())
     }
+}
+
+/// Each line with its end, and the byte it starts at.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+    let mut at = 0;
+    bytes.split_inclusive(|b| *b == b'\n').map(move |line| { at += line.len() as u64; (at - line.len() as u64, line) })
+}
+
+fn read_items(bytes: &[u8]) -> impl Iterator<Item = ItemResult> {
+    bytes.split(|b| *b == b'\x1e').filter_map(|item| {
+        let item = String::from_utf8_lossy(item);
+        let (input, out) = item.split_once('\x1f')?;
+        Some(ItemResult { input: input.into(), output: match out.strip_prefix('!') { Some(e) => Err(e.to_string()), None => Ok(out.into()) } })
+    })
 }
 
 /// The job on `line`, which starts at byte `at` of the file.
@@ -89,5 +128,6 @@ fn parse(line: &[u8], at: u64) -> Option<Entry> {
     let text = |b| std::str::from_utf8(b).ok();
     let status = match status { b"Succeeded" => Status::Succeeded, b"Partial" => Status::Partial, b"Failed" => Status::Failed, _ => Status::Cancelled };
     Some(Entry { finished: text(finished)?.parse().ok()?, op: text(op)?.to_string(), status, total: text(total)?.parse().ok()?,
+        summary: Summary::of(read_items(items)), job: None,
         items: (at + (line.len() - items.len()) as u64, items.len() as u64) })
 }

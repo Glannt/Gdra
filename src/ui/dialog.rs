@@ -40,6 +40,7 @@ pub enum Confirm {
     Move { files: FileContext, to: PathBuf },
     /// Title of the job, its finished and all files.
     Stop { job: String, done: usize, all: usize },
+    ClearHistory,
 }
 
 impl Confirm {
@@ -68,6 +69,9 @@ impl View for Confirm {
             Self::Stop { job, done, all } => (l.tr("Stop the running job?", "Dừng việc đang chạy?").into(),
                 format!("{job} {} {}. {}", l.tr("is at", "đang ở"), super::notice::part(*done, *all, l), l.tr("Finished files stay.", "Các tệp đã xong vẫn còn.")),
                 [l.tr("Stop and exit", "Dừng và thoát"), l.tr("Keep running", "Chạy tiếp")], true, Act::StopAndExit),
+            Self::ClearHistory => (l.tr("Clear history?", "Xóa lịch sử?").into(),
+                l.tr("Finished jobs leave the list for good. Your files stay.", "Các việc đã xong sẽ bị xóa hẳn khỏi danh sách. Tệp của bạn vẫn còn.").into(),
+                [l.tr("Clear", "Xóa"), cancel], true, Act::ClearHistory),
         };
         match frame(ui, &title, &text, &[Choice { text: yes, main: !safe_first, on: true }, Choice { text: no, main: safe_first, on: true }], &mut |_| {}) {
             Some(0) => { app.later(Command::Do(act)); ui.close(); }
@@ -78,12 +82,16 @@ impl View for Confirm {
 }
 
 /// Shows the keys that are pressed (they come as `App::recorded` from the hook) and saves them.
-pub struct SetShortcut { which: Shortcut, combo: Combo }
+pub struct SetShortcut { /** `None`: the wheel key of a drag, a single key. */ which: Option<Shortcut>, combo: Combo }
 
 impl SetShortcut {
     pub const KEY: &str = "shortcut";
     pub fn spec() -> Spec { spec(Self::KEY) }
-    pub fn new(which: Shortcut, app: &App) -> Self { Self { which, combo: keys::parse(app.store.settings().get("hotkeys"))[which as usize] } }
+    pub fn new(which: Option<Shortcut>, app: &App) -> Self { Self { which, combo: saved(which, app.store.settings()) } }
+}
+
+fn saved(which: Option<Shortcut>, s: &Settings) -> Combo {
+    match which { Some(w) => keys::parse(s.get("hotkeys"))[w as usize], None => Combo { mods: 0, vk: s.int("trigger") } }
 }
 
 impl View for SetShortcut {
@@ -93,14 +101,21 @@ impl View for SetShortcut {
         if let Some(c) = app.recorded.take() { self.combo = c; }
         let (l, t) = (ui.lang, ui.theme);
         let mut all = keys::parse(app.store.settings().get("hotkeys"));
-        let error = keys::problem(&all, self.which, self.combo).map(|p| match p {
+        let error = self.which.and_then(|w| keys::problem(&all, w, self.combo)).map(|p| match p {
             Problem::NoModifier => l.tr("Add Ctrl, Alt or Win", "Thêm Ctrl, Alt hoặc Win").to_string(),
             Problem::UsedBy(s) => format!("{}: {}", l.tr("Already used for", "Đã dùng cho"), l.pick(s.label())),
         });
         let button = |en, vi, main| Choice { text: l.tr(en, vi), main, on: !main || error.is_none() };
-        let buttons = [button("Save", "Lưu", true), button("Reset", "Đặt lại", false), button("Turn off", "Tắt", false), button("Cancel", "Hủy", false)];
+        let mut buttons = vec![button("Save", "Lưu", true), button("Reset", "Đặt lại", false), button("Cancel", "Hủy", false)];
+        let (title, text) = if self.which.is_some() {
+            buttons.push(button("Turn off", "Tắt", false));
+            buttons.swap(2, 3);
+            (l.tr("Set a shortcut", "Đặt phím tắt"), l.tr("Press the keys you want. Use Ctrl, Alt or Win.", "Nhấn tổ hợp phím bạn muốn. Cần có Ctrl, Alt hoặc Win."))
+        } else {
+            (l.tr("Set the key", "Đặt phím"), l.tr("Press the key to use while dragging.", "Nhấn phím bạn muốn dùng khi đang kéo."))
+        };
         let caps = self.combo.caps();
-        let used = frame(ui, l.tr("Set a shortcut", "Đặt phím tắt"), l.tr("Press the keys you want. Use Ctrl, Alt or Win.", "Nhấn tổ hợp phím bạn muốn. Cần có Ctrl, Alt hoặc Win."), &buttons, &mut |ui| {
+        let used = frame(ui, title, text, &buttons, &mut |ui| {
             ui.space(16.0);
             ui.card(ID.at(10), &mut |ui| {
                 let r = ui.row(54.0);
@@ -117,14 +132,16 @@ impl View for SetShortcut {
         let mut save = None;
         match used {
             Some(0) => save = Some(self.combo),
-            Some(1) => self.combo = keys::parse(Settings::default().get("hotkeys"))[self.which as usize],
-            Some(2) => save = Some(Combo::OFF),
+            Some(1) => self.combo = saved(self.which, &Settings::default()),
+            Some(2) if self.which.is_some() => save = Some(Combo::OFF),
             Some(_) => ui.close(),
             None => if ui.take_key(Key::Escape) { ui.close(); },
         }
         if let Some(c) = save {
-            all[self.which as usize] = c;
-            app.store.set("hotkeys", &keys::print(&all));
+            match self.which {
+                Some(w) => { all[w as usize] = c; app.store.set("hotkeys", &keys::print(&all)); }
+                None => app.store.set("trigger", &c.vk.to_string()),
+            }
             ui.close();
         }
     }

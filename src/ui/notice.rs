@@ -56,31 +56,31 @@ impl Notice {
 }
 
 const UNDO: char = '\u{E7A7}';
-const INFO: char = '\u{E946}';
-const RUNS: char = '\u{E895}';
-const SHOW: Text = ("Show", "Hiện tệp");
+pub const INFO: char = '\u{E946}';
+pub const RUNS: char = '\u{E895}';
+pub const SHOW: Text = ("Show", "Hiện tệp");
 const DETAILS: Text = ("Details", "Chi tiết");
 
 #[derive(Default, Debug, PartialEq)]
 struct Content { icon: char, title: String, detail: String, done: Option<f32>, buttons: Vec<(Text, Act)> }
 
-fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into() }
-fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
+pub fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into() }
+pub fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
 /// "3 of 12"
 pub fn part(done: usize, all: usize, l: Lang) -> String { format!("{done}{}{all}", l.tr(" of ", "/")) }
 
 /// The stored text of a reason for the user.
-fn reason(text: &str, l: Lang) -> String {
+pub fn reason(text: &str, l: Lang) -> String {
     let (r, detail) = Reason::parse(text);
     match (r, detail) { (Reason::Other, d) => d.into(), (r, "") => l.pick(r.label()).into(), (r, d) => format!("{}: {d}", l.pick(r.label())) }
 }
 
 /// What a job does, as in the list of jobs.
 pub fn job_title(work: &Work, l: Lang) -> String {
-    let op = match work {
-        Work::Images { settings, .. } => Op::Convert(settings.format),
-        Work::Op { op, .. } => *op,
-    };
+    op_title(match work { Work::Images { settings, .. } => Op::Convert(settings.format), Work::Op { op, .. } => *op }, l)
+}
+
+pub fn op_title(op: Op, l: Lang) -> String {
     let label = registry::all().find(|d| d.id == registry::id_of(op)).map_or("", |d| l.pick(d.label));
     match op {
         Op::Convert(_) | Op::Audio(_) if label.is_empty() => l.tr("Compress images", "Nén ảnh").into(), // every file keeps its format
@@ -171,7 +171,7 @@ impl View for Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::jobs::ItemResult, domain::{conversion::OutputFormat, undo::Undo}};
+    use crate::{app::jobs::{ItemResult, Taken}, domain::{conversion::OutputFormat, undo::Undo}};
     use std::time::SystemTime;
 
     fn job(op: Op, status: Status, total: usize, results: &[Result<&str, &str>]) -> Job {
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(both(&j), [is("Converted 2 images to WebP", "a.webp and 1 more", &["Undo", "Show"]), is("Đã chuyển 2 ảnh sang WebP", "a.webp và 1 tệp khác", &["Hoàn tác", "Hiện tệp"])]);
         let mut j = job(Op::Zip, Status::Succeeded, 1, &[Ok("Archive.zip")]);
         assert_eq!(both(&j)[1], is("Nén thành ZIP, xong", "Archive.zip", &["Hoàn tác", "Hiện tệp"]));
-        j.undone = true;
+        j.undone = Taken::All;
         assert_eq!(both(&j)[0], is("Compress to ZIP, done", "Archive.zip", &["Show"]));
     }
 

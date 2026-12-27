@@ -2,10 +2,10 @@
 use super::wide;
 use std::{path::Path, process::Command};
 use windows::{Wdk::System::SystemServices::RtlGetVersion, Win32::{
-    Foundation::{ERROR_SUCCESS, LPARAM, RECT},
+    Foundation::{ERROR_SUCCESS, FILETIME, LPARAM, RECT, SYSTEMTIME},
     Globalization::{GEO_LATITUDE, GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, GetSysColor, HDC, HMONITOR, MONITORINFO, SYS_COLOR_INDEX},
-    System::{Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW}, SystemInformation::{GetLocalTime, OSVERSIONINFOW}},
+    System::{Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW}, SystemInformation::{GetLocalTime, OSVERSIONINFOW}, Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}},
     UI::{Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW}, HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, WindowsAndMessaging::{MONITORINFOF_PRIMARY, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW}},
 }, core::{BOOL, PCWSTR, PWSTR, w}};
 
@@ -47,6 +47,24 @@ pub fn speaks_vietnamese() -> bool {
     // SAFETY: `len` is the room in `text`.
     let known = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(PWSTR(text.as_mut_ptr())), &mut len).is_ok() };
     known && String::from_utf16_lossy(&text[..2]).eq_ignore_ascii_case("vi")
+}
+
+/// A moment on the clock of this PC.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Local { pub year: u16, pub month: u16, pub day: u16, pub hour: u16, pub minute: u16 }
+
+impl Local { pub fn date(&self) -> (u16, u16, u16) { (self.year, self.month, self.day) } }
+
+/// `seconds` since 1970, with the summer time of that day.
+pub fn local(seconds: u64) -> Local {
+    let ticks = seconds.saturating_add(11_644_473_600).saturating_mul(10_000_000); // since 1601, in 100 ns
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    // SAFETY: all pointers are to this stack.
+    unsafe {
+        let _ = FileTimeToSystemTime(&FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 }, &mut utc);
+        if SystemTimeToTzSpecificLocalTime(None, &utc, &mut here).is_err() { here = utc; }
+    }
+    Local { year: here.wYear, month: here.wMonth, day: here.wDay, hour: here.wHour, minute: here.wMinute }
 }
 
 /// Month on the clock of this PC, 1 to 12.
@@ -128,6 +146,10 @@ mod tests {
     #[test]
     fn windows_answers() {
         assert!(build() >= 10_240, "{}", build());
+        let (now, then) = (crate::app::now(), std::time::Instant::now());
+        assert_eq!(local(now).month as u32, month());
+        assert!(local(1_800_000_000).year == 2027 && then.elapsed().as_millis() < 50);
+        local(u64::MAX); // from a damaged history file
         let all = monitors();
         assert_eq!(all.iter().filter(|m| m.primary).count(), 1, "{all:?}");
         for m in all { assert!(m.scale >= 1.0 && m.work.right > m.work.left && m.work.bottom <= m.whole.bottom, "{m:?}"); }

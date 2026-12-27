@@ -172,12 +172,19 @@ fn history_keeps_unknown_jobs_and_drops_old_and_broken_lines() {
     assert_eq!((e.finished, e.status, e.total), (NOW - 500, Status::Partial, 2));
     let items = h.items(e).unwrap();
     assert_eq!((items[0].output.clone(), items[1].output.clone()), (Ok("C:\\a.png".into()), Err("Blocked: odd".into())));
-    h.append(NOW, "image.batch", Status::Failed, 1, &[result("C:\\Ảnh.png", Err("a\tb\nc"))]).unwrap();
+    h.append(7, NOW, "image.batch", Status::Failed, 1, &[result("C:\\Ảnh.png", Err("a\tb\nc"))]).unwrap();
     for h in [&h, &History::open(file.clone(), 30, NOW)] {
         assert_eq!(h.entries().len(), 3);
         assert_eq!(h.items(&h.entries()[0]).unwrap()[0].output, Err("a b c".into()));
         assert_eq!(h.items(&h.entries()[2]).unwrap().len(), 2, "older jobs are still found");
     }
+    assert_eq!((h.entries()[0].job, h.entries()[2].job), (Some(7), None), "only a job of this run can still be in the list");
+    let s = &h.entries()[2].summary;
+    assert_eq!((s.first.clone(), s.done, s.failed, s.errors[0].input.clone()), (Some("C:\\a.png".into()), 1, 1, "C:\\b.jpg".into()));
+    // Fewer days: older jobs go from the file too, and the items of the others are still found.
+    h.prune(1, NOW + 86_400 - 450);
+    assert_eq!(h.entries().iter().map(|e| (e.op.as_str(), h.items(e).unwrap().len())).collect::<Vec<_>>(), [("image.batch", 1), ("future.op", 1)]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
     h.clear().unwrap();
     assert!(h.entries().is_empty() && History::open(file, 30, NOW).entries().is_empty());
     let _ = std::fs::remove_dir_all(d);
@@ -187,7 +194,7 @@ fn history_keeps_unknown_jobs_and_drops_old_and_broken_lines() {
 fn history_lists_the_newest_200_and_keeps_the_rest_in_the_file() {
     let d = dir("history-long");
     let mut h = History::open(d.join("jobs.tsv"), 30, NOW);
-    for i in 0..230 { h.append(NOW + i, "action.zip", Status::Succeeded, 1, &[result("C:\\a", Ok("C:\\a.zip"))]).unwrap(); }
+    for i in 0..230 { h.append(i, NOW + i, "action.zip", Status::Succeeded, 1, &[result("C:\\a", Ok("C:\\a.zip"))]).unwrap(); }
     for h in [&h, &History::open(d.join("jobs.tsv"), 30, NOW)] { assert_eq!((h.entries().len(), h.entries()[0].finished, h.entries()[199].finished), (200, NOW + 229, NOW + 30)); }
     assert_eq!(std::fs::read_to_string(d.join("jobs.tsv")).unwrap().lines().count(), 230);
     let _ = std::fs::remove_dir_all(d);
@@ -208,7 +215,7 @@ fn history_is_the_same_file_as_in_v040() {
     let mut h = History::open(file.clone(), 30, now);
     assert_eq!((h.entries()[0].op.as_str(), h.entries()[0].status), (op.id, Status::Succeeded));
     assert_eq!(h.items(&h.entries()[0]).unwrap()[0].output, Ok(d.join("a.bmp")));
-    h.append(now, "action.zip", Status::Partial, 2, &[result("C:\\a", Ok("C:\\a.zip")), result("C:\\b", Err("Cancelled"))]).unwrap();
+    h.append(1, now, "action.zip", Status::Partial, 2, &[result("C:\\a", Ok("C:\\a.zip")), result("C:\\b", Err("Cancelled"))]).unwrap();
     let mut old = Jobs::new(Arc::new(|| {}));
     old.load_history(file, 30);
     assert_eq!((old.list.len(), old.list[1].status, old.list[1].items.len()), (2, Status::Partial, 2));

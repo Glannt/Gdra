@@ -55,7 +55,7 @@ pub enum Ask {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Role { Text, Heading, Image, Group, Progress, Button, Switch, CheckBox, Radio, Choice, Slider, Field, Tab, List, ListItem, /** Of a scroll bar. */ Thumb }
+pub enum Role { Text, Heading, Image, Group, Progress, Button, Switch, CheckBox, Radio, Choice, Slider, Field, Tab, List, ListItem, /** Only for the pointer, such as a scroll bar. */ Thumb }
 
 impl Role {
     pub(super) fn takes_focus(self) -> bool { matches!(self, Self::Button | Self::Switch | Self::CheckBox | Self::Radio | Self::Choice | Self::Slider | Self::Field | Self::Tab | Self::List) }
@@ -426,6 +426,8 @@ impl<'a> Ui<'a> {
     }
 
     pub fn focus(&mut self, id: Id) { self.state.focus = Some(id); }
+    /// Has the focus and shows it.
+    pub fn is_focused(&self, id: Id) -> bool { self.state.show_focus && self.state.focus == Some(id) }
 
     /// Closes the window after this pass.
     pub fn close(&mut self) { self.state.ask = Some(Ask::Close); }
@@ -561,6 +563,9 @@ impl<'a> Ui<'a> {
     }
 
     pub(super) fn offset(&self, id: Id) -> f32 { self.state.areas.iter().find(|a| a.id == id).map_or(0.0, |a| a.offset) }
+
+    /// So far outside of what shows that nothing need be made for it; Tab still finds the next control beyond the edge.
+    pub fn is_far(&self, r: Rect) -> bool { self.clip.inset(0.0, -200.0).intersect(r).is_empty() }
 
     /// Nothing `f` makes shows or can be hit outside `r`.
     pub(super) fn clipped(&mut self, id: Id, r: Rect, f: &mut dyn FnMut(&mut Ui<'a>)) {

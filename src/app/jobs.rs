@@ -13,8 +13,17 @@ impl Status {
 }
 
 /// What became of one input: the new file, or the text of a `Reason`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemResult { pub input: PathBuf, pub output: Result<PathBuf, String> }
+
+impl ItemResult {
+    /// It went wrong; a cancelled file did not.
+    pub fn failed(&self) -> bool { self.output.as_ref().is_err_and(|e| Reason::parse(e).0 != Reason::Cancelled) }
+}
+
+/// Whether the results of a job were taken back. That is tried once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken { No, Running, All, NotAll }
 
 /// Finished jobs kept with their files; a job of 10,000 files takes some MB.
 const KEPT: usize = 20;
@@ -30,8 +39,7 @@ pub struct Job {
     pub current: Option<PathBuf>,
     pub undo: Vec<Undo>,
     pub finished: Option<SystemTime>,
-    /// Set once undo began (a second undo is refused).
-    pub undone: bool,
+    pub undone: Taken,
     cancelled: bool,
 }
 
@@ -46,12 +54,12 @@ pub enum News { Ended(u64), Undone(Undone) }
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, undo: Vec::new(), finished: None, undone: false, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, undo: Vec::new(), finished: None, undone: Taken::No, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
     pub fn undo_open(&self, window: Duration) -> bool {
-        !self.undone && !self.undo.is_empty() && self.finished.is_some_and(|f| f.elapsed().is_ok_and(|e| e < window))
+        self.undone == Taken::No && !self.undo.is_empty() && self.finished.is_some_and(|f| f.elapsed().is_ok_and(|e| e < window))
     }
 }
 
@@ -64,7 +72,7 @@ pub struct Jobs {
     pub list: Vec<Job>,
     /// Newest first; also has the jobs of earlier runs.
     pub history: History,
-    /// The last finished job could not be written to the history.
+    /// The last change of the history could not be written.
     pub not_saved: bool,
     /// See `host::SILENCE`; tests shorten it.
     pub silence: Duration,
@@ -149,7 +157,7 @@ impl Jobs {
         let now = SystemTime::now();
         j.finished = Some(now);
         let secs = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.not_saved = self.history.append(secs, j.work.id(), j.status, j.total, &j.items).is_err();
+        self.not_saved = self.history.append(j.id, secs, j.work.id(), j.status, j.total, &j.items).is_err();
         let mut old = self.list.iter().filter(|j| !j.status.active()).count().saturating_sub(KEPT);
         self.list.retain(|j| j.status.active() || { let drop = old > 0; old = old.saturating_sub(1); !drop });
     }
@@ -177,24 +185,18 @@ impl Jobs {
         }
     }
 
-    /// Inputs of a finished job that failed (not cancelled) and can run again.
-    pub fn retryable(&self, id: u64) -> Vec<PathBuf> {
-        let Some(j) = self.list.iter().find(|j| j.id == id && !j.status.active() && !j.work.is_aggregate()) else { return Vec::new() };
-        j.items.iter().filter(|i| i.output.as_ref().is_err_and(|e| Reason::parse(e).0 != Reason::Cancelled)).map(|i| i.input.clone()).collect()
-    }
-
-    /// Runs the failed files of a job again, with the same settings, as a new job.
-    pub fn retry(&mut self, id: u64) -> Option<u64> {
-        let files = FileContext::new(self.retryable(id));
-        let work = self.list.iter().find(|j| j.id == id)?.work.clone();
-        self.submit(work, files)
+    /// The failed files of a finished job and what was to be done with them, for a new job. Cancelled files did not fail.
+    pub fn again(&self, id: u64) -> Option<(Work, Vec<PathBuf>)> {
+        let j = self.list.iter().find(|j| j.id == id && !j.status.active() && !j.work.is_aggregate())?;
+        let files: Vec<PathBuf> = j.items.iter().filter(|i| i.failed()).map(|i| i.input.clone()).collect();
+        (!files.is_empty()).then(|| (j.work.clone(), files))
     }
 
     /// Takes back every result of the job that is still as it was made; `poll` tells how it went. False when there is no
     /// such job or its undo began before. A worker does it: the code of the Recycle Bin keeps 2 MB in the process that
     /// used it.
     pub fn undo(&mut self, id: u64) -> bool {
-        let Some(job) = self.list.iter_mut().find(|j| j.id == id && !j.status.active() && !j.undone && !j.undo.is_empty()) else { return false };
+        let Some(job) = self.list.iter_mut().find(|j| j.id == id && !j.status.active() && j.undone == Taken::No && !j.undo.is_empty()) else { return false };
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
         let tell = Arc::new(move |answer| { let _ = tx.send(Event::Undo(id, answer)); notify(); });
         let end = tell.clone();
@@ -202,7 +204,7 @@ impl Jobs {
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
         self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left });
-        job.undone = true;
+        job.undone = Taken::Running;
         true
     }
 
@@ -219,6 +221,7 @@ impl Jobs {
                 let mut u = self.undoing.swap_remove(at);
                 // The worker did not start or broke down.
                 if u.result.refused.is_none() { u.result.refused = u.left.into_iter().flatten().next().map(|p| (p, Reason::Internal)); }
+                if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.undone = if u.result.refused.is_none() { Taken::All } else { Taken::NotAll }; }
                 return Some(u.result);
             }
         }
@@ -226,9 +229,8 @@ impl Jobs {
     }
 
     /// Forgets finished jobs here and in the history file. Running jobs stay.
-    pub fn clear(&mut self) -> std::io::Result<()> {
-        self.history.clear()?;
-        self.list.retain(|j| j.status.active());
-        Ok(())
+    pub fn clear(&mut self) {
+        self.not_saved = self.history.clear().is_err();
+        if !self.not_saved { self.list.retain(|j| j.status.active()); }
     }
 }
