@@ -1,5 +1,6 @@
-//! What Gdra asks of Windows outside its own windows: tray icon, native menus, input hooks, shell, registry,
-//! monitors, other processes.
+//! What Gdra asks of Windows outside its own windows: tray icon, native menus, input hooks, dropped files, shell,
+//! registry, monitors, other processes.
+pub mod drop;
 pub mod hooks;
 pub mod keys;
 pub mod menu;

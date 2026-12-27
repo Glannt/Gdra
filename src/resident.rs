@@ -1,7 +1,7 @@
 //! The program that stays: one hidden window for the tray icon, for news from other threads and processes and for
 //! changes of Windows itself; it does what pages asked for (`app::Command`). Its thread owns all windows and sleeps in
 //! `GetMessageW`.
-use crate::{app::{App, Command}, security, shortcuts, ui::{i18n::Lang, main_window::MainWindow, window}, win::{WM_INPUT, WM_SHOW, WM_TRAY, WM_WORK, hooks::Signal, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
+use crate::{app::{App, Command}, security, shortcuts, ui::{dialog::SavePreset, i18n::Lang, main_window::MainWindow, window}, win::{WM_INPUT, WM_SHOW, WM_TRAY, WM_WORK, hooks::Signal, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
 use std::{cell::{Cell, RefCell}, ffi::OsString, path::PathBuf, sync::Arc};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM}, System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::{NIN_SELECT, NINF_KEY}, WindowsAndMessaging::*}}, core::{HSTRING, PCWSTR, w}};
@@ -22,8 +22,10 @@ struct Options {
     at: Option<(i32, i32)>,
     /// Debug builds: opens the gallery of controls instead.
     gallery: bool,
-    /// Debug builds: these count as selected in Explorer in an isolated run.
+    /// Debug builds: these count as selected in Explorer, and as chosen in a file dialog, in an isolated run.
     pick: Vec<PathBuf>,
+    /// To add to the Images page.
+    files: Vec<PathBuf>,
 }
 
 impl Options {
@@ -40,7 +42,9 @@ impl Options {
                 Some("--gallery") => o.gallery = true,
                 #[cfg(debug_assertions)]
                 Some("--pick") => o.pick.extend(args.next().map(PathBuf::from)),
-                _ => {} // from another version, or the "-Embedding" of COM
+                _ if a.to_string_lossy().starts_with('-') => {} // from another version, or the "-Embedding" of COM
+                // The folder of the user may be another than that of the first Gdra.
+                _ => o.files.extend(std::path::absolute(&a)),
             }
         }
         match (isolated, data) {
@@ -62,7 +66,7 @@ thread_local! {
 pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let options = match Options::parse(args) { Ok(o) => o, Err(e) => { eprintln!("{e}"); return 2 } };
     let isolated = options.isolated.is_some();
-    if !isolated && !process::is_first(process::MUTEX) { process::show_first(CLASS); return 0; }
+    if !isolated && !process::is_first(process::MUTEX) { process::show_first(CLASS, &options.files); return 0; }
     match run(options) { Ok(()) => 0, Err(e) => { eprintln!("{e}"); 1 } }
 }
 
@@ -81,7 +85,7 @@ fn run(o: Options) -> windows::core::Result<()> {
     window::start(app, o.at.is_some());
     if !isolated { TRAY.set(Some(Tray::new(hidden, &tip()))); }
     shortcuts::start(hidden, o.pick);
-    if o.gallery { show_gallery(); } else if !hide { show_main(None); }
+    if o.gallery { show_gallery(); } else if !o.files.is_empty() { add(o.files); } else if !hide { show_main(None); }
     let mut m = MSG::default();
     // SAFETY: the message loop of this thread. `TranslateMessage` is for the text boxes.
     unsafe {
@@ -134,6 +138,12 @@ pub fn show_main(page: Option<&str>) {
     }) else { return };
     let _ = window::open(spec, Box::new(MainWindow::default()));
     if page.is_some() { window::update_all(); }
+}
+
+/// Files from a command line.
+fn add(files: Vec<PathBuf>) {
+    window::app(|a| a.drop_images(files));
+    show_main(Some("images"));
 }
 
 fn paused() -> bool { window::app(|a| !a.module_on("wheel")).unwrap_or(false) }
@@ -208,6 +218,10 @@ fn work() {
             Command::Licences => open_licences(),
             Command::EditShortcut(which) => shortcuts::edit(which),
             Command::ClearHistory => shortcuts::ask_to_clear(),
+            Command::Choose(what) => shortcuts::choose(what),
+            Command::Convert { only_selected } => shortcuts::convert(only_selected),
+            Command::SavePreset => { let _ = window::open(SavePreset::spec(), Box::new(SavePreset::default())); }
+            Command::Files(files) => add(files),
             Command::Keys => shortcuts::set_hooks(),
             Command::Do(act) => shortcuts::act(act),
             Command::Picked(d, files) => shortcuts::picked(d, files),
@@ -231,6 +245,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
     match m {
         WM_WORK => work(),
         WM_SHOW => show_main(None),
+        WM_COPYDATA => {
+            // SAFETY: this is that message.
+            let files = unsafe { process::files(l) };
+            if files.is_empty() { return LRESULT(0); }
+            window::app(|a| a.later(Command::Files(files)));
+            return LRESULT(1);
+        }
         WM_INPUT => if let Some(s) = Signal::unpack(w, l) { shortcuts::signal(s); },
         WM_TIMER => shortcuts::timer(w.0),
         WM_TRAY => match l.0 as u32 & 0xFFFF {
@@ -261,6 +282,8 @@ mod tests {
         assert!(parse(&["--isolated"]).is_err() && parse(&["--data", "D:\\t", "--isolated"]).is_ok() && parse(&["--isolated", "--data"]).is_err());
         assert_eq!(parse(&["--data", "D:\\t"]).unwrap(), Options::default(), "alone it means nothing, so nobody edits the wrong settings");
         assert!(parse(&["--minimized"]).unwrap().minimized);
+        let o = parse(&["-Embedding", "D:\\a b.png", "--later", "c.png"]).unwrap();
+        assert_eq!(o.files, [PathBuf::from("D:\\a b.png"), std::env::current_dir().unwrap().join("c.png")]);
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! What happens after a shortcut, a drag to the wheel or a button of a notice: ask Explorer, open the wheel, start the
 //! job, say what became of it. Runs on the thread of the resident; slow questions go to a thread or worker of their own,
 //! whose answers come back through `later`.
-use crate::{app::{Act, App, host, jobs::News}, domain::{context::{FileContext, Item}, reason::Reason, registry::{self, Descriptor, Op}},
+use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, Item}, reason::Reason, registry::{self, Descriptor, Op}},
     ipc::{FromWorker, Pick, Task}, resident, ui::{dialog::{Confirm, SetShortcut}, i18n::Lang, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
     win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system}};
-use std::{cell::{Cell, RefCell}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}}};
+use std::{cell::{Cell, RefCell}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
 
 /// Explorer gets this long to say what is selected; after that nothing is.
@@ -27,7 +27,9 @@ thread_local! {
     /// Number of the drag over the wheel, and what was dropped before its files were known.
     static DRAG: Cell<u32> = const { Cell::new(0) };
     static DROPPED: RefCell<Vec<(u32, Descriptor)>> = const { RefCell::new(Vec::new()) };
-    /// Files that stand for the selection in an isolated run, which never asks Explorer.
+    /// A file dialog is open or on its way.
+    static CHOOSING: Cell<bool> = const { Cell::new(false) };
+    /// Files that stand for the selection and for the answer of a file dialog in an isolated run, which has neither.
     static PICK: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -61,7 +63,7 @@ pub fn stop() {
 pub fn work() {
     let answers = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner()));
     for f in answers { f(); }
-    for news in window::app(|a| a.jobs.poll()).unwrap_or_default() {
+    for news in window::app(App::poll).unwrap_or_default() {
         match news {
             News::Ended(id) => { stop_timer(JOBS + id as usize); say(Notice::Job(id)); }
             News::Undone(u) => say(Notice::Undone(u)),
@@ -235,9 +237,43 @@ fn retry(id: u64) {
     }));
 }
 
-/// Starts a worker whose end nobody waits for; Windows ends it together with Gdra.
-fn in_worker(task: Task, each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) {
-    let _ = std::env::current_exe().and_then(|exe| host::ask(exe, task, Vec::new(), each, done));
+/// Starts a worker whose end nobody waits for; Windows ends it together with Gdra. False when it could not be tried.
+fn in_worker(task: Task, each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> bool {
+    std::env::current_exe().and_then(|exe| host::ask(exe, task, Vec::new(), each, done)).is_ok()
+}
+
+// ---- the Images page
+
+/// Opens a file dialog over the main window. One at a time: until it shows, the user could ask again.
+pub fn choose(what: Choose) {
+    if CHOOSING.replace(true) { return; }
+    let take = move |paths: Vec<PathBuf>| {
+        CHOOSING.set(false);
+        window::app(|a| match what {
+            Choose::Output => if let Some(folder) = paths.into_iter().next() { a.set_output(Some(folder)); },
+            Choose::Images | Choose::Folder => a.add_images(paths),
+        });
+    };
+    if resident::is_isolated() { return take(PICK.with_borrow(Vec::clone)); }
+    let l = window::lang();
+    let title = match what { Choose::Images => l.tr("Add images", "Thêm ảnh"), Choose::Folder => l.tr("Add folder", "Thêm thư mục"), Choose::Output => l.tr("Output folder", "Thư mục kết quả") };
+    let owner = window::find("main").map_or(0, |w| w.0 as u64);
+    let (tx, rx) = mpsc::channel();
+    let each = move |m| if let FromWorker::Picked(p) = m { let _ = tx.send(p); };
+    let done = move |end: Result<(), Reason>| {
+        let paths = rx.try_iter().collect();
+        later(move || {
+            // A dialog that broke down leaves its owner disabled.
+            if end.is_err() { window::enable("main"); }
+            take(paths);
+            window::update_all();
+        });
+    };
+    if !in_worker(Task::Pick(Pick { folder: what != Choose::Images, title: title.into(), owner }), each, done) { CHOOSING.set(false); }
+}
+
+pub fn convert(only_selected: bool) {
+    if let Some(id) = window::app(|a| a.convert_images(only_selected)).flatten() { started(id); window::update_all(); }
 }
 
 // ---- the clipboard

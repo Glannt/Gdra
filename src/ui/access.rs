@@ -122,7 +122,7 @@ mod tests {
     fn of(view: &mut dyn FnMut(&mut Ui)) -> TreeUpdate {
         let text = TextEngine::new().unwrap();
         let mut s = UiState::default();
-        s.handle(Env { text: &text, theme: &theme::DARK, lang: Lang::En }, (400.0, 300.0), Event::None, view);
+        s.handle(Env { text: &text, theme: &theme::DARK, lang: Lang::En, scale: 1.0 }, (400.0, 300.0), Event::None, view);
         tree(s.nodes(), None, 1.5, "Gdra")
     }
     fn find(t: &TreeUpdate, role: To) -> Vec<&accesskit::Node> { t.nodes.iter().map(|n| &n.1).filter(|n| n.role() == role).collect() }

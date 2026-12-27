@@ -7,7 +7,7 @@ use windows::{Win32::{Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, 
     System::{Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx}, Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next}, ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
         StationsAndDesktops::{CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, GetThreadDesktop, GetUserObjectInformationW, UOI_NAME},
         Threading::{CREATE_NO_WINDOW, CreateProcessW, GetCurrentThreadId, GetExitCodeProcess, GetProcessTimes, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject}},
-    UI::{Accessibility::*, Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_UP}, WindowsAndMessaging::*}}, core::{HSTRING, Interface, PCWSTR, PWSTR, w}};
+    UI::{Accessibility::*, HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext}, Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_UP}, WindowsAndMessaging::*}}, core::{HSTRING, Interface, PCWSTR, PWSTR, w}};
 
 const DESKTOP: &str = "GdraTests";
 
@@ -23,7 +23,11 @@ fn desktop() -> String {
 
 /// True on the invisible desktop. Elsewhere it runs this test there and passes its result on.
 fn hidden(test: &str) -> bool {
-    if desktop().starts_with(DESKTOP) { return true; }
+    if desktop().starts_with(DESKTOP) {
+        // Real pixels, whatever the scale of the monitor is.
+        unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
+        return true;
+    }
     let name = HSTRING::from(format!("{DESKTOP}-{test}"));
     // SAFETY: `name` and `command` outlive the calls; all handles are closed.
     unsafe {
@@ -478,6 +482,103 @@ fn a_long_job_shows_its_progress_and_the_exit_asks() {
     assert!(wait("the end", || g.process.try_wait().unwrap()).success());
 }
 
+/// A picture that gets smaller with less quality.
+fn photo(path: &Path, w: u32, h: u32) {
+    let bit = |x: u32, y: u32| (x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503)).wrapping_mul(0x9E37_79B9) >> 28;
+    image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 200 / w + bit(x, y)) as u8, (y * 200 / h + bit(y, x)) as u8, ((x + y) * 200 / (w + h)) as u8])).save(path).unwrap();
+}
+/// The first name of this kind that has `part` in it.
+fn with_part(r: &Reader, w: HWND, kind: UIA_CONTROLTYPE_ID, part: &str) -> String { wait(part, || names(r, w, kind).into_iter().find(|n| n.contains(part))) }
+
+#[test]
+fn images_are_added_previewed_and_converted() {
+    if !hidden("images_are_added_previewed_and_converted") { return; }
+    let dir = std::env::temp_dir().join(format!("gdra-window-images-{}", std::process::id()));
+    let more = dir.join("more");
+    std::fs::create_dir_all(more.join("deep")).unwrap();
+    for (p, w) in [(dir.join("a.jpg"), 640), (more.join("b.jpg"), 320), (more.join("deep").join("c.jpg"), 320), (dir.join("d.jpg"), 320)] { photo(&p, w, 240); }
+    std::fs::write(dir.join("notes.txt"), "no image").unwrap();
+    let text = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let g = Gdra::start("images", "keep_format=0\nconvert_format=webp\nquality=80\n", &[&text("a.jpg"), "--pick", &text("more"), "--pick", &text("notes.txt"), "--pick", &text("a.jpg")]);
+    let (w, r) = (g.window(), Reader::new());
+
+    // Command line, a folder with its subfolder, and what cannot be added.
+    r.get(w, UIA_TextControlTypeId, "1 image");
+    press(&r, w, "Add folder");
+    r.get(w, UIA_TextControlTypeId, "3 images");
+    let bar = with_part(&r, w, UIA_TextControlTypeId, "skipped");
+    assert!(bar.contains("1 file was skipped: not images.") && bar.contains("1 already in the list."), "{bar}");
+
+    // The first image is selected by a key; its preview comes from a worker.
+    unsafe { r.get(w, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
+    post(w, WM_KEYDOWN, 0x24, 0); // Home
+    with_part(&r, w, UIA_TextControlTypeId, "640 × 240");
+    r.get(w, UIA_SliderControlTypeId, "Compare");
+    let first = with_part(&r, w, UIA_TextControlTypeId, "About ");
+    let quality = r.get(w, UIA_SliderControlTypeId, "Quality");
+    unsafe { quality.SetFocus().unwrap(); }
+    for _ in 0..30 { post(w, WM_KEYDOWN, 0x25, 0); }
+    g.wait_saved("quality=50");
+    wait("another estimate", || names(&r, w, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("About ") && *n != first));
+
+    // A preset: the box is open, Enter saves.
+    press(&r, w, "Save current settings…");
+    let dialog = wait("the dialog", || other(w));
+    let edit = wait("the text box", || unsafe { FindWindowExW(Some(dialog), None, w!("EDIT"), None) }.ok());
+    for c in "Mine".encode_utf16() { post(edit, WM_CHAR, c as usize, 0); }
+    post(edit, WM_KEYDOWN, VK_RETURN.0 as usize, 0);
+    wait("the dialog to go", || other(w).is_none().then_some(()));
+    wait("the preset", || g.saved().contains("Mine").then_some(()));
+    press(&r, w, "Delete this preset");
+    wait("no preset", || (!g.saved().contains("Mine")).then_some(()));
+
+    press(&r, w, "Convert 3 images");
+    with_part(&r, w, UIA_TextControlTypeId, "3 images done");
+    r.get(w, UIA_ButtonControlTypeId, "Open output folder");
+    for p in [dir.join("converted/a.webp"), more.join("converted/b.webp"), more.join("deep/converted/c.webp")] { assert!(p.exists(), "{}", p.display()); }
+    with_part(&r, w, UIA_ListItemControlTypeId, "smaller");
+
+    // Another Gdra sends a file; anything else is not taken.
+    let list: Vec<u16> = dir.join("d.jpg").to_str().unwrap().encode_utf16().chain([0]).collect();
+    let send = |kind: usize| {
+        let data = windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: kind, cbData: size_of_val(&list[..]) as u32, lpData: list.as_ptr() as _ };
+        unsafe { SendMessageW(g.hidden(), WM_COPYDATA, None, Some(LPARAM((&raw const data) as isize))).0 }
+    };
+    assert_eq!((send(7), send(0x4764_7261)), (0, 1));
+    r.get(w, UIA_TextControlTypeId, "4 images");
+    let row = with_part(&r, w, UIA_ListItemControlTypeId, "d.jpg");
+    assert!(row.contains("Waiting"), "{row}");
+
+    unsafe { pattern::<IUIAutomationSelectionItemPattern>(&r.get(w, UIA_TabItemControlTypeId, "Activity"), UIA_SelectionItemPatternId).Select().unwrap(); }
+    with_part(&r, w, UIA_TextControlTypeId, "WebP");
+    unsafe { pattern::<IUIAutomationSelectionItemPattern>(&r.get(w, UIA_TabItemControlTypeId, "Images"), UIA_SelectionItemPatternId).Select().unwrap(); }
+    press(&r, w, "Clear");
+    r.get(w, UIA_TextControlTypeId, "No images yet");
+    assert!(dir.join("a.jpg").exists(), "clearing forgets the list, not the files");
+}
+
+#[test]
+fn converting_images_is_canceled() {
+    if !hidden("converting_images_is_canceled") { return; }
+    unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
+    let dir = std::env::temp_dir().join(format!("gdra-window-cancel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    photo(&dir.join("hang.png"), 64, 48);
+    photo(&dir.join("hang.2.png"), 64, 48);
+    let text = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let g = Gdra::start("cancel", "keep_format=0\nconvert_format=jpg\nnotifications=0\n", &[&text("hang.png"), &text("hang.2.png")]);
+    let (w, r) = (g.window(), Reader::new());
+    press(&r, w, "Convert 2 images");
+    r.get(w, UIA_TextControlTypeId, "Converting 0 of 2");
+    with_part(&r, w, UIA_ListItemControlTypeId, "Processing…");
+    assert!(!unsafe { r.get(w, UIA_ButtonControlTypeId, "Clear").CurrentIsEnabled() }.unwrap().as_bool());
+    press(&r, w, "Cancel");
+    r.get(w, UIA_ButtonControlTypeId, "Convert 2 images");
+    let rows = names(&r, w, UIA_ListItemControlTypeId);
+    assert!(rows.len() == 2 && rows.iter().all(|n| n.contains("Skipped")), "{rows:?}");
+    assert!(!dir.join("converted/hang.2.jpg").exists());
+}
+
 // ---- memory and CPU
 
 /// `GDRA_EXE=<release exe> cargo test --test window_tests -- --ignored measure --nocapture`
@@ -545,6 +646,63 @@ fn measure_wheel() {
     open();
     std::thread::sleep(Duration::from_secs(2));
     println!("wheel open after 20 times: {}", g.state());
+}
+
+/// As `measure`, for the Images page. Files come from the command line, so nothing but the last part needs UI Automation.
+#[test]
+#[ignore = "measures a release build for a minute"]
+fn measure_images() {
+    let exe = std::env::var_os("GDRA_EXE").expect("GDRA_EXE is the release build");
+    if !hidden("measure_images") { return; }
+    let dir = std::env::temp_dir().join(format!("gdra-window-measure-many-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let small = dir.join("DSC_00000.png");
+    photo(&small, 16, 16);
+    for i in 1..10_000 { std::fs::copy(&small, dir.join(format!("DSC_{i:05}.png"))).unwrap(); }
+    let report = |g: &Gdra, what: &str| { std::thread::sleep(Duration::from_secs(5)); println!("{what}: {}", g.state()); };
+    {
+        let g = Gdra::start_exe(Path::new(&exe), "measure-many", "page=images\n", &[]);
+        let w = g.window();
+        report(&g, "Images, no files");
+        let list = dir.to_str().unwrap().encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let data = windows::Win32::System::DataExchange::COPYDATASTRUCT { dwData: 0x4764_7261, cbData: size_of_val(&list[..]) as u32, lpData: list.as_ptr() as _ };
+        unsafe { SendMessageW(g.hidden(), WM_COPYDATA, None, Some(LPARAM((&raw const data) as isize))); }
+        report(&g, "10,000 files");
+        let at = rect(w);
+        let place = (at.top + (at.bottom - at.top) * 3 / 4) << 16 | (at.left + (at.right - at.left) * 2 / 5);
+        let t = Instant::now();
+        for _ in 0..200 {
+            post(w, WM_MOUSEWHEEL, (-120_i32 << 16) as usize, place as isize);
+            unsafe { let _ = UpdateWindow(w); SendMessageW(w, WM_NULL, None, None); }
+        }
+        println!("200 wheel steps through 10,000 files: {:.1} ms each", t.elapsed().as_secs_f64() * 5.0);
+        report(&g, "10,000 files after scrolling");
+        let r = Reader::new();
+        r.get(w, UIA_TextControlTypeId, "10000 images");
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("DSC_0417.jpg");
+    photo(&big, 4000, 3000);
+    let g = Gdra::start_exe(Path::new(&exe), "measure-photo", "page=images\nkeep_format=0\nconvert_format=jpg\nquality=80\n", &[big.to_str().unwrap()]);
+    let w = g.window();
+    report(&g, "preview of 12 MP");
+    post(w, WM_CLOSE, 0, 0);
+    report(&g, "after closing");
+    post(g.hidden(), WM_SHOW, 0, 0);
+    let w = g.window();
+    report(&g, "opened again");
+    let r = Reader::new();
+    let about = || r.all(w).iter().find(|e| unsafe { e.CurrentControlType().ok() == Some(UIA_SliderControlTypeId) && e.CurrentName().is_ok_and(|n| n == "Compare") })
+        .map(|e| unsafe { pattern::<IUIAutomationValuePattern>(e, UIA_ValuePatternId).CurrentValue() }.unwrap().to_string());
+    let mut last = wait("a result", about);
+    unsafe { r.get(w, UIA_SliderControlTypeId, "Quality").SetFocus().unwrap(); }
+    for step in ["the first change (a new worker)", "the next one", "the next one"] {
+        let t = Instant::now();
+        for _ in 0..15 { post(w, WM_KEYDOWN, 0x25, 0); }
+        last = wait("another result", || about().filter(|a| *a != last));
+        println!("{step}: {} ms to {last}", t.elapsed().as_millis());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 impl Gdra {

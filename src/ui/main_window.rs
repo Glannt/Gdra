@@ -1,5 +1,5 @@
 //! The main window: navigation at the left, one page at the right. To add a page, add a row to `PAGES`.
-use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, files, general, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, files, general, images, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{App, Command, store::Notice}, domain::{modules::MODULES, registry::Text, settings::Window}};
 
 pub const KEY: &str = "main";
@@ -15,9 +15,13 @@ struct Page {
 
 /// Lines in the navigation come before these.
 const NEW_GROUP: [&str; 2] = ["wheel", "activity"];
+/// This page takes the height of the window and scrolls its parts by itself.
+const FILLS: &str = "images";
+/// In a window lower than this, such a page has no line about its purpose.
+const LOW: f32 = 560.0;
 
 static PAGES: &[Page] = &[
-    Page { id: "images", icon: '\u{EB9F}', name: None, purpose: ("Compress or convert images. Originals never change.", "Nén hoặc chuyển đổi ảnh. Ảnh gốc không bao giờ bị sửa."), draw: |_, _, _| {} },
+    Page { id: "images", icon: images::ICON, name: None, purpose: ("Compress or convert images. Originals never change.", "Nén hoặc chuyển đổi ảnh. Ảnh gốc không bao giờ bị sửa."), draw: |main, ui, app| images::ui(&mut main.images, ui, app) },
     Page { id: "audio", icon: '\u{E8D6}', name: None, purpose: ("Convert audio files and read their details.", "Chuyển đổi tệp âm thanh và xem thông tin của chúng."), draw: |_, _, _| {} },
     Page { id: "files", icon: files::ICON, name: None, purpose: ("Everyday file actions, and a shortcut that turns the clipboard into a file.", "Thao tác tệp hằng ngày và phím tắt lưu clipboard thành tệp."), draw: |_, ui, app| files::ui(ui, app) },
     Page { id: "scan", icon: '\u{EA18}', name: None, purpose: ("Checks images for hidden code before Gdra opens them.", "Kiểm tra mã ẩn trong ảnh trước khi Gdra mở."), draw: |_, _, _| {} },
@@ -36,7 +40,7 @@ impl Page {
 
 /// What the pages remember while the window is open.
 #[derive(Default)]
-pub struct MainWindow { wheel: wheel::State, activity: activity::State }
+pub struct MainWindow { pub(super) images: images::State, wheel: wheel::State, activity: activity::State }
 
 impl MainWindow {
     pub fn spec(app: &App) -> Spec { Spec { key: KEY, kind: Kind::Main, size: (1120.0, 700.0), min: (640.0, 480.0), saved: app.store.settings().window() } }
@@ -61,7 +65,10 @@ impl View for MainWindow {
         ui.within(all.cut_left(nav), &mut |ui| show(self, ui, app, page, if narrow { 16.0 } else { 24.0 }));
     }
 
-    fn closed(&mut self, app: &mut App, at: Window) { app.store.set("window", &at.to_string()); }
+    fn closed(&mut self, app: &mut App, at: Window) {
+        app.store.set("window", &at.to_string());
+        app.images.preview.clear();
+    }
 }
 
 fn nav_entry(ui: &mut Ui, app: &mut App, i: usize, p: &Page, selected: bool, narrow: bool) {
@@ -96,11 +103,12 @@ fn show(main: &mut MainWindow, ui: &mut Ui, app: &mut App, page: &Page, pad: f32
         ui.text_node(r, super::core::Role::Heading, name, t.text);
         ui.draw_text(name, Style::Title, r.cut_right(120.0), Align::Left, Overflow::End, t.text);
         if page.is_module() && labelled_switch(ui, SWITCH_ID, r.at_right(120.0, 32.0), name, on) { app.set_module(page.id, !on); }
-        if page.purpose.0.is_empty() { return; }
+        if page.purpose.0.is_empty() || page.id == FILLS && ui.area.bottom() < LOW { return; }
         ui.space(4.0);
         paragraph(ui, l.pick(page.purpose), Style::Body, t.text2);
     });
     let body = Rect { y: ui.area.y + used, h: ui.area.h - used, ..ui.area };
+    if page.id == FILLS { ui.within(column(ui, pad).intersect(body), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(main, ui, app))); return; }
     // Every page has its own scroll position.
     let id = ID.at(PAGES.iter().position(|p| p.id == page.id).unwrap_or(0));
     ui.scroll(id, body, &mut |ui| {

@@ -191,7 +191,7 @@ fn line(ui: &mut Ui, name: &str, f: &mut dyn FnMut(&mut Ui, usize, Rect)) {
 }
 
 /// A made-up picture; `coarse` rounds its colours like strong compression does.
-fn hills(coarse: u8) -> Pixels {
+pub(super) fn hills(coarse: u8) -> Pixels {
     let (w, h) = (640_u32, 400_u32);
     let data = (0..h).flat_map(|y| (0..w).flat_map(move |x| {
         let (x, y) = (x as f32 / w as f32, y as f32 / h as f32);

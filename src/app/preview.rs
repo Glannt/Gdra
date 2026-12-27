@@ -17,6 +17,8 @@ enum Event { Answer(FromWorker), Ended(Result<(), Reason>) }
 
 pub struct Preview {
     pub shown: Option<Shown>,
+    /// Goes up when `shown` may be another picture.
+    pub version: u32,
     /// The text of a `Reason`, when the last request failed.
     pub error: Option<String>,
     wanted: Option<Request>,
@@ -41,11 +43,12 @@ impl Preview {
     /// `notify`: see `App::open`.
     pub fn new(exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { shown: None, error: None, wanted: None, run: None, number: 0, again: false, exe, tx, rx, notify }
+        Self { shown: None, version: 0, error: None, wanted: None, run: None, number: 0, again: false, exe, tx, rx, notify }
     }
 
     /// Makes the page show this. Costs nothing when it does already.
     pub fn show(&mut self, mut r: Request) {
+        if self.exe.as_os_str().is_empty() { return; } // drawn into a file, where the pictures are given
         r.settings.output_dir = None; // changes nothing in the picture
         if let Some(w) = self.wanted.as_ref().filter(|w| w.path == r.path && is_near(w.area, r.area)) { r.area = w.area; }
         if self.wanted.as_ref() == Some(&r) { return; }
@@ -82,6 +85,7 @@ impl Preview {
     pub fn poll(&mut self) {
         while let Ok((number, event)) = self.rx.try_recv() {
             let Some(run) = self.run.as_mut().filter(|r| r.number == number) else { continue };
+            self.version = self.version.wrapping_add(1);
             match event {
                 Event::Answer(FromWorker::Picture(p)) if p.result => {
                     run.busy = false;

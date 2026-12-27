@@ -171,7 +171,8 @@ impl Images {
         (first, FileContext { items: rows.iter().map(|r| item(r.path.to_path_buf(), FileKind::Image)).collect() })
     }
 
-    fn began(&mut self, job: u64, first: usize, total: usize) {
+    /// This job works on these rows now.
+    pub fn began(&mut self, job: u64, first: usize, total: usize) {
         for r in &mut self.rows[first..first + total] { r.state = State::Waiting; }
         self.ended = None;
         self.run = Some(Run { job, first, total, seen: 0, good: 0, next: first, saved: 0 });
@@ -225,7 +226,19 @@ impl App {
         self.images.ended = None; // the bar shows the estimate again
     }
 
+    /// `None`: a folder beside each image.
+    pub fn set_output(&mut self, folder: Option<PathBuf>) { (self.images.folder, self.images.ended) = (folder, None); }
+
     pub fn add_images(&mut self, paths: Vec<PathBuf>) { self.images.add(paths, self.store.settings().flag("recursive")); }
+
+    /// Files came over the window or left it.
+    pub fn drag_images(&mut self, on: bool) { self.images.dragged = on && self.module_on("images"); }
+    /// Files were dropped on the window or came from the command line.
+    pub fn drop_images(&mut self, paths: Vec<PathBuf>) {
+        self.images.dragged = false;
+        self.store.set("page", "images");
+        if self.module_on("images") { self.add_images(paths); }
+    }
 
     pub fn presets(&self) -> Vec<Preset> { preset::load(self.store.settings().get("presets")) }
 

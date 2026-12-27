@@ -527,8 +527,9 @@ pub fn info_bar(ui: &mut Ui, id: Id, text: &str, button_label: &str, error: bool
 /// moved it. Each has a badge in its lower corner. Without a second picture the first fills the box.
 pub fn compare(ui: &mut Ui, id: Id, r: Rect, before: (&Pixels, &str), after: Option<(&Pixels, &str)>, split: f32) -> f32 {
     let size = |p: &Pixels| (p.width() as f32, p.height() as f32);
-    let u = ui.node(id, r, if after.is_some() { Role::Slider } else { Role::Image }, ui.lang.tr("Compare", "So sánh"), before.1);
-    ui.tag((split.to_bits(), after.map(|a| a.1)));
+    let (role, said) = match after { Some(a) => (Role::Slider, format!("{}; {}", before.1, a.1)), None => (Role::Image, before.1.to_string()) };
+    let u = ui.node(id, r, role, ui.lang.tr("Compare", "So sánh"), &said);
+    ui.tag(split.to_bits());
     let t = ui.theme;
     let x = if after.is_some() { r.x + r.w * split } else { r.right() };
     if let Some(c) = ui.canvas() {
@@ -611,7 +612,7 @@ mod tests {
     /// Runs `view` in a 400 x 300 window and hands every event to it.
     fn play(events: &[Event], view: &mut dyn FnMut(&mut Ui)) -> (UiState, Vec<Vec<Rect>>) {
         let text = TextEngine::new().unwrap();
-        let env = Env { text: &text, theme: &theme::DARK, lang: Lang::En };
+        let env = Env { text: &text, theme: &theme::DARK, lang: Lang::En, scale: 1.0 };
         let mut s = UiState::default();
         s.handle(env, (400.0, 300.0), Event::None, view);
         let dirty = events.iter().map(|e| s.handle(env, (400.0, 300.0), *e, view)).collect();

@@ -12,6 +12,8 @@ pub const KEEP: usize = 1;
 /// Keep the text and go on to the next or the previous control.
 pub const NEXT: usize = 2;
 pub const BACK: usize = 3;
+/// Keep the text; a dialog may take it as its main button.
+pub const ENTER: usize = 4;
 
 /// Opens it with the focus and all text selected. `at`: pixels in the window.
 pub fn open(parent: HWND, at: RECT, scale: f32, text: &str) -> Result<HWND> {
@@ -66,7 +68,7 @@ unsafe extern "system" fn procedure(edit: HWND, m: u32, w: WPARAM, l: LPARAM, _:
         let end = |how| { if let Ok(p) = GetParent(edit) { let _ = PostMessageW(Some(p), WM_CLOSE_EDIT, WPARAM(how), LPARAM(edit.0 as isize)); } LRESULT(0) };
         let key = |k| w.0 as u16 == k;
         match m {
-            WM_KEYDOWN if key(VK_RETURN.0) => return end(KEEP),
+            WM_KEYDOWN if key(VK_RETURN.0) => return end(ENTER),
             WM_KEYDOWN if key(VK_ESCAPE.0) => return end(DROP),
             WM_KEYDOWN if key(VK_TAB.0) => return end(if GetKeyState(VK_SHIFT.0 as i32) < 0 { BACK } else { NEXT }),
             // Their characters would only beep.

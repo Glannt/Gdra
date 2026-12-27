@@ -2,7 +2,7 @@
 //! (menu, text box, tooltip). All state of the program lives here in one cell, which is never borrowed while a call into
 //! Windows can come back as a message.
 use super::{access, canvas::{self, Color, Pt, Rect}, core::{Ask, Env, Event, Id, Key, Ui, UiState}, edit_box, i18n::Lang, text::TextEngine, theme::Theme};
-use crate::{app::App, domain::settings::Window as Saved, win::{menu, system::{self, Monitor}}};
+use crate::{app::App, domain::settings::Window as Saved, win::{drop::{self, Accept, Events}, menu, system::{self, Monitor}}};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute}, Gdi::{BeginPaint, ClientToScreen, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient}},
@@ -62,6 +62,7 @@ struct Win {
     tip: Option<HWND>,
     /// The node the tooltip is for.
     tipped: Option<Id>,
+    accept: Option<Accept>,
 }
 
 struct Host {
@@ -99,6 +100,11 @@ pub fn look() -> Option<(Rc<TextEngine>, Theme, Lang)> {
 }
 /// The open window with this key.
 pub fn find(key: &str) -> Option<HWND> { host(|h| h.windows.iter().find(|w| w.key == key).map(|w| w.hwnd)).flatten() }
+
+pub fn enable(key: &str) {
+    // SAFETY: plain call for a window of this thread.
+    if let Some(w) = find(key) { unsafe { let _ = EnableWindow(w, true); } }
+}
 
 /// Reads the look from the settings and Windows again and gives it to every window.
 pub fn refresh() {
@@ -161,19 +167,30 @@ pub fn open(spec: Spec, view: Box<dyn View>) -> windows::core::Result<()> {
         let made = host(|h| {
             if h.text.is_none() { h.text = Some(TextEngine::new()?.into()); }
             let access = accesskit_windows::Adapter::new(hwnd, false, access::Sender::new(hwnd));
-            h.windows.push(Win { hwnd, key: spec.key, kind: spec.kind, ends: None, min: spec.min, view, state: UiState::default(), scale: scale_of(hwnd), mica: false, tracked: false, access, edit: None, tip: None, tipped: None });
+            h.windows.push(Win { hwnd, key: spec.key, kind: spec.kind, ends: None, min: spec.min, view, state: UiState::default(), scale: scale_of(hwnd), mica: false, tracked: false, access, edit: None, tip: None, tipped: None, accept: None });
             Ok(())
         });
         if let Some(Err(e)) = made { let _ = DestroyWindow(hwnd); return Err(e); }
         dress(hwnd);
         event(hwnd, Event::None);
+        if spec.kind == Kind::Main { let accept = drop::accept(hwnd, DRAG); on(hwnd, |w| w.accept = accept); }
         if let Some(o) = owner { let _ = EnableWindow(o, false); }
         live(hwnd);
         let _ = ShowWindow(hwnd, if quiet { SW_SHOWNOACTIVATE } else if spec.saved.is_some_and(|s| s.maximized) { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         if !quiet { let _ = SetForegroundWindow(hwnd); }
+        // Not before: showing the window would end the typing.
+        if let Some(id) = on(hwnd, |w| w.state.focused_field()).flatten() { event(hwnd, Event::Press(id)); }
         Ok(())
     }
 }
+
+/// Files dragged over the main window are for the Images page, whatever page it shows.
+const DRAG: Events = Events {
+    enter: |files| { app(|a| a.drag_images(!files.is_empty())); update_all(); },
+    over: |_| app(|a| a.images.dragged) == Some(true),
+    leave: || { app(|a| a.drag_images(false)); update_all(); },
+    dropped: |files| { app(|a| a.drop_images(files)); update_all(); },
+};
 
 // ---- dialogs and notices
 
@@ -335,7 +352,8 @@ fn update(hwnd: HWND) {
 
 fn close(hwnd: HWND) {
     let at = saved_place(hwnd, scale_of(hwnd));
-    host(|h| if let Some(w) = h.windows.iter_mut().find(|w| w.hwnd == hwnd) { w.view.closed(&mut h.app, at); });
+    let accept = host(|h| h.windows.iter_mut().find(|w| w.hwnd == hwnd).and_then(|w| { w.view.closed(&mut h.app, at); w.accept.take() })).flatten();
+    drop(accept);
     // SAFETY: a window of this thread; `WM_NCDESTROY` forgets it. The owner must be back before, or another program would
     // come to the front.
     unsafe {
@@ -375,14 +393,14 @@ fn end_edit(hwnd: HWND, how: usize) {
     let text = edit_box::close(edit);
     on(hwnd, |w| w.state.typed = text);
     event(hwnd, Event::Edited(id, how != edit_box::DROP));
-    match how { edit_box::NEXT => event(hwnd, Event::Key(Key::Tab)), edit_box::BACK => event(hwnd, Event::Key(Key::BackTab)), _ => {} }
+    match how { edit_box::NEXT => event(hwnd, Event::Key(Key::Tab)), edit_box::BACK => event(hwnd, Event::Key(Key::BackTab)), edit_box::ENTER => event(hwnd, Event::Enter), _ => {} }
 }
 
 impl Host {
     fn pass(&mut self, hwnd: HWND, e: Event) -> Option<After> {
         let Self { app, look, text, windows, .. } = self;
         let w = windows.iter_mut().find(|w| w.hwnd == hwnd)?;
-        let env = Env { text: text.as_ref()?, theme: &look.theme, lang: look.lang };
+        let env = Env { text: text.as_ref()?, theme: &look.theme, lang: look.lang, scale: w.scale };
         let Win { state, view, scale, .. } = w;
         let (cw, ch) = client(hwnd);
         for r in state.handle(env, (cw as f32 / *scale, ch as f32 / *scale), e, &mut |ui| view.ui(ui, app)) {
@@ -400,7 +418,7 @@ impl Host {
     fn paint(&mut self, hwnd: HWND, dc: HDC, dirty: RECT) {
         let Self { app, look, text, windows, .. } = self;
         let (Some(w), Some(text)) = (windows.iter_mut().find(|w| w.hwnd == hwnd), text) else { return };
-        let env = Env { text, theme: &look.theme, lang: look.lang };
+        let env = Env { text, theme: &look.theme, lang: look.lang, scale: w.scale };
         let (cw, ch) = client(hwnd);
         let Win { state, view, scale, mica, kind, .. } = w;
         let size = (cw as f32 / *scale, ch as f32 / *scale);

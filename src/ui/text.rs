@@ -70,8 +70,8 @@ struct Laid { layout: IDWriteTextLayout, w: f32, h: f32 }
 #[derive(PartialEq, Eq, Hash)]
 struct Key { text: u64, style: Style, /** Bits of the box width; infinity for one line that fits. */ width: u32, align: Align, overflow: Overflow }
 
-/// More layouts than this are never on screen together; then the map starts again.
-const MOST_LAYOUTS: usize = 512;
+/// About twice what a page needs. One takes up to 9 KB. When there are more, the map starts again.
+const MOST_LAYOUTS: usize = 256;
 
 pub struct TextEngine {
     factory: IDWriteFactory2,

@@ -36,6 +36,8 @@ impl Rect {
     /// What is left after taking `w` away on that side.
     pub fn cut_left(self, w: f32) -> Self { Self::new(self.x + w, self.y, (self.w - w).max(0.0), self.h) }
     pub fn cut_right(self, w: f32) -> Self { Self::new(self.x, self.y, (self.w - w).max(0.0), self.h) }
+    pub fn cut_top(self, h: f32) -> Self { Self::new(self.x, self.y + h, self.w, (self.h - h).max(0.0)) }
+    pub fn cut_bottom(self, h: f32) -> Self { Self::new(self.x, self.y, self.w, (self.h - h).max(0.0)) }
 }
 
 /// Stored as blue, green, red, alpha: the bitmap is BGRA and tiny-skia writes RGBA, so red and blue change places here.

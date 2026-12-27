@@ -1,7 +1,7 @@
 //! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200] [--pointer 700,400]`: draws a view
 //! into a picture without making a window, and prints how long painting took and what memory the process holds.
-use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, SetShortcut}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
-use crate::{app::{App, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::Work, media::audio::AudioFormat, win::keys::{Combo, Shortcut}};
+use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, SavePreset, SetShortcut}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
+use crate::{app::{App, images::{self, Row}, preview::Shown, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::{Picture, Work}, media::audio::AudioFormat, win::keys::{Combo, Shortcut}};
 use std::{ffi::OsString, path::Path, sync::Arc, time::{Duration, Instant, SystemTime}};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::{CreateCompatibleDC, DeleteDC}, System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetCurrentProcess}};
 
@@ -30,7 +30,51 @@ fn scene(name: &str, dir: &Path) -> Scene {
     app.store.set("page", name.split('-').next().unwrap_or(name));
     if name == "activity-jobs" { jobs(&mut app); }
     let mut main = MainWindow::default();
+    if let Some(what) = name.strip_prefix("images-") { images(&mut app, &mut main, what); }
     (Box::new(move |ui| main.ui(ui, &mut app)), MAIN)
+}
+
+/// The list of the mockup: `files`, `run`, `done`, `drag`, `options` (its other states), `none` selected, `broken`.
+fn images(app: &mut App, main: &mut MainWindow, what: &str) {
+    use images::State::*;
+    let kb = |n: f64| (n * 1024.0) as u64;
+    let mb = |n: f64| kb(n * 1024.0);
+    let failed = || Failed("The content does not match the file type".into());
+    let mut rows = vec![("DSC_0417.png", mb(4.1), Waiting), ("DSC_0418.png", mb(3.8), Waiting), ("ảnh bìa mùa hè – bản cuối cùng gửi in.jpg", mb(6.2), Waiting), ("banner_old.gif", mb(1.9), Suspicious), ("IMG_2203.heic.jpg", mb(2.7), Scanning),
+        ("logo.svg", kb(18.0), Waiting), ("DSC_0419.png", mb(3.9), Waiting), ("DSC_0420.png", mb(4.4), Waiting), ("DSC_0421.png", mb(5.0), Waiting), ("DSC_0422.png", mb(5.1), Waiting), ("DSC_0423.png", mb(5.4), Waiting), ("DSC_0424.png", mb(5.6), Waiting)];
+    if matches!(what, "run" | "done") {
+        for (row, state) in rows.iter_mut().zip([Done { bytes: kb(612.0) }, Done { bytes: kb(574.0) }, Working, failed()]) { row.2 = state; }
+        for row in &mut rows[4..] { row.2 = if what == "done" { Done { bytes: row.1 / 7 } } else { Waiting }; }
+        if what == "done" { rows[2].2 = Skipped; }
+    }
+    app.images.rows = rows.into_iter().map(|(name, bytes, state)| Row { path: Path::new(r"D:\Ảnh").join(name).into(), bytes, state }).collect();
+    app.images.selected = (what != "none").then_some(0);
+    app.set_image("keep_format", "0");
+    app.set_image("quality", "80");
+    if what != "options" { app.images.limit = Some((1920, 1920)); }
+    if what == "drag" { app.images.dragged = true; }
+    if what == "options" {
+        app.set_image("compression", "300");
+        app.images.limit = Some((1920, 1080));
+        app.images.folder = Some(r"D:\Ảnh\Kết quả năm 2026\đã chuyển đổi cho khách".into());
+        (main.images.options, main.images.advanced) = (true, true);
+    }
+    if what == "broken" {
+        app.images.refused = images::Refused { not_images: 3, known: 12, too_many: 0 };
+        app.images.preview.error = Some("The content does not match the file type".into());
+    } else {
+        let picture = |result, bytes, coarse| Picture { result, size: (4032, 3024), bytes, pixels: gallery::hills(coarse) };
+        let settings = crate::domain::conversion::ConversionSettings { output_dir: None, ..app.image_settings() };
+        app.images.preview.shown = Some(Shown { path: app.images.rows[0].path.to_path_buf(), original: picture(false, mb(4.1), 1), result: Some((settings, picture(true, kb(612.0), 8))) });
+    }
+    if what == "run" {
+        let mut j = Job::new(1, Work::Images { settings: app.image_settings(), replace: false }, 12);
+        j.items = (0..3).map(|i| ItemResult { input: format!("{i}").into(), output: Err(String::new()) }).collect();
+        (j.status, j.current) = (Status::Running, Some(app.images.rows[2].path.to_path_buf()));
+        app.jobs.list.push(j);
+        app.images.began(1, 0, 0);
+    }
+    if what == "done" { app.images.ended = Some(images::Ended { good: 10, total: 12, saved: mb(40.9) as i64, folder: Some(r"D:\Ảnh\converted".into()) }); }
 }
 
 /// One job of each kind, as in the mockup and some more.
@@ -90,6 +134,7 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
             return Some((Box::new(SetShortcut::new(Some(Shortcut::Wheel), app)), (440.0, 236.0)));
         }
         "dialog-key" => return Some((Box::new(SetShortcut::new(None, app)), (440.0, 236.0))),
+        "dialog-preset" => return Some((Box::new(SavePreset::default()), (440.0, 196.0))),
         "dialog-clear" => return Some((Box::new(Confirm::ClearHistory), (440.0, 176.0))),
         _ => return None,
     };
@@ -138,7 +183,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let size = if size.0 > 0.0 { size } else { own };
 
     let text = TextEngine::new()?;
-    let env = Env { text: &text, theme: &theme, lang };
+    let env = Env { text: &text, theme: &theme, lang, scale };
     let mut state = UiState::default();
     let pointer = option("--pointer", "").split_once(',').and_then(|(x, y)| Some(Pt { x: x.parse().ok()?, y: y.parse().ok()? }));
     state.handle(env, size, Event::None, &mut view);
@@ -203,12 +248,12 @@ mod tests {
     #[test]
     fn every_text_of_the_main_window_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
-        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
+        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
             let (mut view, _) = scene(page, &dir);
             let mut state = UiState::default();
             // As high as it takes to see the whole page.
             let size = (width, 1600.0);
-            let env = Env { text: &text, theme: &theme::DARK, lang };
+            let env = Env { text: &text, theme: &theme::DARK, lang, scale: 1.0 };
             state.handle(env, size, Event::None, &mut view);
             text.cut.take();
             image((size.0 as i32, size.1 as i32), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
@@ -221,10 +266,10 @@ mod tests {
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-small-{}", std::process::id())), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
-            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear"];
+            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
             let (mut view, size) = scene(name, &dir);
-            let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang }, UiState::default());
+            let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang, scale: 1.0 }, UiState::default());
             state.handle(env, size, Event::None, &mut view);
             text.cut.take();
             image((size.0 as i32, 400), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
@@ -236,7 +281,7 @@ mod tests {
     /// Draws the gallery whole, and in bands put together.
     fn draw_both(lang: Lang, theme: &Theme, scale: f32) -> (TextEngine, Vec<u8>, Vec<u8>) {
         let text = TextEngine::new().unwrap();
-        let env = Env { text: &text, theme, lang };
+        let env = Env { text: &text, theme, lang, scale };
         let (gallery, mut state) = (Gallery::default(), UiState::default());
         state.handle(env, gallery::SIZE, Event::None, &mut |ui| gallery.ui(ui));
         let mut draw = |c: Canvas| state.draw(env, gallery::SIZE, c, &mut |ui| gallery.ui(ui));

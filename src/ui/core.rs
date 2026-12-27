@@ -42,6 +42,8 @@ pub enum Event {
     Focus(Id),
     /// Item taken from the menu that `Ui::menu` asked for.
     Picked(Id, usize),
+    /// Enter ended the text box, after `Edited`. The view may take it as a free key.
+    Enter,
     /// The text box of `Ui::edit` is gone; true when its text counts (then it is in `UiState::typed`).
     Edited(Id, bool),
 }
@@ -148,12 +150,13 @@ pub struct Response {
 
 /// What every pass needs and none changes.
 #[derive(Clone, Copy)]
-pub struct Env<'a> { pub text: &'a TextEngine, pub theme: &'a Theme, pub lang: Lang }
+pub struct Env<'a> { pub text: &'a TextEngine, pub theme: &'a Theme, pub lang: Lang, /** Pixels for one DIP. */ pub scale: f32 }
 
 pub struct Ui<'a> {
     pub text: &'a TextEngine,
     pub theme: &'a Theme,
     pub lang: Lang,
+    pub scale: f32,
     /// Where widgets go; `row` takes from its top.
     pub area: Rect,
     canvas: Option<Canvas<'a>>,
@@ -268,6 +271,8 @@ impl UiState {
     /// What is on screen, for UI Automation.
     pub fn nodes(&self) -> &[Node] { &self.nodes }
     pub fn focused(&self) -> Option<Id> { self.focus }
+    /// The text field that has the focus.
+    pub fn focused_field(&self) -> Option<Id> { self.nodes.iter().find(|n| Some(n.id) == self.focus && n.role == Role::Field).map(|n| n.id) }
 
     /// Puts the looks of three nodes on screen at once, for a picture.
     #[cfg(debug_assertions)]
@@ -325,6 +330,7 @@ impl UiState {
                 self.editing = None;
                 r.edited = taken.then_some(id);
             }
+            Event::Enter => r.free = Some(Key::Enter),
             Event::Key(k) => self.route_key(k, &mut r),
         }
         self.light();
@@ -370,7 +376,7 @@ impl<'a> Ui<'a> {
         let area = Rect::new(0.0, 0.0, size.0, size.1);
         let nodes = Vec::with_capacity(if canvas.is_none() { state.nodes.len() } else { 0 });
         Self {
-            text: env.text, theme: env.theme, lang: env.lang, area, canvas, state, routed: Routed::default(), nodes, areas: Vec::new(), clip: area,
+            text: env.text, theme: env.theme, lang: env.lang, scale: env.scale, area, canvas, state, routed: Routed::default(), nodes, areas: Vec::new(), clip: area,
             enabled: true, group: None, scroll: None, card_top: 0.0, used: false,
         }
     }

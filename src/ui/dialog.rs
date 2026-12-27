@@ -1,6 +1,6 @@
 //! Questions in a small window of their own: a confirmation, and the recording of a shortcut.
 use super::{canvas::Rect, core::{Id, Key, Ui}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
-use crate::{app::{Act, App, Command}, domain::{context::FileContext, settings::{Settings, Window}}, win::keys::{self, Combo, Problem, Shortcut}};
+use crate::{app::{Act, App, Command}, domain::{context::FileContext, preset::Preset, settings::{Settings, Window}}, win::keys::{self, Combo, Problem, Shortcut}};
 use std::path::{Path, PathBuf};
 
 const WIDTH: f32 = 440.0;
@@ -19,7 +19,7 @@ fn frame(ui: &mut Ui, title: &str, text: &str, buttons: &[Choice], content: &mut
     let used = ui.within(ui.area.inset(PAD, 0.0), &mut |ui| {
         paragraph(ui, title, Style::Title, t.text);
         ui.space(8.0);
-        paragraph(ui, text, Style::Body, t.text2);
+        if !text.is_empty() { paragraph(ui, text, Style::Body, t.text2); }
         content(ui);
     });
     ui.space(used + 20.0);
@@ -75,6 +75,41 @@ impl View for Confirm {
         };
         match frame(ui, &title, &text, &[Choice { text: yes, main: !safe_first, on: true }, Choice { text: no, main: safe_first, on: true }], &mut |_| {}) {
             Some(0) => { app.later(Command::Do(act)); ui.close(); }
+            Some(_) => ui.close(),
+            None => if ui.take_key(Key::Escape) { ui.close(); },
+        }
+    }
+}
+
+/// Asks for the name of a preset and saves the options of the Images page under it.
+#[derive(Default)]
+pub struct SavePreset { name: String, shown: bool }
+
+impl SavePreset {
+    pub fn spec() -> Spec { spec("preset") }
+}
+
+impl View for SavePreset {
+    fn title(&self, _: Lang) -> String { "Gdra".into() }
+
+    fn ui(&mut self, ui: &mut Ui, app: &mut App) {
+        const FIELD: Id = ID.at(20);
+        let (l, t) = (ui.lang, ui.theme);
+        if !std::mem::replace(&mut self.shown, true) { ui.focus(FIELD); }
+        // While the user types, the name is only in the text box.
+        let ready = !Preset::clean_name(&self.name).is_empty() || ui.is_editing(FIELD);
+        let buttons = [Choice { text: l.tr("Save", "Lưu"), main: true, on: ready }, Choice { text: l.tr("Cancel", "Hủy"), main: false, on: true }];
+        let used = frame(ui, l.tr("Save preset", "Lưu mẫu"), "", &buttons, &mut |ui| {
+            ui.space(4.0);
+            let r = ui.row(32.0);
+            if let Some(name) = field(ui, FIELD, r, &Field { name: l.tr("Preset name", "Tên mẫu"), value: &self.name, ..Field::default() }) { self.name = name; }
+            ui.space(8.0);
+            paragraph(ui, l.tr("A preset with the same name is replaced.", "Mẫu trùng tên sẽ được thay."), Style::Caption, t.text2);
+        });
+        let used = used.or_else(|| ui.take_key(Key::Enter).then_some(0));
+        match used {
+            Some(0) if Preset::clean_name(&self.name).is_empty() => {}
+            Some(0) => { app.save_preset(&self.name); ui.close(); }
             Some(_) => ui.close(),
             None => if ui.take_key(Key::Escape) { ui.close(); },
         }

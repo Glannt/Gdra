@@ -10,7 +10,7 @@ pub mod store;
 use crate::{domain::{context::FileContext, registry::{self, Descriptor}}, ipc::Work, win::keys::{Combo, Shortcut}};
 use history::History;
 use images::Images;
-use jobs::Jobs;
+use jobs::{Jobs, News};
 use std::{path::{Path, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 use store::Store;
 
@@ -28,6 +28,14 @@ pub enum Command {
     EditShortcut(Option<Shortcut>),
     /// Asks before the history is cleared.
     ClearHistory,
+    /// Opens a file dialog for the Images page.
+    Choose(Choose),
+    /// Starts the job of the Images page, for the whole list or only the selected row.
+    Convert { only_selected: bool },
+    /// Asks for the name of a preset.
+    SavePreset,
+    /// Another Gdra was started with these files.
+    Files(Vec<PathBuf>),
     /// The shortcuts or the wheel key changed, or their dialog was opened or closed.
     Keys,
     /// The user chose this in a notice or a dialog.
@@ -35,6 +43,9 @@ pub enum Command {
     /// The user chose this on the wheel. The files of a drag may still have to be looked at, then there are none.
     Picked(Descriptor, Option<FileContext>),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Choose { Images, Folder, /** Where the results go. */ Output }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
@@ -78,6 +89,13 @@ impl App {
         let store = Store::open(dir);
         let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now());
         Self { store, images: Images::new(exe.clone(), notify.clone()), jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, commands: Vec::new(), notify }
+    }
+
+    /// Takes in what other threads and processes did; call after `notify`.
+    pub fn poll(&mut self) -> Vec<News> {
+        let news = self.jobs.poll();
+        self.images.poll(&self.jobs.list);
+        news
     }
 
     pub fn later(&mut self, c: Command) { self.commands.push(c); (self.notify)(); }

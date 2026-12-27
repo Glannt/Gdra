@@ -1,13 +1,13 @@
 //! The wheel on screen: a layered window that never takes the focus, a drop target while files are dragged, and one timer
 //! that runs only while something moves or is waited for. The bitmap exists only while the wheel is open.
 use super::{canvas::{self, Canvas, Color, Pt}, i18n::Lang, text::TextEngine, theme::Theme, wheel::{Config, Outcome, Wheel}, wheel_paint, window};
-use crate::{app::Command, domain::{context::FileContext, registry::Mode}, win::{hooks::{self, WHEEL_CLASS}, shell, system::{self, Monitor}}};
+use crate::{app::Command, domain::{context::FileContext, registry::Mode}, win::{drop::{self, Accept, Events}, hooks::{self, WHEEL_CLASS}, system::{self, Monitor}}};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Instant};
-use windows::{Win32::{Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, POINTL, RECT, SIZE, WPARAM},
-    Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, SelectObject},
-    System::{Com::IDataObject, LibraryLoader::GetModuleHandleW, Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop, RevokeDragDrop}, SystemServices::MODIFIERKEYS_FLAGS},
+use windows::{Win32::{Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+    Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, ScreenToClient, SelectObject},
+    System::LibraryLoader::GetModuleHandleW,
     UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent}, WindowsAndMessaging::*},
-}, core::{Ref, Result, implement}};
+}, core::Result};
 
 struct Open {
     hwnd: HWND,
@@ -19,8 +19,9 @@ struct Open {
     bitmap: Bitmap,
     /// Windows will tell when the pointer leaves.
     tracked: bool,
-    /// OLE runs for this window.
-    ole: bool,
+    /// Finds out what the files of a drag are.
+    examine: fn(Vec<PathBuf>),
+    accept: Option<Accept>,
 }
 
 thread_local! { static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) }; }
@@ -45,13 +46,10 @@ pub fn open(at: (i32, i32), config: Config, files: Option<FileContext>, examine:
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: exe.into(), hCursor: LoadCursorW(None, IDC_ARROW)?, lpszClassName: WHEEL_CLASS, ..Default::default() });
         let bitmap = Bitmap::new(side)?;
         let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WHEEL_CLASS, None, WS_POPUP, corner.0, corner.1, side, side, None, None, Some(exe.into()), None)?;
-        OPEN.set(Some(Open { hwnd, wheel: Wheel::new(config, Mode::Convert, drag, files, Instant::now()), text, theme, lang, scale, bitmap, tracked: false, ole: false }));
+        OPEN.set(Some(Open { hwnd, wheel: Wheel::new(config, Mode::Convert, drag, files, Instant::now()), text, theme, lang, scale, bitmap, tracked: false, examine, accept: None }));
         if !drag { hooks::wait_for_click(true); }
         // Without it nothing can be dropped here, and the wheel closes after the drag.
-        if drag && OleInitialize(None).is_ok() {
-            with(|o| o.ole = true);
-            let _ = RegisterDragDrop(hwnd, &IDropTarget::from(Target { examine }));
-        }
+        if drag { let accept = drop::accept(hwnd, DRAG); with(|o| o.accept = accept); }
         show();
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
@@ -59,13 +57,11 @@ pub fn open(at: (i32, i32), config: Config, files: Option<FileContext>, examine:
 }
 
 pub fn close() {
-    let Some(o) = OPEN.take() else { return };
+    let Some(mut o) = OPEN.take() else { return };
     hooks::wait_for_click(false);
+    o.accept = None;
     // SAFETY: made by `open` on this thread.
-    unsafe {
-        if o.ole { let _ = RevokeDragDrop(o.hwnd); OleUninitialize(); }
-        let _ = DestroyWindow(o.hwnd);
-    }
+    unsafe { let _ = DestroyWindow(o.hwnd); }
 }
 
 /// The wheel key again.
@@ -162,36 +158,18 @@ impl Drop for Bitmap {
 
 // ---- drag and drop
 
-#[implement(IDropTarget)]
-struct Target { examine: fn(Vec<PathBuf>) }
-
-/// Follows the pointer, and tells the source what a drop would do. Never "move": then Explorer would delete the files.
-fn over(p: &POINTL, effect: *mut DROPEFFECT) {
-    let mut p = POINT { x: p.x, y: p.y };
-    // SAFETY: OLE gives a valid pointer; the window is ours.
-    unsafe {
-        if let Some(w) = with(|o| o.hwnd) { let _ = windows::Win32::Graphics::Gdi::ScreenToClient(w, &mut p); }
-        let allowed = *effect;
-        let ours = if allowed.contains(DROPEFFECT_COPY) { DROPEFFECT_COPY } else { allowed & DROPEFFECT_LINK };
-        *effect = if point(Some((p.x, p.y))) { ours } else { DROPEFFECT_NONE };
-    }
-}
-
-impl IDropTarget_Impl for Target_Impl {
-    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, p: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        if with(|o| o.wheel.files.is_none()) == Some(true) && let Some(d) = data.as_ref() { (self.examine)(shell::dragged(d)); }
-        over(p, effect);
-        Ok(())
-    }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, p: &POINTL, effect: *mut DROPEFFECT) -> Result<()> { over(p, effect); Ok(()) }
-    fn DragLeave(&self) -> Result<()> { point(None); Ok(()) }
-    fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, p: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        over(p, effect);
-        // Not from here: closing takes this object away.
-        if let Some(w) = with(|o| o.hwnd) { unsafe { let _ = PostMessageW(Some(w), WM_DROPPED, WPARAM(0), LPARAM(0)); } }
-        Ok(())
-    }
-}
+const DRAG: Events = Events {
+    enter: |files| if let Some(examine) = with(|o| o.wheel.files.is_none().then_some(o.examine)).flatten() { examine(files); },
+    over: |(x, y)| {
+        let mut p = POINT { x, y };
+        // SAFETY: `p` lives on this stack; the window is ours.
+        if let Some(w) = with(|o| o.hwnd) { unsafe { let _ = ScreenToClient(w, &mut p); } }
+        point(Some((p.x, p.y)))
+    },
+    leave: || { point(None); },
+    // Not from here: closing takes away the object that calls this.
+    dropped: |_| if let Some(w) = with(|o| o.hwnd) { unsafe { let _ = PostMessageW(Some(w), WM_DROPPED, WPARAM(0), LPARAM(0)); } },
+};
 
 const WM_DROPPED: u32 = WM_APP;
 
