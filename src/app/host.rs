@@ -259,16 +259,16 @@ impl Scan {
 pub struct Preview { handle: Handle, /** Answers it still may give. */ due: Arc<AtomicU32> }
 
 impl Preview {
-    /// `each` gets the original, then one picture or `Failed` for these settings and for each `ask`. The worker goes by itself after some idle seconds; `done` runs last.
-    pub fn start(exe: PathBuf, path: PathBuf, area: (u32, u32), settings: ConversionSettings, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Self> {
-        let due = Arc::new(AtomicU32::new(2));
+    /// `each` gets the original, then one picture or `Failed` for these settings, if there are any, and for each `ask`. The worker goes by itself after some idle seconds; `done` runs last.
+    pub fn start(exe: PathBuf, path: PathBuf, area: (u32, u32), settings: Option<ConversionSettings>, mut each: impl FnMut(FromWorker) + Send + 'static, done: impl FnOnce(Result<(), Reason>) + Send + 'static) -> io::Result<Self> {
+        let due = Arc::new(AtomicU32::new(1 + settings.is_some() as u32));
         let left = due.clone();
         let handle = Handle::start(move |mut line| {
             line.grace = Duration::ZERO; // it writes no file, and its result is of no use
             let feed = |w: &mut dyn Write| {
                 ToWorker::Task(Task::Preview(path, area)).write(w)?;
                 ToWorker::Go.write(w)?;
-                ToWorker::Settings(settings).write(w)
+                settings.map_or(Ok(()), |s| ToWorker::Settings(s).write(w))
             };
             let (exit, _) = line.session(&exe, Some(PREVIEW_SILENCE), feed, |m| {
                 let fits = match &m {
@@ -313,7 +313,8 @@ pub fn ask(exe: PathBuf, task: Task, input: Vec<ToWorker>, mut each: impl FnMut(
         let (exit, _) = line.session(&exe, silence, feed, |m| {
             left -= 1;
             let fits = left > 0 && matches!((&m, &task), (FromWorker::Field(_), Task::Info(_)) | (FromWorker::Picked(_), Task::Pick(_))
-                | (FromWorker::Done { .. } | FromWorker::Failed { .. }, Task::Clipboard(_) | Task::Undo));
+                | (FromWorker::Done { .. } | FromWorker::Failed { .. }, Task::Clipboard(_) | Task::Undo)
+                | (FromWorker::Step(_) | FromWorker::Failed { .. }, Task::Ffmpeg { install: true }) | (FromWorker::Ffmpeg { .. }, Task::Ffmpeg { .. }));
             if fits { each(m); }
             fits
         });

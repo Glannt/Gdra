@@ -1,6 +1,6 @@
 //! Activity: jobs that wait, run or are done, and what can still be done about them.
 use crate::{app::{self, Act, App, Command, history::{Entry, Summary}, jobs::{Job, Status, Taken}}, domain::{reason::Reason, registry::{self, Op}},
-    ui::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, notice::{INFO, RUNS, SHOW, count, job_title, name, op_title, part, reason}, text::{Align, Overflow, Style}, widgets::*}, ipc::Work, win::{keys, system::{self, Local}}};
+    ui::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, notice::{INFO, NEEDS_FFMPEG, RUNS, SHOW, count, job_title, name, op_title, part, reason}, text::{Align, Overflow, Style}, widgets::*}, ipc::Work, win::{keys, system::{self, Local}}};
 use std::{borrow::Cow, time::{Duration, UNIX_EPOCH}};
 
 const ID: Id = Id::new("activity");
@@ -61,6 +61,7 @@ impl<'a> Shown<'a> {
             (Taken::All, _) if moved => l.tr("Undone, files are back", "Đã hoàn tác, tệp đã về chỗ cũ").into(),
             (Taken::All, _) => l.tr("Undone, result moved to the Recycle Bin", "Đã hoàn tác, kết quả đã vào Thùng rác").into(),
             (Taken::NotAll, _) => l.tr("Partly undone", "Hoàn tác một phần").into(),
+            (_, Status::Queued) if self.job.is_some_and(|j| j.needs_ffmpeg) => l.pick(NEEDS_FFMPEG).into(),
             (_, Status::Queued) => format!("{}, {}", l.tr("Waiting", "Đang chờ"), count(self.total, l)),
             (_, Status::Validating) => l.tr("Checking files", "Đang kiểm tra tệp").into(),
             (_, Status::Running) => of(l.tr("Running", "Đang chạy"), self.job.map_or(0, |j| j.items.len())),

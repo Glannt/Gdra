@@ -2,13 +2,13 @@
 //! (menu, text box, tooltip). All state of the program lives here in one cell, which is never borrowed while a call into
 //! Windows can come back as a message.
 use super::{access, canvas::{self, Color, Pt, Rect}, core::{Ask, Env, Event, Id, Key, Ui, UiState}, edit_box, i18n::Lang, text::TextEngine, theme::Theme};
-use crate::{app::App, domain::settings::Window as Saved, win::{drop::{self, Accept, Events}, menu, system::{self, Monitor}}};
+use crate::{app::App, domain::settings::Window as Saved, win::{drop::{self, Accept, Events}, menu, shell, system::{self, Monitor}}};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute}, Gdi::{BeginPaint, ClientToScreen, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient}},
     System::LibraryLoader::GetModuleHandleW,
     UI::{Controls::{MARGINS, SetWindowTheme, TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE},
-        HiDpi::GetDpiForWindow,
+        HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
         Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP},
         WindowsAndMessaging::*},
 }, core::{HSTRING, PCWSTR, PWSTR, w}};
@@ -28,13 +28,18 @@ pub enum Kind {
     Dialog,
     /// Bottom right on the primary monitor, never with the focus, gone after `life`. Its size is as that of a dialog.
     Notice { life: Option<Duration> },
+    /// Looks like a dialog, but belongs to no window and holds none up.
+    Prompt,
+    /// A window for one file. It opens beside the pointer, and opened again it shows the other file. Its sizes are those
+    /// of its inside.
+    Tool { resizable: bool },
 }
 
 pub struct Spec {
-    /// There is one window with this key; opening it again brings it to the front, or shows the new notice in it.
+    /// There is one window with this key; opening it again brings it to the front, or shows the new notice or file in it.
     pub key: &'static str,
     pub kind: Kind,
-    /// Outer size in DIPs.
+    /// Outer size in DIPs, except for a tool.
     pub size: (f32, f32),
     pub min: (f32, f32),
     pub saved: Option<Saved>,
@@ -146,12 +151,14 @@ pub fn open(spec: Spec, view: Box<dyn View>) -> windows::core::Result<()> {
     let quiet = host(|h| h.quiet).unwrap_or(false);
     // SAFETY: plain window calls on the thread that owns all windows; nothing is borrowed while they run.
     unsafe {
+        let notice = matches!(spec.kind, Kind::Notice { .. });
         if let Some(w) = find(spec.key) {
-            if matches!(spec.kind, Kind::Notice { .. }) {
+            if notice || matches!(spec.kind, Kind::Tool { .. }) {
+                end_edit(w, edit_box::DROP);
                 on(w, |win| (win.kind, win.view, win.state) = (spec.kind, view, UiState::default()));
                 update(w);
-                live(w);
-            } else if !quiet {
+            }
+            if notice { live(w); } else if !quiet {
                 if IsIconic(w).as_bool() { let _ = ShowWindow(w, SW_RESTORE); }
                 let _ = SetForegroundWindow(w);
             }
@@ -160,22 +167,34 @@ pub fn open(spec: Spec, view: Box<dyn View>) -> windows::core::Result<()> {
         let exe = GetModuleHandleW(None)?;
         let class = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(procedure), hInstance: exe.into(), hIcon: LoadIconW(Some(exe.into()), PCWSTR(1 as _)).unwrap_or_default(), hCursor: LoadCursorW(None, IDC_ARROW)?, lpszClassName: CLASS, ..Default::default() };
         RegisterClassW(&class); // fails when it is there already
-        let at = place(spec.saved, spec.size, spec.min, &system::monitors());
         let title = HSTRING::from(view.title(lang()));
         // A question about a question belongs to that one.
         let above = host(|h| h.windows.iter().rfind(|w| w.kind == Kind::Dialog).map(|w| w.hwnd)).flatten();
         let owner = if spec.kind == Kind::Dialog { above.or_else(|| find("main")) } else { None };
         let (more, style) = match spec.kind {
             Kind::Main => (WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW),
-            Kind::Dialog => (WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU),
+            Kind::Dialog | Kind::Prompt => (WS_EX_DLGMODALFRAME, WS_POPUP | WS_CAPTION | WS_SYSMENU),
             Kind::Notice { .. } => (WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP),
+            Kind::Tool { resizable: true } => (WINDOW_EX_STYLE(0), WS_OVERLAPPEDWINDOW),
+            Kind::Tool { resizable: false } => (WINDOW_EX_STYLE(0), WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX),
         };
-        let quiet = quiet || matches!(spec.kind, Kind::Notice { .. });
+        let monitors = system::monitors();
+        let (at, min) = match (spec.kind, monitors.iter().find(|m| holds(m, shell::pointer())).or(monitors.first())) {
+            (Kind::Tool { .. }, Some(m)) => {
+                let mut frame = RECT::default();
+                let _ = AdjustWindowRectExForDpi(&mut frame, style, false, more, (m.scale * 96.0).round() as u32);
+                let (fw, fh) = (width(frame), height(frame));
+                let size = ((spec.size.0 * m.scale).round() as i32 + fw, (spec.size.1 * m.scale).round() as i32 + fh);
+                (beside(shell::pointer(), size, m), (spec.min.0 + fw as f32 / m.scale, spec.min.1 + fh as f32 / m.scale))
+            }
+            _ => (place(spec.saved, spec.size, spec.min, &monitors), spec.min),
+        };
+        let quiet = quiet || notice;
         let hwnd = CreateWindowExW(if quiet { more | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW } else { more }, CLASS, &title, style, at.left, at.top, at.right - at.left, at.bottom - at.top, owner, None, Some(exe.into()), None)?;
         let made = host(|h| {
             if h.text.is_none() { h.text = Some(TextEngine::new()?.into()); }
             let access = accesskit_windows::Adapter::new(hwnd, false, access::Sender::new(hwnd));
-            h.windows.push(Win { hwnd, key: spec.key, kind: spec.kind, ends: None, min: spec.min, view, state: UiState::default(), scale: scale_of(hwnd), mica: false, tracked: false, access, edit: None, tip: None, tipped: None, accept: None });
+            h.windows.push(Win { hwnd, key: spec.key, kind: spec.kind, ends: None, min, view, state: UiState::default(), scale: scale_of(hwnd), mica: false, tracked: false, access, edit: None, tip: None, tipped: None, accept: None });
             Ok(())
         });
         if let Some(Err(e)) = made { let _ = DestroyWindow(hwnd); return Err(e); }
@@ -237,7 +256,7 @@ fn set_timer(hwnd: HWND, after: Option<Duration>) {
 fn fit(hwnd: HWND, height: f32, scale: f32) {
     let Some((kind, wide)) = on(hwnd, |w| (w.kind, w.min.0)) else { return };
     let (w, h) = ((wide * scale).round() as i32, (height * scale).ceil() as i32);
-    if kind == Kind::Main || client(hwnd) == (w, h) { return; }
+    if matches!(kind, Kind::Main | Kind::Tool { .. }) || client(hwnd) == (w, h) { return; }
     let (mut now, monitors) = (RECT::default(), system::monitors());
     // SAFETY: plain window calls; nothing is borrowed.
     unsafe {
@@ -294,6 +313,18 @@ fn place(saved: Option<Saved>, size: (f32, f32), min: (f32, f32), monitors: &[Mo
         }
         (None, None) => RECT { left: 0, top: 0, right: px(size.0, 1.0), bottom: px(size.1, 1.0) },
     }
+}
+
+fn holds(m: &Monitor, (x, y): (i32, i32)) -> bool { let r = m.whole; x >= r.left && x < r.right && y >= r.top && y < r.bottom }
+
+/// To the right of the pointer, or to its left when there is no room; all of it on this monitor.
+fn beside((x, y): (i32, i32), (w, h): (i32, i32), m: &Monitor) -> RECT {
+    let (work, gap) = (m.work, (16.0 * m.scale).round() as i32);
+    let (w, h) = (w.min(width(work)), h.min(height(work)));
+    let left = if x + gap + w <= work.right { x + gap } else { x - gap - w };
+    let left = left.min(work.right - w).max(work.left);
+    let top = (y - gap).min(work.bottom - h).max(work.top);
+    RECT { left, top, right: left + w, bottom: top + h }
 }
 
 /// Where the window is, or would be when restored.
@@ -617,6 +648,16 @@ mod tests {
         assert_eq!(place(at(2000, 40, 800.0, 600.0, 1.25), SIZE, MIN, &two()), rect(2000, 40, 1000, 750), "on the second monitor");
         assert_eq!(place(at(-8, 0, 900.0, 600.0, 1.0), SIZE, MIN, &two()), rect(-8, 0, 900, 600), "against the edge");
         assert_eq!(place(at(100, 50, 900.0, 600.0, 1.0), SIZE, MIN, &[monitor(0, 1920, 1080, 1.5, true)]), rect(100, 50, 1350, 900), "same size in DIPs after the scale changed");
+    }
+
+    #[test]
+    fn a_file_opens_beside_the_pointer() {
+        let m = &two()[1];
+        assert_eq!(beside((300, 200), (480, 560), m), rect(316, 184, 480, 560));
+        assert_eq!(beside((1800, 1000), (480, 560), m), rect(1304, 472, 480, 560), "to the left, and moved up");
+        assert_eq!(beside((700, 0), (1300, 2000), m), rect(0, 0, 1300, 1032), "no room at either side");
+        assert_eq!(beside((2000, 40), (600, 700), &two()[0]), rect(2020, 20, 600, 700), "on the other monitor");
+        assert!(holds(m, (1919, 0)) && !holds(m, (1920, 0)));
     }
 
     #[test]

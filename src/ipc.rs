@@ -2,6 +2,7 @@
 //! (little endian, the length counts the tag). A worker may have been taken over by a hostile file, so every length is
 //! checked before memory is reserved, and anything odd is an error, never a panic.
 use crate::domain::{context::{FileKind, Item}, conversion::{Compression, ConversionSettings, OutputFormat}, pixels::Pixels, reason::Reason, registry::{self, EditParams, Op}, undo::Undo};
+use crate::media::install::Step;
 use std::{ffi::OsString, io::{self, Read, Write}, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 
 const MAX_FRAME: usize = 128 << 10;
@@ -30,6 +31,8 @@ pub enum Task {
     Scan(Scan),
     /// Shows this file as it is and as each `ToWorker::Settings` makes it, in pictures of at most this size.
     Preview(PathBuf, (u32, u32)),
+    /// Looks for FFmpeg; with `install` it is downloaded first.
+    Ffmpeg { install: bool },
 }
 
 /// What a batch does to its files.
@@ -120,6 +123,9 @@ pub enum FromWorker {
     End,
     Picture(Picture),
     Scanned { item: u32, found: Found },
+    Step(Step),
+    /// FFmpeg works. `own`: Gdra downloaded it.
+    Ffmpeg { own: bool, folder: PathBuf },
 }
 
 struct Out(Vec<u8>);
@@ -230,6 +236,7 @@ impl ToWorker {
             Self::Task(Task::Undo) => frame(9),
             Self::Task(Task::Scan(s)) => { let mut o = frame(13); o.path(&s.dir); for v in [s.defender, s.clamav, s.deep] { o.u8(v as u8); } o }
             Self::Task(Task::Preview(p, area)) => { let mut o = frame(11); o.path(p); o.u32(area.0); o.u32(area.1); o }
+            Self::Task(Task::Ffmpeg { install }) => { let mut o = frame(14); o.u8(*install as u8); o }
             Self::Settings(s) => { let mut o = frame(12); put_settings(&mut o, s); o }
             Self::Undo(u) => {
                 let mut o = frame(10);
@@ -268,6 +275,7 @@ impl ToWorker {
             11 => Self::Task(Task::Preview(i.path()?, (i.u32()?, i.u32()?))),
             12 => Self::Settings(get_settings(i)?),
             13 => Self::Task(Task::Scan(Scan { dir: i.path()?, defender: i.flag()?, clamav: i.flag()?, deep: i.flag()? })),
+            14 => Self::Task(Task::Ffmpeg { install: i.flag()? }),
             _ => return None,
         }))
     }
@@ -302,6 +310,8 @@ impl FromWorker {
                 for (en, vi, detail) in found.reasons.iter().take(MAX_REASONS) { for s in [en, vi, detail] { o.text(s); } }
                 o
             }
+            Self::Step(s) => { let mut o = frame(9); o.some(match s { Step::Downloading(got) => Some(*got), _ => None }, Out::u64); o.u8((*s == Step::Extracting) as u8); o }
+            Self::Ffmpeg { own, folder } => { let mut o = frame(10); o.u8(*own as u8); o.path(folder); o }
         };
         o.send(w)
     }
@@ -321,6 +331,8 @@ impl FromWorker {
                 score: i.u32()?, sha256: i.text()?, stored: i.some(In::path)?,
                 reasons: { let mut all = Vec::new(); while !i.0.is_empty() { if all.len() == MAX_REASONS { return None; } all.push((i.text()?, i.text()?, i.text()?)); } all },
             } },
+            9 => Self::Step(match (i.some(In::u64)?, i.flag()?) { (Some(got), _) => Step::Downloading(got), (None, false) => Step::Verifying, (None, true) => Step::Extracting }),
+            10 => Self::Ffmpeg { own: i.flag()?, folder: i.path()? },
             _ => return None,
         }))
     }
@@ -377,6 +389,7 @@ mod tests {
             ToWorker::Task(Task::Info(odd.clone())), ToWorker::Task(Task::Pick(Pick { kind: PickKind::Folder, title: "Chọn".into(), owner: u64::MAX })),
             ToWorker::Task(Task::Pick(Pick { kind: PickKind::Images, title: String::new(), owner: 0 })), ToWorker::Task(Task::Pick(Pick { kind: PickKind::Save("a.csv".into()), title: "Lưu".into(), owner: 0 })),
             ToWorker::Task(Task::Scan(Scan { dir: odd.clone(), defender: true, clamav: false, deep: true })),
+            ToWorker::Task(Task::Ffmpeg { install: true }), ToWorker::Task(Task::Ffmpeg { install: false }),
             ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go,
             ToWorker::Task(Task::Clipboard(odd.clone())), ToWorker::Task(Task::Undo),
             ToWorker::Task(Task::Preview(odd.clone(), (460, 195))), ToWorker::Settings(ConversionSettings { format: OutputFormat::Avif, max_height: Some(9), ..Default::default() }),
@@ -384,6 +397,7 @@ mod tests {
             ToWorker::Undo(Undo::Moved { from: odd.clone(), to: "D:\\đích\\a".into(), size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(1_790_000_000_123_456_700)) })]);
         let from = vec![FromWorker::Started(u32::MAX), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Other, detail: "ổ đĩa đầy".into() },
             FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd.clone()), FromWorker::End,
+            FromWorker::Step(Step::Downloading(1 << 40)), FromWorker::Step(Step::Verifying), FromWorker::Step(Step::Extracting), FromWorker::Ffmpeg { own: true, folder: odd.clone() },
             FromWorker::Scanned { item: 1, found: Found { verdict: Verdict::Dangerous, score: 100, sha256: "ab".into(), stored: Some(odd), reasons: vec![("a".into(), "ả".into(), String::new()); MAX_REASONS] } },
             FromWorker::Scanned { item: 0, found: Found { verdict: Verdict::NotScanned, score: 0, sha256: String::new(), stored: None, reasons: Vec::new() } },
             FromWorker::Picture(Picture { result: true, size: (4000, 3000), bytes: 1 << 40, pixels: Pixels::new(3, 2, vec![7; 24]).unwrap() })];

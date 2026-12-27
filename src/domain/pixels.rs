@@ -1,4 +1,5 @@
 //! A picture ready to be drawn, on its way from a worker to a window.
+use super::registry::EditParams;
 
 /// Premultiplied BGRA rows without padding.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +18,23 @@ impl Pixels {
             *p = [times(p[2]), times(p[1]), times(p[0]), p[3]];
         }
         Self::new(width, height, data)
+    }
+    /// Turned, mirrored and made grey as `engine::edit` does it with the file. The size setting changes nothing here.
+    pub fn edited(&self, p: &EditParams) -> Self {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (new_w, new_h) = if p.rotate % 180 == 90 { (h, w) } else { (w, h) };
+        let from = self.data.as_chunks::<4>().0;
+        let mut data = Vec::with_capacity(self.data.len());
+        for y in 0..new_h {
+            let y = if p.flip_v { new_h - 1 - y } else { y };
+            for x in 0..new_w {
+                let x = if p.flip_h { new_w - 1 - x } else { x };
+                let [b, g, r, a] = from[match p.rotate { 90 => (h - 1 - x) * w + y, 180 => (h - 1 - y) * w + w - 1 - x, 270 => x * w + w - 1 - y, _ => y * w + x }];
+                let grey = ((2126 * r as u32 + 7152 * g as u32 + 722 * b as u32 + 5_000) / 10_000) as u8;
+                data.extend(if p.gray { [grey, grey, grey, a] } else { [b, g, r, a] });
+            }
+        }
+        Self { width: new_w as u32, height: new_h as u32, data }
     }
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }

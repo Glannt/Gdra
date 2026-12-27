@@ -1,6 +1,7 @@
 //! Downloads the pinned LGPL FFmpeg build into `own_dir()` (ROADMAP decision C), only when the user asks.
 //! The zip is checked by SHA-256, then only the tools, their DLLs and the licence are unpacked.
 use super::ffmpeg::{self, Tools};
+use crate::domain::reason::Reason;
 use sha2::{Digest, Sha256};
 use std::{ffi::OsString, fs, io, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::Duration};
 
@@ -16,6 +17,10 @@ pub const BUILD: Pinned = Pinned {
     licence: "LGPL-3.0-or-later",
 };
 
+/// How far an installation is; `Downloading` has the bytes that are there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step { Downloading(u64), Verifying, Extracting }
+
 pub struct Progress { pub got: u64, pub total: u64, pub state: State }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +31,12 @@ pub fn start(cancel: Arc<AtomicBool>) -> Arc<Mutex<Progress>> {
     let progress = Arc::new(Mutex::new(Progress { got: 0, total: BUILD.size, state: State::Downloading }));
     let p = progress.clone();
     std::thread::spawn(move || {
-        let state = match install(&p, &cancel) {
+        let report = |step| set(&p, |p| match step {
+            Step::Downloading(got) => p.got = got,
+            Step::Verifying => p.state = State::Verifying,
+            Step::Extracting => p.state = State::Extracting,
+        });
+        let state = match install(&report, &cancel) {
             Ok(t) => State::Done(t),
             Err(_) if cancel.load(Ordering::Relaxed) => State::Cancelled,
             Err(e) => State::Failed(e),
@@ -71,23 +81,32 @@ pub fn curl_reason(e: &str) -> String {
     }
 }
 
-fn install(p: &Mutex<Progress>, cancel: &AtomicBool) -> Result<Tools, String> {
+/// The zip and the folder it is unpacked to. Beside `own_dir()`, so the final rename stays on one volume.
+fn partial() -> (PathBuf, PathBuf) { let own = ffmpeg::own_dir(); (own.with_file_name("ffmpeg-download.zip.partial"), own.with_extension("partial")) }
+
+/// Deletes what an installation that was ended left behind.
+pub fn clean() {
+    let (zip, folder) = partial();
+    let _ = fs::remove_file(zip);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// Downloads, checks and unpacks. Any failure leaves nothing behind.
+pub fn install(report: &(dyn Fn(Step) + Sync), cancel: &AtomicBool) -> Result<Tools, String> {
     let own = ffmpeg::own_dir();
-    let parent = own.parent().ok_or("No folder for FFmpeg")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    // Beside `own`, so the final rename stays on one volume.
-    let zip = parent.join("ffmpeg-download.zip.partial");
-    let partial = own.with_extension("partial");
-    let _ = fs::remove_file(&zip);
-    let _ = fs::remove_dir_all(&partial);
-    let r = download(p, &zip, cancel).and_then(|()| {
-        set(p, |p| p.state = State::Verifying);
-        verify(&zip, BUILD.sha256)?;
-        set(p, |p| p.state = State::Extracting);
-        extract(&zip, &partial).inspect_err(|_| { let _ = fs::remove_dir_all(&partial); })
+    fs::create_dir_all(own.parent().ok_or("No folder for FFmpeg")?).map_err(|e| e.to_string())?;
+    clean();
+    let (zip, partial) = partial();
+    let r = download(report, &zip, cancel).and_then(|sha256| {
+        report(Step::Verifying);
+        verify(&zip, &sha256)?;
+        report(Step::Extracting);
+        extract(&zip, &partial)
     });
     let _ = fs::remove_file(&zip);
+    if r.is_err() || cancel.load(Ordering::Relaxed) { let _ = fs::remove_dir_all(&partial); }
     r?;
+    if cancel.load(Ordering::Relaxed) { return Err(Reason::Cancelled.key().into()); }
     // An older or broken copy in `own` is replaced; `find` already rejected it or the user chose to download.
     let _ = fs::remove_dir_all(&own);
     if let Err(e) = fs::rename(&partial, &own) { let _ = fs::remove_dir_all(&partial); return Err(e.to_string()); }
@@ -95,20 +114,38 @@ fn install(p: &Mutex<Progress>, cancel: &AtomicBool) -> Result<Tools, String> {
     ffmpeg::find_in(&own, &[]).ok_or_else(|| "The downloaded FFmpeg does not run".into())
 }
 
-fn download(p: &Mutex<Progress>, zip: &Path, cancel: &AtomicBool) -> Result<(), String> {
+/// The answer is the hash the file must have.
+fn download(report: &(dyn Fn(Step) + Sync), zip: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    #[cfg(debug_assertions)]
+    if let Some(from) = std::env::var_os(TEST_ZIP) { return pretend(Path::new(&from), report, zip, cancel); }
     let curl = curl()?;
     let args = curl_args(zip);
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         s.spawn(|| while !done.load(Ordering::Relaxed) {
             let got = fs::metadata(zip).map(|m| m.len()).unwrap_or(0);
-            set(p, |p| p.got = got.min(p.total));
+            report(Step::Downloading(got.min(BUILD.size)));
             std::thread::sleep(Duration::from_millis(200));
         });
         let r = ffmpeg::run(&curl, &args, Duration::from_secs(15 * 60), cancel);
         done.store(true, Ordering::Relaxed);
-        r.map(drop).map_err(|e| curl_reason(&e))
+        r.map(|_| BUILD.sha256.into()).map_err(|e| curl_reason(&e))
     })
+}
+
+/// Tests and debug runs never use the network: this variable names a zip that is copied instead. Its hash is in the
+/// file `<zip>.sha256`. Without the zip it is as without a network; one named `slow…` never ends.
+#[cfg(debug_assertions)]
+pub const TEST_ZIP: &str = "GDRA_TEST_FFMPEG";
+#[cfg(debug_assertions)]
+fn pretend(from: &Path, report: &(dyn Fn(Step) + Sync), zip: &Path, cancel: &AtomicBool) -> Result<String, String> {
+    fs::copy(from, zip).map_err(|_| curl_reason("curl: (6)"))?;
+    report(Step::Downloading(BUILD.size * 2 / 5));
+    while from.file_name().is_some_and(|n| n.to_string_lossy().starts_with("slow")) {
+        if cancel.load(Ordering::Relaxed) { return Err(Reason::Cancelled.key().into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::read_to_string(from.with_added_extension("sha256")).map_err(|e| e.to_string())
 }
 
 /// HTTPS only, also on redirects; gives up on a dead link (20 s to connect) or a stalled one (under 1 KB/s for 60 s).

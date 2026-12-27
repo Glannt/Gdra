@@ -75,7 +75,7 @@ impl Preview {
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
         let tell = Arc::new(move |e| { let _ = tx.send((number, e)); notify(); });
         let end = tell.clone();
-        match host::Preview::start(self.exe.clone(), r.path.clone(), r.area, r.settings.clone(), move |m| tell(Event::Answer(m)), move |e| end(Event::Ended(e))) {
+        match host::Preview::start(self.exe.clone(), r.path.clone(), r.area, Some(r.settings.clone()), move |m| tell(Event::Answer(m)), move |e| end(Event::Ended(e))) {
             Ok(worker) => self.run = Some(Run { number, worker, request: r, busy: true }),
             Err(e) => self.error = Some(e.to_string()),
         }

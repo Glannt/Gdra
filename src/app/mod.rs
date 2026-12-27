@@ -1,4 +1,5 @@
 //! The resident application: settings, jobs and history, and the commands that windows, wheel and menu give. No window code.
+pub mod ffmpeg;
 pub mod history;
 pub mod host;
 pub mod images;
@@ -7,8 +8,10 @@ pub mod jobs;
 pub mod preview;
 pub mod scan;
 pub mod store;
+pub mod watch;
 
-use crate::{domain::{context::FileContext, registry::{self, Descriptor}}, ipc::Work, win::keys::{Combo, Shortcut}};
+use crate::{domain::{context::FileContext, registry::{self, Descriptor, Op}}, ipc::Work, win::keys::{Combo, Shortcut}};
+use ffmpeg::Ffmpeg;
 use history::History;
 use images::Images;
 use jobs::{Jobs, News};
@@ -38,6 +41,9 @@ pub enum Command {
     SavePreset,
     /// Asks before the file stored here leaves the quarantine.
     TakeOut { stored: PathBuf, delete: bool },
+    /// Shows what is known about a file of the Images page.
+    Info(PathBuf),
+    Guide,
     /// Another Gdra was started with these files.
     Files(Vec<PathBuf>),
     /// The shortcuts or the wheel key changed, or their dialog was opened or closed.
@@ -61,6 +67,11 @@ pub enum Act {
     Reveal(PathBuf),
     /// Shows the page Activity.
     Details,
+    /// Shows the page Audio.
+    Audio,
+    Copy(String),
+    /// Starts an operation with settings of its own.
+    Start(Op, FileContext),
     /// The user agreed to move these files.
     Move { files: FileContext, to: PathBuf },
     StopAndExit,
@@ -83,11 +94,15 @@ pub struct App {
     pub jobs: Jobs,
     pub images: Images,
     pub scan: Scan,
+    pub ffmpeg: Ffmpeg,
     /// The data folder.
     pub dir: PathBuf,
     pub windows: Windows,
     /// Keys pressed for the shortcut dialog, until it takes them.
     pub recorded: Option<Combo>,
+    /// The text that was put on the clipboard last.
+    pub copied: Option<String>,
+    exe: PathBuf,
     commands: Vec<Command>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
@@ -98,7 +113,7 @@ impl App {
     pub fn open(dir: &Path, exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let store = Store::open(dir);
         let history = History::open(dir.join("jobs.tsv"), store.settings().int("history_days"), now());
-        Self { store, images: Images::new(exe.clone(), notify.clone()), scan: Scan::new(dir, exe.clone(), notify.clone()), jobs: Jobs::new(exe, history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, commands: Vec::new(), notify }
+        Self { store, images: Images::new(exe.clone(), notify.clone()), scan: Scan::new(dir, exe.clone(), notify.clone()), ffmpeg: Ffmpeg::new(exe.clone(), notify.clone()), jobs: Jobs::new(exe.clone(), history, notify.clone()), dir: dir.into(), windows: Windows::default(), recorded: None, copied: None, exe, commands: Vec::new(), notify }
     }
 
     /// Takes in what other threads and processes did; call after `notify`.
@@ -106,6 +121,7 @@ impl App {
         let news = self.jobs.poll();
         self.images.poll(&self.jobs.list);
         self.poll_scan();
+        self.poll_ffmpeg();
         news
     }
 
@@ -132,6 +148,6 @@ impl App {
         registry::can_apply(d, &files)?;
         let (en, vi) = registry::suffix(d.op);
         let suffix = if vietnamese && !self.store.settings().flag("english_suffix") { vi } else { en }.to_string();
-        self.jobs.submit(Work::Op { op: d.op, dest, suffix }, files).ok_or("Too many files")
+        self.submit(Work::Op { op: d.op, dest, suffix }, files).ok_or("Too many files")
     }
 }

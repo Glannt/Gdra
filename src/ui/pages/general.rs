@@ -62,8 +62,7 @@ fn about(ui: &mut Ui, app: &mut App) {
     ui.card(ID.at(30), &mut |ui| {
         let row = Row { icon: Some('\u{E946}'), name: concat!("Gdra ", env!("CARGO_PKG_VERSION")),
             help: l.tr("Works on this PC only and sends nothing. It goes online only to download FFmpeg.", "Chỉ chạy trên máy này, không gửi dữ liệu. Chỉ lên mạng khi bạn tải FFmpeg."), ..Row::default() };
-        // shortcut: disabled until step 9 of the build order brings the guide.
-        button_row(ui, ID.at(31), &row, l.tr("How to use", "Cách dùng"), false);
+        if button_row(ui, ID.at(31), &row, l.tr("How to use", "Cách dùng"), true) { app.later(Command::Guide); }
         let folder = app.dir.display().to_string();
         let row = Row { icon: Some('\u{E8B7}'), name: l.tr("Data folder", "Thư mục dữ liệu"), help: &folder, ..Row::default() };
         if button_row(ui, ID.at(32), &row, open, true) { app.later(Command::Open(app.dir.clone())); }

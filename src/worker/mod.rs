@@ -6,7 +6,7 @@ mod dialog;
 mod preview;
 mod scan;
 
-use crate::{domain::{output::Replace, reason::Reason, undo::{self, Undo}}, ipc::{self, FromWorker, Task, ToWorker, MAX_ITEMS}, media::info};
+use crate::{domain::{output::Replace, reason::Reason, undo::{self, Undo}}, ipc::{self, FromWorker, Task, ToWorker, MAX_ITEMS}, media::{ffmpeg, info, install}};
 use std::{io::{self, Read, Write}, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}};
 
 pub const ARG: &str = "--worker";
@@ -49,6 +49,13 @@ pub fn main() -> i32 {
         Task::Preview(path, area) => {
             batch::set_threads();
             preview::run(&path, area, &asked, &send);
+        }
+        Task::Ffmpeg { install } => {
+            let found = if install { install::install(&|s| send(FromWorker::Step(s)), &cancel).map(Some) } else { Ok(ffmpeg::find()) };
+            match found {
+                Ok(tools) => if let Some(folder) = tools.as_ref().and_then(|t| t.ffmpeg.parent()) { send(FromWorker::Ffmpeg { own: tools.as_ref().is_some_and(|t| t.source == ffmpeg::Source::Gdra), folder: folder.into() }); },
+                Err(detail) => send(FromWorker::Failed { item: 0, reason: Reason::Other, detail }),
+            }
         }
         Task::Undo => for (i, u) in undo.iter().enumerate() {
             send(match undo::apply(u) {

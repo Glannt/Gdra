@@ -2,7 +2,7 @@
 //! job, say what became of it. Runs on the thread of the resident; slow questions go to a thread or worker of their own,
 //! whose answers come back through `later`.
 use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, Item}, reason::Reason, registry::{self, Descriptor, Op}},
-    ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, i18n::Lang, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
+    ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, editor::Editor, ffmpeg::Prompt, i18n::Lang, info::FileInfo, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
     win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system}};
 use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
@@ -70,6 +70,7 @@ pub fn work() {
         }
     }
     tell_of_quarantine();
+    if window::app(|a| a.needs_ffmpeg() && !a.ffmpeg.is_getting()) == Some(true) && window::find(Prompt::KEY).is_none() { let _ = window::open(Prompt::spec(), Box::new(Prompt::default())); }
     window::update_all();
 }
 
@@ -206,8 +207,8 @@ fn run(d: &Descriptor, files: FileContext) {
     let first = files.items[0].path.clone();
     let lines = |f: fn(&Item) -> String| files.items.iter().map(f).collect::<Vec<_>>().join("\r\n");
     match d.op {
-        // shortcut: does nothing until step 9 of the build order brings the two windows.
-        Op::Info | Op::Edit(_) => {}
+        Op::Info => show_info(files.items[0].clone()),
+        Op::Edit(_) => { let _ = window::open(Editor::spec(), Box::new(Editor::new(files))); }
         // The rest reaches the desktop or the clipboard of the user.
         Op::Reveal | Op::Terminal | Op::CopyPath | Op::CopyName | Op::CopyTo | Op::MoveTo if resident::is_isolated() => {}
         Op::Reveal => shell::reveal(&first),
@@ -222,6 +223,8 @@ fn run(d: &Descriptor, files: FileContext) {
         _ => start_job(d, files, None),
     }
 }
+
+pub fn show_info(file: Item) { let _ = window::open(FileInfo::spec(), Box::new(FileInfo::new(file))); }
 
 /// `to`: the folder for Copy to and Move to.
 fn chosen(d: &Descriptor, files: FileContext, to: PathBuf) {
@@ -244,7 +247,7 @@ fn started(id: u64) { start_timer(JOBS + id as usize, QUICK); }
 fn retry(id: u64) {
     let Some((work, files)) = window::app(|a| a.jobs.again(id)).flatten() else { return };
     shell::ask(Query::Examine(files), move |f| later(move || {
-        if let Some(id) = window::app(|a| a.jobs.submit(work, f.files)).flatten() { started(id); window::update_all(); }
+        if let Some(id) = window::app(|a| a.submit(work, f.files)).flatten() { started(id); window::update_all(); }
     }));
 }
 
@@ -261,7 +264,7 @@ pub fn choose(what: Choose) {
     let take = move |paths: Vec<PathBuf>| {
         CHOOSING.set(false);
         window::app(|a| match what {
-            Choose::Output => if let Some(folder) = paths.iter().next().cloned() { a.set_output(Some(folder)); },
+            Choose::Output => if let Some(folder) = paths.first().cloned() { a.set_output(Some(folder)); },
             Choose::Images | Choose::Folder => a.add_images(paths.clone()),
             Choose::Report => {}
         });
@@ -333,6 +336,10 @@ pub fn act(a: Act) {
         Act::ClearHistory => { window::app(|a| a.jobs.clear()); }
         Act::Reveal(path) => if !resident::is_isolated() { shell::reveal(&path); },
         Act::Details => resident::show_main(Some("activity")),
+        Act::Audio => resident::show_main(Some("audio")),
+        // The clipboard belongs to the user, so an isolated run leaves it alone.
+        Act::Copy(text) => if resident::is_isolated() || shell::copy_text(main_window(), &text) { window::app(|a| a.copied = Some(text)); window::update_all(); },
+        Act::Start(op, files) => if let Some(d) = registry::all().find(|d| d.id == registry::id_of(op)) { start_job(&Descriptor { op, ..d }, files, None); },
         Act::Move { files, to } => if let Some(d) = registry::all().find(|d| d.op == Op::MoveTo) { start_job(&d, files, Some(to)); },
         Act::StopAndExit => resident::leave(),
         Act::Review => resident::show_main(Some("scan")),

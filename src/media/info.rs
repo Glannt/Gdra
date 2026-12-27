@@ -1,7 +1,7 @@
 //! File information (SPEC S11): file-system facts and, for images, size and the main EXIF fields.
 //! File-system timestamps and embedded metadata are kept in separate sections, as the SPEC asks.
 use super::{ffmpeg, probe::{Stream, StreamKind}};
-use crate::domain::context::FileKind;
+use crate::{domain::context::FileKind, win::system::local};
 use std::{path::Path, sync::atomic::AtomicBool};
 
 /// (section, field, value). Sections: "General", "File system", "Image", "Embedded metadata".
@@ -41,12 +41,15 @@ pub fn read(path: &Path) -> Vec<Field> {
 /// True for files whose streams File info should probe (content-based, not the extension).
 pub fn is_media(path: &Path) -> bool { matches!(crate::domain::capability::detect(path), FileKind::Audio | FileKind::Video) }
 
+/// The value of "Streams" when they cannot be read without FFmpeg.
+pub const NEEDS_FFMPEG: &str = "Install FFmpeg (Settings › Advanced) to see streams";
+
 /// Container and streams via ffprobe. Slow, so callers run it off the UI thread; `cancel` kills the probe.
 /// A missing FFmpeg or a failed probe is shown as a field, never fatal.
 pub fn media(path: &Path, cancel: &AtomicBool) -> Vec<Field> {
     let mut out: Vec<Field> = Vec::new();
     let Some(t) = ffmpeg::cached() else {
-        out.push(("Media", "Streams", "Install FFmpeg (Settings › Advanced) to see streams".into()));
+        out.push(("Media", "Streams", NEEDS_FFMPEG.into()));
         return out;
     };
     match ffmpeg::probe_within(&t, path, std::time::Duration::from_secs(10), cancel) {
@@ -136,21 +139,10 @@ fn exif(path: &Path) -> Option<Vec<u8>> {
     d.exif_metadata().ok().flatten()
 }
 
-/// Local time is not available without a tz database; UTC is shown and labelled.
+/// On the clock of this PC.
 fn stamp(t: std::time::SystemTime) -> String {
-    let s = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    let (days, rem) = (s.div_euclid(86_400), s.rem_euclid(86_400));
-    // Civil-from-days (Howard Hinnant).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60)
+    let t = local(t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute)
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -212,8 +204,9 @@ mod tests {
     }
 
     #[test]
-    fn utc_stamp() {
-        assert_eq!(stamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)), "2023-11-14 22:13:20 UTC");
+    fn times_are_those_of_this_pc() {
+        let t = local(1_700_000_000);
+        assert_eq!(stamp(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)), format!("2023-11-{} {:02}:{:02}", t.day, t.hour, t.minute));
     }
 
     fn mp3_stream() -> Stream {

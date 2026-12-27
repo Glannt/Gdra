@@ -1,5 +1,5 @@
 //! The main window: navigation at the left, one page at the right. To add a page, add a row to `PAGES`.
-use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, files, general, images, scan, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::Rect, core::{Id, Ui}, i18n::Lang, pages::{activity, audio, files, general, images, scan, wheel}, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{App, Command, store::Notice}, domain::{modules::MODULES, registry::Text, settings::Window}};
 
 pub const KEY: &str = "main";
@@ -22,7 +22,7 @@ const LOW: f32 = 560.0;
 
 static PAGES: &[Page] = &[
     Page { id: "images", icon: images::ICON, name: None, purpose: ("Compress or convert images. Originals never change.", "Nén hoặc chuyển đổi ảnh. Ảnh gốc không bao giờ bị sửa."), draw: |main, ui, app| images::ui(&mut main.images, ui, app) },
-    Page { id: "audio", icon: '\u{E8D6}', name: None, purpose: ("Convert audio files and read their details.", "Chuyển đổi tệp âm thanh và xem thông tin của chúng."), draw: |_, _, _| {} },
+    Page { id: "audio", icon: audio::ICON, name: None, purpose: ("Convert audio files and read their details.", "Chuyển đổi tệp âm thanh và xem thông tin của chúng."), draw: |_, ui, app| audio::ui(ui, app) },
     Page { id: "files", icon: files::ICON, name: None, purpose: ("Everyday file actions, and a shortcut that turns the clipboard into a file.", "Thao tác tệp hằng ngày và phím tắt lưu clipboard thành tệp."), draw: |_, ui, app| files::ui(ui, app) },
     Page { id: "scan", icon: scan::ICON, name: None, purpose: ("Checks images for hidden code before Gdra opens them.", "Kiểm tra mã ẩn trong ảnh trước khi Gdra mở."), draw: |_, ui, app| scan::ui(ui, app) },
     Page { id: "wheel", icon: '\u{E7C9}', name: None, purpose: ("Drag files in Explorer, tap a key, drop on an action.", "Kéo tệp trong Explorer, bấm một phím, thả vào thao tác."), draw: |main, ui, app| wheel::ui(&mut main.wheel, ui, app) },
@@ -69,6 +69,7 @@ impl View for MainWindow {
         app.store.set("window", &at.to_string());
         app.images.preview.clear();
         app.scan.hide();
+        app.ffmpeg.forget();
     }
 }
 

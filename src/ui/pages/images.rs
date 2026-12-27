@@ -216,20 +216,23 @@ fn preview(s: &mut State, ui: &mut Ui, app: &mut App, r: Rect) {
 fn list(ui: &mut Ui, app: &mut App, r: Rect) {
     let Images { rows, selected, .. } = &app.images;
     let (count, selected, running) = (rows.len(), *selected, app.images.is_running());
-    let (mut listed, mut remove) = (Listed::default(), None);
+    let (mut listed, mut used) = (Listed::default(), None);
     let title = ui.lang.tr("Images to convert", "Ảnh cần chuyển đổi");
     ui.within(r, &mut |ui| ui.card(ID.at(40), &mut |ui| {
         let inside = ui.row(r.h - 2.0);
-        listed = virtual_list(ui, LIST, inside, title, &List { count, height: ROW, selected }, &mut |ui, i, at, lit| if row(ui, LIST.at(i), at, &rows[i], lit, running) { remove = Some(i); });
+        listed = virtual_list(ui, LIST, inside, title, &List { count, height: ROW, selected }, &mut |ui, i, at, lit| if let Some(u) = row(ui, LIST.at(i), at, &rows[i], lit, running) { used = Some((i, u)); });
         drop_edge(ui, app, r);
     }));
     if listed.select.is_some() { app.images.selected = listed.select; }
-    // shortcut: `listed.open` does nothing until step 9 of the build order brings the file information.
-    if let Some(i) = remove.or(listed.delete) { app.images.remove(i); }
+    match used.or(listed.open.map(|i| (i, RowButton::Info))).or(listed.delete.map(|i| (i, RowButton::Remove))) {
+        Some((i, RowButton::Info)) => { let path = app.images.rows[i].path.to_path_buf(); app.later(Command::Info(path)); }
+        Some((i, RowButton::Remove)) => app.images.remove(i),
+        None => {}
+    }
 }
 
 /// The icon of a row, and what it says at its right in one or two lines.
-fn state(r: &Row, l: Lang) -> (char, &str, String) {
+pub fn state(r: &Row, l: Lang) -> (char, &str, String) {
     match &r.state {
         RowState::Waiting if r.scan == Some(Verdict::Suspicious) => (SHIELD, l.tr("Suspicious", "Đáng ngờ"), String::new()),
         RowState::Waiting => (ICON, l.tr("Waiting", "Đang chờ"), String::new()),
@@ -241,8 +244,10 @@ fn state(r: &Row, l: Lang) -> (char, &str, String) {
     }
 }
 
-/// True when its Remove button was used.
-fn row(ui: &mut Ui, id: Id, r: Rect, row: &Row, lit: bool, running: bool) -> bool {
+enum RowButton { Info, Remove }
+
+/// The answer is the button that was used.
+fn row(ui: &mut Ui, id: Id, r: Rect, row: &Row, lit: bool, running: bool) -> Option<RowButton> {
     let (l, t) = (ui.lang, ui.theme);
     let (icon, text, change) = state(row, l);
     let (color, kind) = match &row.state {
@@ -254,13 +259,13 @@ fn row(ui: &mut Ui, id: Id, r: Rect, row: &Row, lit: bool, running: bool) -> boo
     let text = if size.is_empty() { text } else { &size };
     ui.draw_text(icon.encode_utf8(&mut [0; 4]), Style::Icon, r.cut_left(16.0).at_left(16.0, 16.0), Align::Center, Overflow::End, color);
     let mut right = r.cut_right(16.0);
-    let mut removed = false;
+    let mut used = None;
     if lit {
         let bin = right.at_right(32.0, 32.0);
-        ui.enabled(!running, &mut |ui| removed = icon_button(ui, id.at(1), bin, icon::CLOSE, l.tr("Remove from the list", "Bỏ khỏi danh sách")));
+        ui.enabled(!running, &mut |ui| if icon_button(ui, id.at(1), bin, icon::CLOSE, l.tr("Remove from the list", "Bỏ khỏi danh sách")) { used = Some(RowButton::Remove); });
         ui.tip(l.tr("Remove from the list", "Bỏ khỏi danh sách"));
-        // shortcut: disabled until step 9 of the build order brings the file information.
-        ui.enabled(false, &mut |ui| { icon_button(ui, id.at(0), right.cut_right(44.0).at_right(32.0, 32.0), INFO, l.tr("File info", "Thông tin tệp")); });
+        if icon_button(ui, id.at(0), right.cut_right(44.0).at_right(32.0, 32.0), INFO, l.tr("File info", "Thông tin tệp")) { used = Some(RowButton::Info); }
+        ui.tip(l.tr("File info", "Thông tin tệp"));
         right = right.cut_right(88.0);
     }
     let w = ui.text.measure(text, Style::Body, f32::INFINITY).0.max(ui.text.measure(&change, Style::Caption, f32::INFINITY).0).ceil();
@@ -276,7 +281,7 @@ fn row(ui: &mut Ui, id: Id, r: Rect, row: &Row, lit: bool, running: bool) -> boo
     let color: Color = if kind.is_some() { t.danger } else { t.text2 };
     let kind = kind.unwrap_or_else(|| format!("{}, {}", row.path.extension().unwrap_or_default().to_string_lossy().to_uppercase().replace("JPEG", "JPG"), l.size(row.bytes)));
     label(ui, second, &kind, Style::Caption, Align::Left, Overflow::End, color);
-    removed
+    used
 }
 
 // ---- the options
@@ -294,7 +299,7 @@ fn option(ui: &mut Ui, name: &str, help: &str, width: f32, f: &mut dyn FnMut(&mu
 }
 
 /// A name with its value above a slider, 52 high, and help under it. `drag`: the value while it is dragged. The answer is the value to save.
-fn slide(ui: &mut Ui, id: Id, name: &str, help: &str, range: Range, value: u32, drag: &mut Option<f32>) -> Option<u32> {
+pub fn slide(ui: &mut Ui, id: Id, name: &str, help: &str, range: Range, value: u32, drag: &mut Option<f32>) -> Option<u32> {
     let t = ui.theme;
     let now = drag.unwrap_or(value as f32);
     let shown = format!("{now:.0}");

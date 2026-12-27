@@ -66,6 +66,7 @@ const UNDO: char = '\u{E7A7}';
 pub const INFO: char = '\u{E946}';
 pub const RUNS: char = '\u{E895}';
 pub const SHOW: Text = ("Show", "Hiện tệp");
+pub const NEEDS_FFMPEG: Text = ("Waiting for FFmpeg", "Đang chờ FFmpeg");
 const DETAILS: Text = ("Details", "Chi tiết");
 
 #[derive(Default, Debug, PartialEq)]
@@ -112,7 +113,7 @@ fn of_job(j: &Job, l: Lang) -> Content {
     if let Some(first) = good.first().filter(|_| !j.status.active()) { buttons.push((SHOW, Act::Reveal((*first).clone()))); }
     match j.status {
         Status::Queued | Status::Validating | Status::Running => Content {
-            icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: j.current.as_deref().map(name).unwrap_or_default(), done: Some(j.progress()),
+            icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: if j.needs_ffmpeg { l.pick(NEEDS_FFMPEG).into() } else { j.current.as_deref().map(name).unwrap_or_default() }, done: Some(j.progress()),
             buttons: vec![(("Cancel", "Hủy"), Act::Cancel(j.id))],
         },
         Status::Succeeded => {

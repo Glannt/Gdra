@@ -1,7 +1,7 @@
-//! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200] [--pointer 700,400]`: draws a view
+//! `gdra --shot <gallery, wheel-<see `pose`>, notice-<name>, dialog-<name>, info-<name>, editor-<name>, or a page of the main window> <out.png> [--theme dark|light|hc] [--lang en|vi] [--scale 1.5] [--size 838x1200] [--pointer 700,400]`: draws a view
 //! into a picture without making a window, and prints how long painting took and what memory the process holds.
-use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, Quarantined, SavePreset, SetShortcut, WIDE}, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
-use crate::{app::{App, images::{self, Row}, preview::Shown, scan::Trouble, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{Mode, Op}, undo::Undo}, ipc::{Picture, Verdict, Work}, media::audio::AudioFormat, security::quarantine::Entry, win::keys::{Combo, Shortcut}};
+use super::{canvas::{self, Canvas, Color, Pt}, core::{Env, Event, Ui, UiState}, dialog::{Confirm, Quarantined, SavePreset, SetShortcut, WIDE}, editor::Editor, ffmpeg::Prompt, guide::{self, Guide}, info::FileInfo, gallery::{self, Gallery}, i18n::Lang, main_window::MainWindow, notice::Notice, season::Season, text::TextEngine, theme::{self, SysColors, Theme}, wheel::{Config, Wheel}, wheel_paint, window::View};
+use crate::{app::{App, ffmpeg::State, images::{self, Row}, preview::Shown, scan::Trouble, jobs::{ItemResult, Job, Status, Taken, Undone}}, domain::{context::{FileContext, FileKind, Item}, conversion::OutputFormat, reason::Reason, registry::{EditParams, Mode, Op}, undo::Undo}, ipc::{Picture, Verdict, Work}, media::{audio::AudioFormat, info::NEEDS_FFMPEG, install::{BUILD, DAMAGED, Step}}, security::quarantine::Entry, win::keys::{Combo, Shortcut}};
 use std::{ffi::OsString, path::Path, sync::Arc, time::{Duration, Instant, SystemTime}};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::{CreateCompatibleDC, DeleteDC}, System::{ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetCurrentProcess}};
 
@@ -30,6 +30,7 @@ fn scene(name: &str, dir: &Path) -> Scene {
     app.store.set("page", name.split('-').next().unwrap_or(name));
     if name == "activity-jobs" { jobs(&mut app); }
     if name.starts_with("scan") { scan(&mut app, name); }
+    if let Some(what) = name.strip_prefix("audio") { ffmpeg(&mut app, what.trim_start_matches('-')); }
     let mut main = MainWindow::default();
     if let Some(what) = name.strip_prefix("images-") { images(&mut app, &mut main, what); }
     (Box::new(move |ui| main.ui(ui, &mut app)), MAIN)
@@ -76,6 +77,46 @@ fn images(app: &mut App, main: &mut MainWindow, what: &str) {
         app.images.began(1, 0, 0);
     }
     if what == "done" { app.images.ended = Some(images::Ended { good: 10, total: 12, saved: mb(40.9) as i64, folder: Some(r"D:\Ảnh\converted".into()) }); }
+}
+
+/// How it is with FFmpeg: `down`, `check`, `failed`, `own`, `busy` (own while a job runs), `path`, or missing.
+fn ffmpeg(app: &mut App, what: &str) {
+    let get = |step| State::Getting(step);
+    app.ffmpeg.state = match what { "down" => get(Step::Downloading(BUILD.size * 2 / 5)), "check" => get(Step::Verifying), "own" | "busy" => State::Own(r"C:\Users\An\AppData\Local\Gdra\ffmpeg\bin".into()), "path" => State::OnPath(r"C:\Program Files\ffmpeg\bin".into()), _ => State::Missing };
+    if what == "failed" { app.ffmpeg.error = Some(DAMAGED.into()); }
+    if what == "busy" { let mut j = Job::new(1, Work::Op { op: Op::Audio(AudioFormat::Mp3), dest: None, suffix: String::new() }, 1); j.status = Status::Running; app.jobs.list.push(j); }
+}
+
+/// File info: `photo`, `reading`, `ffmpeg` (needed), `song`, `list` (from the Images page).
+fn info(app: &mut App, what: &str) -> FileInfo {
+    let image = matches!(what, "photo" | "list");
+    let (path, kind) = if image { (r"D:\Ảnh\DSC_0417.png", FileKind::Image) } else { (r"D:\Ghi âm\phỏng vấn 03.m4a", FileKind::Audio) };
+    let mut view = FileInfo::new(Item { path: path.into(), name: String::new(), kind });
+    let mut fields = vec![("General", "Type", if image { "PNG" } else { "M4A" }), ("General", "Path", path), ("General", "Size", if image { "(4302118 bytes)" } else { "(40055603 bytes)" }),
+        ("File system", "Created", "2026-08-14 09:21"), ("File system", "Modified", "2026-08-14 09:21"), ("File system", "Accessed", "2026-12-27 18:05"), ("File system", "Read-only", "No")];
+    if image { fields.extend([("Image", "Dimensions", "4032 × 3024 px"), ("Embedded metadata", "Camera make", "Fujifilm"), ("Embedded metadata", "Camera model", "X-T5"), ("Embedded metadata", "Taken", "2026:08:14 09:21:07"), ("Embedded metadata", "Location (GPS)", "Present"), ("Embedded metadata", "EXIF block", "812 bytes")]); }
+    if what == "ffmpeg" { fields.push(("Media", "Streams", NEEDS_FFMPEG)); }
+    if what == "song" { fields.extend([("Media", "Container", "MP4/M4A"), ("Media", "Duration", "41:07"), ("Media", "Bit rate", "130 kb/s"), ("Media", "Title", "Phỏng vấn"), ("Streams", "Audio", "#0 aac · 44.1 kHz · stereo · 128 kb/s · Tiếng Việt"), ("Streams", "Cover art", "#1 mjpeg · 500×500")]); }
+    (view.fields, view.started) = (fields.into_iter().map(|f| [f.0.into(), f.1.into(), f.2.into()]).collect(), true);
+    if what == "photo" { app.copied = Some("4032 × 3024 px".into()); }
+    if what == "list" {
+        images(app, &mut MainWindow::default(), "done");
+        app.images.rows[0].scan = Some(Verdict::Clean);
+        let mut j = Job::new(1, Work::Images { settings: app.image_settings(), replace: false }, 1);
+        (j.status, j.items) = (Status::Succeeded, vec![ItemResult { input: path.into(), output: Ok(r"D:\Ảnh\converted\DSC_0417.webp".into()) }]);
+        app.jobs.list.push(j);
+    }
+    view
+}
+
+/// The editor: `one` image, or `many` while the first loads, with a size that cannot be.
+fn editor(what: &str) -> Editor {
+    let many = what == "many";
+    let mut e = Editor::new(FileContext { items: (0..if many { 8 } else { 1 }).map(|i| Item { path: format!(r"D:\Ảnh\DSC_{:04}.png", 417 + i).into(), name: String::new(), kind: FileKind::Image }).collect() });
+    if many { e.percent = "0".into(); return e; }
+    (e.params, e.by_side) = (EditParams { rotate: 90, ..EditParams::NONE }, true);
+    e.original = Some(Picture { result: false, size: (4032, 3024), bytes: 0, pixels: gallery::hills(1) });
+    e
 }
 
 /// `scan`: as in the mockup; `scan-none`: nothing there; `scan-run`: it runs, one file could not be restored.
@@ -167,6 +208,10 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
         }
         "dialog-key" => return Some((Box::new(SetShortcut::new(None, app)), (440.0, 236.0))),
         "dialog-preset" => return Some((Box::new(SavePreset::default()), (440.0, 196.0))),
+        "dialog-ffmpeg" | "dialog-ffmpeg-down" | "dialog-ffmpeg-failed" => { ffmpeg(app, name.trim_start_matches("dialog-ffmpeg").trim_start_matches('-')); return Some((Box::new(Prompt::default()), (440.0, 200.0))); }
+        "dialog-guide" => return Some((Box::new(Guide), (guide::WIDTH, 480.0))),
+        "info-photo" | "info-reading" | "info-ffmpeg" | "info-song" | "info-list" => return Some((Box::new(info(app, &name[5..])), (480.0, 560.0))),
+        "editor-one" | "editor-many" => return Some((Box::new(editor(&name[7..])), (760.0, 500.0))),
         "dialog-clear" => return Some((Box::new(Confirm::ClearHistory), (440.0, 176.0))),
         _ => return None,
     };
@@ -221,7 +266,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     state.handle(env, size, Event::None, &mut view);
     if let Some(p) = pointer { state.handle(env, size, Event::Move(p), &mut view); }
     // What takes its height from its content, and the back of a notice, are as on screen.
-    let size = if [360.0, 440.0, WIDE].contains(&own.0) { state.handle(env, (own.0, state.height), Event::None, &mut view); (own.0, state.height) } else { size };
+    let size = if [360.0, 440.0, WIDE, guide::WIDTH].contains(&own.0) { state.handle(env, (own.0, state.height), Event::None, &mut view); (own.0, state.height) } else { size };
     let back = match own.0 { 360.0 => theme.popup, 400.0 => Color::new(0x808890, 100), _ => theme.window };
     if own == gallery::SIZE { Gallery::pose(&mut state); }
     let mut draw = |c: Canvas| state.draw(env, size, c, &mut view);
@@ -280,7 +325,7 @@ mod tests {
     #[test]
     fn every_text_of_the_main_window_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
-        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "scan", "scan-none", "scan-run"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
+        for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "scan", "scan-none", "scan-run", "audio", "audio-down", "audio-check", "audio-failed", "audio-own", "audio-busy", "audio-path"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
             let (mut view, _) = scene(page, &dir);
             let mut state = UiState::default();
             // As high as it takes to see the whole page.
@@ -298,13 +343,14 @@ mod tests {
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (std::env::temp_dir().join(format!("gdra-small-{}", std::process::id())), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
-            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete"];
+            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
+            "dialog-ffmpeg", "dialog-ffmpeg-down", "dialog-ffmpeg-failed", "dialog-guide", "info-photo", "info-reading", "info-ffmpeg", "info-song", "info-list", "editor-one", "editor-many"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
             let (mut view, size) = scene(name, &dir);
             let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang, scale: 1.0 }, UiState::default());
             state.handle(env, size, Event::None, &mut view);
             text.cut.take();
-            image((size.0 as i32, 400), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
+            image((size.0 as i32, 700), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
             assert_eq!(text.cut.take(), [""; 0], "{name} in {}", lang.tr("English", "Vietnamese"));
         }
         let _ = std::fs::remove_dir_all(dir);

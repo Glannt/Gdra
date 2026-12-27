@@ -34,6 +34,7 @@ pub fn size(w: u32, h: u32, p: &EditParams) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::pixels::Pixels;
 
     #[test]
     fn size_matches_apply() {
@@ -47,5 +48,27 @@ mod tests {
             let out = apply(img.clone(), &p);
             assert_eq!(size(301, 117, &p), (out.width(), out.height()), "{p:?}");
         }
+    }
+
+    #[test]
+    fn the_editor_shows_what_the_file_becomes() {
+        let img = DynamicImage::ImageRgb8(image::RgbImage::from_fn(7, 4, |x, y| image::Rgb([(x * 36) as u8, (y * 60) as u8, (x * y * 9) as u8])));
+        let pixels = |i: DynamicImage| Pixels::of_rgba(i.width(), i.height(), i.into_rgba8().into_raw()).unwrap();
+        let shown = pixels(img.clone());
+        for rotate in [0, 90, 180, 270] {
+            for n in 0..8 {
+                let p = EditParams { rotate, flip_h: n & 1 > 0, flip_v: n & 2 > 0, gray: n & 4 > 0, ..EditParams::NONE };
+                assert_eq!(shown.edited(&p), pixels(apply(img.clone(), &p)), "{p:?}");
+            }
+        }
+    }
+
+    /// AC-69: 100 ms, here in a debug build with the pixels of a screen at 150 %.
+    #[test]
+    fn the_editor_follows_at_once() {
+        let big = Pixels::new(507, 507, vec![0; 507 * 507 * 4]).unwrap();
+        let t = std::time::Instant::now();
+        big.edited(&EditParams { rotate: 90, flip_h: true, gray: true, ..EditParams::NONE });
+        assert!(t.elapsed().as_millis() < 100, "{:?}", t.elapsed());
     }
 }

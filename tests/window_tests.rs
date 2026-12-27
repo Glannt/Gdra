@@ -78,7 +78,7 @@ impl Gdra {
     fn start_exe(exe: &Path, test: &str, settings: &str, args: &[&str]) -> Self {
         let dir = std::env::temp_dir().join(format!("gdra-window-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("settings.txt"), format!("gdra-settings 1\nlang=en\ntheme_mode=dark\n{settings}")).unwrap();
+        std::fs::write(dir.join("settings.txt"), format!("gdra-settings 1\nlang=en\ntheme_mode=dark\n{}{settings}", if settings.contains("onboarded") { "" } else { "onboarded=1\n" })).unwrap();
         Self { process: run(exe, &dir, args), dir }
     }
     /// Ends it as the end of the Windows session does, and starts it again with the same data.
@@ -114,7 +114,8 @@ impl Reader {
     fn all(&self, w: HWND) -> Vec<IUIAutomationElement> {
         // SAFETY: plain calls of the client.
         unsafe {
-            let list = self.0.ElementFromHandle(w).unwrap().FindAll(TreeScope_Descendants, &self.0.ControlViewCondition().unwrap()).unwrap();
+            // A window that is just closing has none.
+            let Ok(list) = self.0.ElementFromHandle(w).and_then(|e| e.FindAll(TreeScope_Descendants, &self.0.ControlViewCondition().unwrap())) else { return Vec::new() };
             (0..list.Length().unwrap()).map(|i| list.GetElement(i).unwrap()).collect()
         }
     }
@@ -144,7 +145,6 @@ fn a_screen_reader_reads_and_uses_the_main_window() {
         toggle(&notices).Toggle().unwrap();
         g.wait_saved("notifications=0");
         assert_eq!(wait("off", || Some(toggle(&notices).CurrentToggleState().unwrap()).filter(|s| *s == ToggleState_Off)), ToggleState_Off);
-        assert!(!r.get(w, UIA_ButtonControlTypeId, "How to use").CurrentIsEnabled().unwrap().as_bool(), "disabled until the guide is there");
         let theme = r.get(w, UIA_ComboBoxControlTypeId, "Theme");
         assert_eq!(pattern::<IUIAutomationValuePattern>(&theme, UIA_ValuePatternId).CurrentValue().unwrap(), "Dark");
         // The point UI Automation gives must be the place on screen.
@@ -651,6 +651,244 @@ fn a_hidden_window_gets_a_notice_and_then_the_question() {
     assert!(unsafe { GetWindowLongW(notice, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0 && !evil.exists());
     press(&r, notice, "Review");
     r.get(window_with(&r, "They show signs of malware. They are locked away and cannot run."), UIA_ButtonControlTypeId, "Keep in quarantine");
+}
+
+// ---- file info, editor, FFmpeg, guide
+
+/// A small JPEG that says where it was taken.
+fn with_gps(p: &Path) {
+    let mut jpg = Vec::new();
+    image::RgbImage::from_pixel(32, 24, image::Rgb([9, 9, 9])).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x25\x88\x04\0\x01\0\0\0\0\0\0\0\0\0\0\0";
+    let head = [&[0xFF, 0xE1], &(exif.len() as u16 + 2).to_be_bytes()[..], exif].concat();
+    jpg.splice(2..2, head);
+    std::fs::write(p, jpg).unwrap();
+}
+fn folder(test: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("gdra-window-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+/// Packs the fake FFmpeg as the real one comes. The programs of this process find it instead of the network, and none on `PATH`.
+fn fake_ffmpeg(zip: &Path) {
+    let exe = std::fs::read(Path::new(env!("CARGO_BIN_EXE_gdra")).with_file_name("examples").join("fake_ffmpeg.exe")).unwrap();
+    let mut z = zip::ZipWriter::new(std::fs::File::create(zip).unwrap());
+    for (name, bytes) in [("x/bin/ffmpeg.exe", &exe[..]), ("x/bin/ffprobe.exe", &exe[..]), ("x/LICENSE.txt", b"LGPL")] {
+        z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, bytes).unwrap();
+    }
+    z.finish().unwrap();
+    std::fs::write(zip.with_added_extension("sha256"), format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(std::fs::read(zip).unwrap()))).unwrap();
+    // This process runs one test.
+    unsafe { std::env::set_var("GDRA_TEST_FFMPEG", zip); no_ffmpeg(); }
+}
+/// # Safety
+/// No other thread reads the environment.
+unsafe fn no_ffmpeg() { unsafe { std::env::set_var("PATH", Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32")); } }
+/// What an installation leaves behind, below the data folder of the test.
+fn leftovers(g: &Gdra) -> Vec<String> { std::fs::read_dir(g.dir.join("local/Gdra")).map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().into()).collect()).unwrap_or_default() }
+
+#[test]
+fn file_info_is_read_copied_and_cleaned() {
+    if !hidden("file_info_is_read_copied_and_cleaned") { return; }
+    let photo = folder("info").join("gps.jpg");
+    with_gps(&photo);
+    let g = Gdra::start("info", "", &[photo.to_str().unwrap()]);
+    let (r, main) = (Reader::new(), g.window());
+    with_part(&r, main, UIA_ListItemControlTypeId, "Waiting"); // scanned
+    unsafe { r.get(main, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
+    for k in [0x24, 0x0D] { post(main, WM_KEYDOWN, k, 0); } // Home, Enter
+    let info = window_with(&r, "Path");
+    for value in ["32 × 24 px", "Present", "Clean", "Waiting", photo.to_str().unwrap()] { r.get(info, UIA_TextControlTypeId, value); }
+    press(&r, info, "Copy: Dimensions");
+    r.get(info, UIA_TextControlTypeId, "Copied");
+    press(&r, info, "Remove metadata");
+    let clean = photo.with_file_name("gps-clean.jpg");
+    wait("the clean copy", || clean.exists().then_some(()));
+    assert!(image_converter::media::info::read(&clean).iter().any(|f| f.1 == "EXIF block" && f.2 == "None") && photo.exists());
+    post(info, WM_KEYDOWN, 0x1B, 0);
+    wait("it to close", || (!unsafe { IsWindow(Some(info)) }.as_bool()).then_some(()));
+}
+
+#[test]
+fn closing_file_info_ends_the_probe() {
+    if !hidden("closing_file_info_ends_the_probe") { return; }
+    let dir = folder("probe");
+    unsafe { no_ffmpeg(); } // this process runs one test
+    let bin = dir.join("local/Gdra/ffmpeg/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for n in ["ffmpeg.exe", "ffprobe.exe"] { std::fs::copy(Path::new(env!("CARGO_BIN_EXE_gdra")).with_file_name("examples").join("fake_ffmpeg.exe"), bin.join(n)).unwrap(); }
+    let song = dir.join("slow.wav");
+    std::fs::write(&song, b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+    let r = Reader::new();
+    // Windows lets nobody write to a program that runs.
+    let probes = || std::fs::OpenOptions::new().write(true).open(bin.join("ffprobe.exe")).is_err();
+    let g = Gdra::start("probe", "wheel_season=0\nwheel_order=action.info\n", &["--minimized", "--pick", song.to_str().unwrap()]);
+    post(g.hidden(), WM_INPUT, SHORTCUT, 0);
+    let w = wheel();
+    for _ in 0..2 { post(g.hidden(), WM_INPUT, NEXT_RING, 0); }
+    unsafe { SendMessageW(g.hidden(), WM_NULL, None, None); }
+    std::thread::sleep(Duration::from_millis(400)); // the ring turns
+    click(w, 200, 80);
+    let info = window_with(&r, "slow.wav");
+    r.get(info, UIA_TextControlTypeId, "Reading…");
+    wait("the probe", || probes().then_some(()));
+    let t = Instant::now();
+    post(info, WM_KEYDOWN, 0x1B, 0);
+    wait("it to close", || (!unsafe { IsWindow(Some(info)) }.as_bool()).then_some(()));
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+    wait("the probe to end", || (!probes()).then_some(()));
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[test]
+fn an_image_is_edited_into_a_new_file() {
+    if !hidden("an_image_is_edited_into_a_new_file") { return; }
+    let photo = folder("edit").join("a.png");
+    let g = Gdra::start("edit", "wheel_season=0\nwheel_order=tool.image.edit\n", &["--minimized", "--pick", photo.to_str().unwrap()]);
+    picture(&g, "a.png");
+    let (r, before) = (Reader::new(), std::fs::read(&photo).unwrap());
+    let open = || {
+        post(g.hidden(), WM_INPUT, SHORTCUT, 0);
+        let w = wheel();
+        post(g.hidden(), WM_INPUT, NEXT_RING, 0);
+        unsafe { SendMessageW(g.hidden(), WM_NULL, None, None); }
+        std::thread::sleep(Duration::from_millis(400)); // the ring turns
+        click(w, 200, 80);
+        window_with(&r, "a.png")
+    };
+    let gone = |w: HWND| wait("it to close", || (!unsafe { IsWindow(Some(w)) }.as_bool()).then_some(()));
+    let select = |w, name| unsafe { pattern::<IUIAutomationSelectionItemPattern>(&r.get(w, UIA_RadioButtonControlTypeId, name), UIA_SelectionItemPatternId).Select().unwrap() };
+
+    let w = open();
+    r.get(w, UIA_TextControlTypeId, "32 × 24 → 32 × 24 px");
+    let apply = |w| unsafe { r.get(w, UIA_ButtonControlTypeId, "Apply").CurrentIsEnabled() }.unwrap().as_bool();
+    assert!(!apply(w), "nothing would change");
+    select(w, "90°");
+    r.get(w, UIA_TextControlTypeId, "32 × 24 → 24 × 32 px");
+    assert!(apply(w));
+    // Escape writes nothing.
+    post(w, WM_KEYDOWN, 0x1B, 0);
+    gone(w);
+
+    let w = open();
+    select(w, "90°");
+    let box_ = r.get(w, UIA_EditControlTypeId, "Size");
+    let set = |v: &str| {
+        let (x, y) = middle(w, &box_);
+        post(w, WM_LBUTTONDOWN, 0, at((x - 20, y)));
+        post(w, WM_LBUTTONUP, 0, at((x - 20, y)));
+        let edit = wait("the text box", || unsafe { FindWindowExW(Some(w), None, w!("EDIT"), None) }.ok());
+        // What was there is selected.
+        for c in v.encode_utf16() { post(edit, WM_CHAR, c as usize, 0); }
+        post(edit, WM_KEYDOWN, VK_RETURN.0 as usize, 0);
+        wait("the box to go", || unsafe { FindWindowExW(Some(w), None, w!("EDIT"), None) }.is_err().then_some(()));
+    };
+    set("0");
+    r.get(w, UIA_TextControlTypeId, "Use 1 to 400");
+    assert!(!apply(w));
+    set("50"); // now Enter is for the main button, too
+    gone(w);
+    let made = photo.with_file_name("a-edited.png");
+    let size = wait("the file", || image::image_dimensions(&made).ok());
+    assert_eq!((size, std::fs::read(&photo).unwrap() == before), ((12, 16), true));
+}
+
+/// The wheel on a sound, then MP3.
+fn to_mp3(g: &Gdra) { post(g.hidden(), WM_INPUT, SHORTCUT, 0); click(wheel(), 200, 80); }
+
+#[test]
+fn an_audio_job_waits_for_ffmpeg_and_then_runs() {
+    if !hidden("an_audio_job_waits_for_ffmpeg_and_then_runs") { return; }
+    let dir = folder("ffmpeg");
+    let (zip, song) = (dir.join("fake.zip"), dir.join("song.wav"));
+    std::fs::write(&song, b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+    fake_ffmpeg(&zip);
+    let good = std::fs::read(&zip).unwrap();
+    std::fs::write(&zip, &good[..good.len() - 1]).unwrap();
+    let g = Gdra::start("ffmpeg", "wheel_season=0\npage=activity\n", &["--pick", song.to_str().unwrap()]);
+    let (r, main) = (Reader::new(), g.window());
+    to_mp3(&g);
+    let question = window_with(&r, "Audio needs FFmpeg");
+    with_part(&r, main, UIA_TextControlTypeId, "Waiting for FFmpeg");
+    assert!(enabled(main) && leftovers(&g).is_empty(), "nothing before the user agrees: {:?}", leftovers(&g));
+    press(&r, question, "Download");
+    r.get(question, UIA_TextControlTypeId, "Download failed: the file was damaged on the way. Try again.");
+    assert!(leftovers(&g).is_empty(), "{:?}", leftovers(&g));
+    std::fs::write(&zip, good).unwrap();
+    press(&r, question, "Download again");
+    wait("the song", || song.with_extension("mp3").exists().then_some(()));
+    wait("the question to go", || (!unsafe { IsWindow(Some(question)) }.as_bool()).then_some(()));
+    assert_eq!(leftovers(&g), ["ffmpeg"]);
+
+    unsafe { pattern::<IUIAutomationSelectionItemPattern>(&r.get(main, UIA_TabItemControlTypeId, "Audio"), UIA_SelectionItemPatternId).Select().unwrap(); }
+    with_part(&r, main, UIA_GroupControlTypeId, "is ready");
+    wait("no job", || unsafe { r.get(main, UIA_ButtonControlTypeId, "Remove").CurrentIsEnabled() }.unwrap().as_bool().then_some(()));
+    press(&r, main, "Remove");
+    with_part(&r, main, UIA_GroupControlTypeId, "FFmpeg is not installed");
+    assert!(leftovers(&g).is_empty());
+}
+
+#[test]
+fn a_download_is_canceled_with_its_job() {
+    if !hidden("a_download_is_canceled_with_its_job") { return; }
+    let dir = folder("stop");
+    let song = dir.join("song.wav");
+    std::fs::write(&song, b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+    fake_ffmpeg(&dir.join("slow.zip"));
+    let g = Gdra::start("stop", "wheel_season=0\npage=activity\n", &["--pick", song.to_str().unwrap()]);
+    let (r, main) = (Reader::new(), g.window());
+    to_mp3(&g);
+    let question = window_with(&r, "Audio needs FFmpeg");
+    press(&r, question, "Download");
+    r.get(question, UIA_TextControlTypeId, "33 of 83 MB");
+    wait("the file", || leftovers(&g).contains(&"ffmpeg-download.zip.partial".into()).then_some(()));
+    press(&r, question, "Cancel");
+    wait("nothing left", || leftovers(&g).is_empty().then_some(()));
+    with_part(&r, main, UIA_TextControlTypeId, "Cancelled");
+    assert!(!song.with_extension("mp3").exists());
+}
+
+#[test]
+fn an_ffmpeg_of_the_user_is_used_and_left_alone() {
+    if !hidden("an_ffmpeg_of_the_user_is_used_and_left_alone") { return; }
+    let dir = folder("path");
+    let bin = dir.join("tools");
+    std::fs::create_dir_all(&bin).unwrap();
+    for n in ["ffmpeg.exe", "ffprobe.exe"] { std::fs::copy(Path::new(env!("CARGO_BIN_EXE_gdra")).with_file_name("examples").join("fake_ffmpeg.exe"), bin.join(n)).unwrap(); }
+    unsafe { std::env::set_var("PATH", &bin); } // this process runs one test
+    let song = dir.join("song.wav");
+    std::fs::write(&song, b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+    let g = Gdra::start("path", "wheel_season=0\npage=audio\n", &["--pick", song.to_str().unwrap()]);
+    let (r, main) = (Reader::new(), g.window());
+    with_part(&r, main, UIA_GroupControlTypeId, "FFmpeg is ready");
+    assert!(names(&r, main, UIA_ButtonControlTypeId).iter().all(|n| n != "Remove" && n != "Download"));
+    to_mp3(&g);
+    wait("the song", || song.with_extension("mp3").exists().then_some(()));
+}
+
+#[test]
+fn the_guide_comes_once() {
+    if !hidden("the_guide_comes_once") { return; }
+    let mut g = Gdra::start("guide", "onboarded=0\npage=general\ntrigger=17\n", &[]);
+    let r = Reader::new();
+    let guide = window_with(&r, "Gdra works inside Explorer");
+    let texts = names(&r, guide, UIA_TextControlTypeId);
+    assert!(texts.iter().any(|t| t == "Drag a file, then tap Ctrl"), "{texts:?}");
+    unsafe {
+        let menu = toggle(&r.get(guide, UIA_ButtonControlTypeId, "Add Gdra to the right-click menu"));
+        assert_eq!(menu.CurrentToggleState().unwrap(), ToggleState_Off);
+        menu.Toggle().unwrap();
+    }
+    g.wait_saved("module.menu=1");
+    press(&r, guide, "Got it");
+    g.wait_saved("onboarded=1");
+    g.again();
+    let main = g.window();
+    r.get(main, UIA_ButtonControlTypeId, "How to use");
+    assert!(other(main).is_none(), "not again");
+    press(&r, main, "How to use");
+    press(&r, window_with(&r, "Gdra works inside Explorer"), "Got it");
 }
 
 // ---- memory and CPU

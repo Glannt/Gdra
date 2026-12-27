@@ -1,5 +1,6 @@
 //! One file per page: a function that draws it and changes the settings of the `App`.
 pub mod activity;
+pub mod audio;
 pub mod files;
 pub mod general;
 pub mod images;

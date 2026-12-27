@@ -1,7 +1,7 @@
 //! The program that stays: one hidden window for the tray icon, for news from other threads and processes and for
 //! changes of Windows itself; it does what pages asked for (`app::Command`). Its thread owns all windows and sleeps in
 //! `GetMessageW`.
-use crate::{app::{App, Command}, security, shortcuts, ui::{dialog::SavePreset, i18n::Lang, main_window::MainWindow, window}, win::{WM_INPUT, WM_SHOW, WM_TRAY, WM_WORK, hooks::Signal, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
+use crate::{app::{App, Command}, domain::context::{FileKind, Item as FileItem}, security, shortcuts, ui::{dialog::SavePreset, guide::Guide, i18n::Lang, main_window::MainWindow, window}, win::{WM_INPUT, WM_SHOW, WM_TRAY, WM_WORK, hooks::Signal, menu::{self, Item, Spot}, process, system, tray::{self, Tray}}};
 use std::{cell::{Cell, RefCell}, ffi::OsString, path::PathBuf, sync::Arc};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM}, System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::{NIN_SELECT, NINF_KEY}, WindowsAndMessaging::*}}, core::{HSTRING, PCWSTR, w}};
@@ -73,6 +73,8 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
 fn run(o: Options) -> windows::core::Result<()> {
     let isolated = o.isolated.is_some();
     ALONE.set(isolated);
+    // SAFETY: no other thread runs yet. The workers get it, too, so none of them sees the FFmpeg that the user has in Gdra.
+    if let Some(dir) = &o.isolated { unsafe { std::env::set_var("LOCALAPPDATA", dir.join("local")); } }
     let hidden = hidden_window(if isolated { ISOLATED } else { CLASS })?;
     let target = hidden.0 as isize;
     let notify = Arc::new(move || {
@@ -138,8 +140,11 @@ pub fn show_main(page: Option<&str>) {
     }) else { return };
     let _ = window::open(spec, Box::new(MainWindow::default()));
     if page.is_some() { window::update_all(); }
+    if window::app(|a| a.store.settings().flag("onboarded")) == Some(false) { show_guide(); }
     shortcuts::tell_of_quarantine();
 }
+
+fn show_guide() { let _ = window::open(Guide::spec(), Box::new(Guide)); }
 
 /// Files from a command line.
 fn add(files: Vec<PathBuf>) {
@@ -165,8 +170,7 @@ fn tray_menu(l: Lang, paused: bool) -> Vec<(Choice, Item)> {
         (Choice::Open, Item { main: true, ..Item::new(l.tr("Open Gdra", "Mở Gdra")) }),
         (Choice::Activity, Item::new(l.tr("Activity", "Hoạt động"))),
         (Choice::Settings, Item::new(l.tr("Settings", "Cài đặt"))),
-        // shortcut: disabled until step 9 of the build order brings the guide.
-        (Choice::Guide, Item { off: true, ..Item::new(l.tr("How to use", "Cách dùng")) }),
+        (Choice::Guide, Item::new(l.tr("How to use", "Cách dùng"))),
         line(),
         (Choice::Pause, Item::new(pause)),
         (Choice::Exit, Item::new(l.tr("Exit", "Thoát"))),
@@ -182,6 +186,7 @@ fn show_tray_menu(hidden: HWND, x: i32, y: i32) {
         Some(Choice::Open) => show_main(None),
         Some(Choice::Activity) => show_main(Some("activity")),
         Some(Choice::Settings) => show_main(Some("general")),
+        Some(Choice::Guide) => show_guide(),
         Some(Choice::Pause) => { let on = paused(); window::app(|a| a.set_module("wheel", on)); }
         Some(Choice::Exit) if !shortcuts::ask_to_stop() => leave(),
         _ => {}
@@ -199,7 +204,7 @@ pub fn leave() {
 fn end() {
     shortcuts::stop();
     window::close_all();
-    window::app(|a| { a.jobs.stop(); a.scan.stop(); });
+    window::app(|a| { a.jobs.stop(); a.scan.stop(); a.ffmpeg.stop(); });
     TRAY.set(None);
 }
 
@@ -215,8 +220,11 @@ fn work() {
                 if done { window::app(|a| a.windows.starts_gdra = on); }
                 window::update_all();
             }
+            Command::Open(_) | Command::Licences if is_isolated() => {} // they would open on the desktop of the user
             Command::Open(path) => system::open(&path),
             Command::Licences => open_licences(),
+            Command::Guide => show_guide(),
+            Command::Info(path) => shortcuts::show_info(FileItem { name: path.file_name().unwrap_or_default().to_string_lossy().into(), path, kind: FileKind::Image }),
             Command::EditShortcut(which) => shortcuts::edit(which),
             Command::ClearHistory => shortcuts::ask_to_clear(),
             Command::Choose(what) => shortcuts::choose(what),

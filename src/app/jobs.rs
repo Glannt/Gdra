@@ -1,7 +1,7 @@
 //! The job queue: one job at a time, in order, each in worker processes (see `host`). Finished jobs go to the history;
 //! the newest stay here in full, for undo and retry.
 use super::{history::History, host::{self, Batch, Handle}};
-use crate::{domain::{context::{FileContext, Item}, reason::Reason, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
+use crate::{domain::{context::{FileContext, Item}, reason::Reason, registry::Op, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
 use std::{collections::VecDeque, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +42,12 @@ pub struct Job {
     pub undo: Vec<Undo>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
+    /// It cannot start before FFmpeg is there.
+    pub needs_ffmpeg: bool,
     cancelled: bool,
 }
+
+pub fn is_audio(work: &Work) -> bool { matches!(work, Work::Op { op: Op::Audio(_), .. }) }
 
 /// What undo did to the results of a job.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,7 +60,7 @@ pub enum News { Ended(u64), Undone(Undone) }
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, needs_ffmpeg: false, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
@@ -82,6 +86,8 @@ pub struct Jobs {
     next: u64,
     /// Files of the jobs that wait, in the order of the jobs.
     waiting: VecDeque<(u64, FileContext)>,
+    /// Audio jobs wait and let the others pass.
+    hold_audio: bool,
     running: Option<(u64, Handle)>,
     undoing: Vec<Undoing>,
     tx: mpsc::Sender<Event>,
@@ -94,7 +100,7 @@ impl Jobs {
     /// `exe`: the program that is started with `--worker`.
     pub fn new(exe: PathBuf, history: History, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { list: Vec::new(), history, not_saved: false, silence: host::SILENCE, exe, next: 1, waiting: VecDeque::new(), running: None, undoing: Vec::new(), tx, rx, notify }
+        Self { list: Vec::new(), history, not_saved: false, silence: host::SILENCE, exe, next: 1, waiting: VecDeque::new(), hold_audio: false, running: None, undoing: Vec::new(), tx, rx, notify }
     }
 
     /// Adds a job behind the others; returns its id. `None`: no files, or more than one job may have.
@@ -103,14 +109,24 @@ impl Jobs {
         let id = self.next;
         self.next += 1;
         let total = if work.is_aggregate() { 1 } else { files.items.len() };
-        self.list.push(Job::new(id, work, total));
+        let needs_ffmpeg = self.hold_audio && is_audio(&work);
+        self.list.push(Job { needs_ffmpeg, ..Job::new(id, work, total) });
         self.waiting.push_back((id, files));
         self.start_next();
         Some(id)
     }
 
+    /// Audio jobs that come from now on wait until this is false again.
+    pub(super) fn hold(&mut self, on: bool) {
+        self.hold_audio = on;
+        if on { return; }
+        for j in &mut self.list { j.needs_ffmpeg = false; }
+        self.start_next();
+    }
+
     fn start_next(&mut self) {
-        while self.running.is_none() && let Some((id, files)) = self.waiting.pop_front() {
+        let next = |s: &mut Self| { let at = s.waiting.iter().position(|w| !s.list.iter().any(|j| j.id == w.0 && j.needs_ffmpeg))?; s.waiting.remove(at) };
+        while self.running.is_none() && let Some((id, files)) = next(self) {
             let Some(job) = self.list.iter_mut().find(|j| j.id == id) else { continue };
             job.status = Status::Running;
             let batch = Batch { exe: self.exe.clone(), work: job.work.clone(), items: files.items, silence: self.silence };
@@ -157,7 +173,7 @@ impl Jobs {
         j.status = if j.cancelled && ok < j.total { Status::Cancelled }
             else if ok == j.total { Status::Succeeded } else if ok == 0 { Status::Failed } else { Status::Partial };
         let now = SystemTime::now();
-        j.finished = Some(now);
+        (j.finished, j.needs_ffmpeg) = (Some(now), false);
         let secs = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         self.not_saved = self.history.append(j.id, secs, j.work.id(), j.status, j.total, &j.items).is_err();
         let mut old = self.list.iter().filter(|j| !j.status.active()).count().saturating_sub(KEPT);

@@ -3,19 +3,19 @@ use super::{canvas::Rect, core::{Id, Key, Ui}, i18n::Lang, pages::scan, text::{A
 use crate::{app::{Act, App, Command}, domain::{context::FileContext, preset::Preset, settings::{Settings, Window}}, security::quarantine::Entry, win::keys::{self, Combo, Problem, Shortcut}};
 use std::path::{Path, PathBuf};
 
-const WIDTH: f32 = 440.0;
+pub const WIDTH: f32 = 440.0;
 /// The same with a list in it.
 pub const WIDE: f32 = 560.0;
-const PAD: f32 = 24.0;
+pub const PAD: f32 = 24.0;
 const ID: Id = Id::new("dialog");
 
-fn spec(key: &'static str) -> Spec { Spec { key, kind: Kind::Dialog, size: (WIDTH, 200.0), min: (WIDTH, 0.0), saved: None } }
+pub fn spec(key: &'static str) -> Spec { Spec { key, kind: Kind::Dialog, size: (WIDTH, 200.0), min: (WIDTH, 0.0), saved: None } }
 
 /// A button; `main` is the one Enter presses.
-struct Choice<'a> { text: &'a str, main: bool, on: bool }
+pub struct Choice<'a> { pub text: &'a str, pub main: bool, pub on: bool }
 
 /// Title, text, `content`, and the buttons at the bottom right. The answer is the button that was used.
-fn frame(ui: &mut Ui, title: &str, text: &str, buttons: &[Choice], content: &mut dyn FnMut(&mut Ui)) -> Option<usize> {
+pub fn frame(ui: &mut Ui, title: &str, text: &str, buttons: &[Choice], content: &mut dyn FnMut(&mut Ui)) -> Option<usize> {
     let t = ui.theme;
     ui.space(12.0);
     let used = ui.within(ui.area.inset(PAD, 0.0), &mut |ui| {

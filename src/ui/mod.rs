@@ -5,9 +5,13 @@ pub mod canvas;
 pub mod core;
 pub mod dialog;
 mod edit_box;
+pub mod editor;
+pub mod ffmpeg;
 #[cfg(debug_assertions)]
 pub mod gallery;
+pub mod guide;
 pub mod i18n;
+pub mod info;
 pub mod main_window;
 pub mod notice;
 mod pages;

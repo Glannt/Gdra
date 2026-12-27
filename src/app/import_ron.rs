@@ -3,7 +3,7 @@ use crate::domain::settings::{Settings, Window};
 use std::collections::BTreeMap;
 
 /// Same key, same value.
-const SAME: [&str; 20] = ["lang", "theme_mode", "convert_format", "auto_scan", "defender", "clamav", "deep_scan", "wheel_motion_off", "onboarded", "presets",
+const SAME: [&str; 19] = ["lang", "theme_mode", "convert_format", "auto_scan", "defender", "clamav", "deep_scan", "wheel_motion_off", "presets",
     "start_minimized", "notifications", "english_suffix", "history_days", "hotkeys", "trigger", "dwell_ms", "wheel_season", "wheel_hidden", "wheel_order"];
 
 /// `None` when the text is not such a map. Values that v0.5 would not accept keep their default.
@@ -11,6 +11,7 @@ pub fn import(text: &str) -> Option<Settings> {
     let old = strings(text)?;
     let get = |k: &str| old.get(k).map_or("", String::as_str);
     let mut s = Settings::default();
+    s.set("onboarded", "1"); // the first-run guide is for those who do not know Gdra
     for k in SAME { if let Some(v) = old.get(k) { s.set(k, v); } }
     // From before there were several shortcuts: it takes the first place.
     if get("hotkeys").is_empty() && let Some((_, others)) = s.get("hotkeys").split_once(';') {
@@ -102,7 +103,9 @@ mod tests {
         assert_eq!((s.get("page"), s.flag("keep_format")), ("images", true));
         let s = import(r#"{"hotkey": "2:71", "hotkeys": "3:65;0:0;0:0;0:0", "dwell_ms": "x"}"#).unwrap();
         assert_eq!((s.get("hotkeys"), s.int("dwell_ms")), ("3:65;0:0;0:0;0:0", 1000));
-        assert_eq!(import("{}").unwrap(), Settings::default());
+        let mut known = Settings::default();
+        known.set("onboarded", "1");
+        assert_eq!(import("{}").unwrap(), known, "someone who used Gdra before sees no guide");
     }
 
     #[test]
