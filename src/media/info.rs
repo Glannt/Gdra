@@ -1,7 +1,7 @@
 //! File information (SPEC S11): file-system facts and, for images, size and the main EXIF fields.
 //! File-system timestamps and embedded metadata are kept in separate sections, as the SPEC asks.
 use super::{ffmpeg, probe::{Stream, StreamKind}};
-use crate::{domain::context::FileKind, win::system::local};
+use crate::{domain::{capability::detect, context::FileKind}, win::system::local};
 use std::{path::Path, sync::atomic::AtomicBool};
 
 /// (section, field, value). Sections: "General", "File system", "Image", "Embedded metadata".
@@ -21,7 +21,7 @@ pub fn read(path: &Path) -> Vec<Field> {
         out.push(("File system", "Accessed", when(m.accessed())));
         out.push(("File system", "Read-only", if m.permissions().readonly() { "Yes" } else { "No" }.into()));
     }
-    if crate::domain::conversion::is_supported_image(path) {
+    if detect(path) == FileKind::Image {
         if let Ok((w, h, _)) = crate::engine::decoder::header(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
         match exif(path) {
             Some(raw) => {
@@ -48,7 +48,7 @@ fn size(bytes: u64) -> String {
 }
 
 /// True for files whose streams File info should probe (content-based, not the extension).
-pub fn is_media(path: &Path) -> bool { matches!(crate::domain::capability::detect(path), FileKind::Audio | FileKind::Video) }
+pub fn is_media(path: &Path) -> bool { matches!(detect(path), FileKind::Audio | FileKind::Video) }
 
 /// The value of "Streams" when they cannot be read without FFmpeg.
 pub const NEEDS_FFMPEG: &str = "FFmpeg is needed";
@@ -228,6 +228,13 @@ mod tests {
         let of = |name: &str| read(&d.join(name)).into_iter().find(|f| f.1 == "Dimensions").map(|f| f.2);
         for name in ["a.png", "a.avif", "a.webp"] { assert_eq!(of(name).as_deref(), Some("40 × 30 px"), "{name}"); }
         assert_eq!(of("a.svg").as_deref(), Some("2000 × 1500 px"));
+        // What the file is, not what it is called.
+        for (from, to) in [("a.png", "photo"), ("a.avif", "photo.dat"), ("a.webp", "photo.txt"), ("a.svg", "drawing")] {
+            std::fs::copy(d.join(from), d.join(to)).unwrap();
+            assert_eq!(of(to), of(from), "{to}");
+        }
+        std::fs::write(d.join("b.jpg"), "%PDF-1.7\n").unwrap();
+        assert!(read(&d.join("b.jpg")).iter().all(|f| f.0 != "Image" && f.0 != "Embedded metadata"), "a PDF");
         let _ = std::fs::remove_dir_all(&d);
     }
 

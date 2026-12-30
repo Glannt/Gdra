@@ -34,16 +34,21 @@ pub fn from_bytes(b: &[u8]) -> Option<FileKind> {
     if at(0, b"RIFF") {
         return match b.get(8..12) { Some(b"WAVE") => Some(FileKind::Audio), Some(b"AVI ") => Some(FileKind::Video), _ => None };
     }
-    let text = || { let t: Vec<u8> = b.iter().skip_while(|c| c.is_ascii_whitespace() || **c == 0xEF || **c == 0xBB || **c == 0xBF).take(5).map(u8::to_ascii_lowercase).collect(); t };
     Some(match () {
         _ if at(0, b"%PDF-") => FileKind::Pdf,
         _ if at(0, b"PK\x03\x04") || at(0, b"PK\x05\x06") || at(0, b"Rar!\x1a\x07") || at(0, b"7z\xBC\xAF\x27\x1C") || at(0, b"\x1F\x8B") || at(257, b"ustar") => FileKind::Archive,
         _ if at(0, b"\x1A\x45\xDF\xA3") || at(0, b"\x30\x26\xB2\x75") => FileKind::Video, // Matroska/WebM, ASF/WMV
         _ if at(0, b"ID3") || at(0, b"fLaC") || at(0, b"OggS") || (b.len() > 1 && b[0] == 0xFF && b[1] & 0xE0 == 0xE0) => FileKind::Audio,
         _ if at(0, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") || at(0, b"{\\rtf") => FileKind::Document,
-        _ if text().starts_with(b"<svg") => FileKind::Image,
+        _ if is_svg(b) => FileKind::Image,
         _ => return None,
     })
+}
+
+/// After a byte order mark and blanks an SVG begins with its element. One that begins with a comment is known by its extension.
+pub fn is_svg(b: &[u8]) -> bool {
+    let text: Vec<u8> = b.iter().skip_while(|c| c.is_ascii_whitespace() || **c == 0xEF || **c == 0xBB || **c == 0xBF).take(4).map(u8::to_ascii_lowercase).collect();
+    text == b"<svg"
 }
 
 /// ZIP is also the container of DOCX/XLSX/PPTX/ODT, and OLE of MSI: the extension picks among those.

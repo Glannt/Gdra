@@ -1,3 +1,4 @@
+use crate::domain::capability::is_svg;
 use anyhow::{Context, Result};
 use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use std::{io::Read, path::Path};
@@ -46,9 +47,9 @@ pub fn decode_bytes(path: &Path, bytes: &[u8]) -> Result<DynamicImage> {
 /// Size of the decoded image (after EXIF orientation), read where the format allows without decoding, and the bytes one
 /// decoded RGBA pixel takes: 4, or 8 and more for deep colours.
 pub fn header(path: &Path) -> Result<(u32, u32, u32)> {
-    if has_ext(path, "svg") { let s = svg_size(&svg_tree(path, &read(path)?)?); return Ok((s.0 as u32, s.1 as u32, 4)); }
     let mut head = Vec::new();
     std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head)).with_context(|| format!("Cannot open {}", path.display()))?;
+    if has_ext(path, "svg") || is_svg(&head) { let s = svg_size(&svg_tree(path, &read(path)?)?); return Ok((s.0 as u32, s.1 as u32, 4)); }
     match special(path, &head) {
         Some(ImageFormat::Avif) => {
             let info = av1oxide::avif::parse_info(&read(path)?).map_err(|e| anyhow::anyhow!("Cannot read AVIF header: {e:?}"))?;
