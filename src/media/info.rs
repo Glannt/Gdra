@@ -218,8 +218,7 @@ mod tests {
     /// The old dialog of the queue showed them for every format that Gdra opens.
     #[test]
     fn every_image_format_has_dimensions() {
-        let d = std::env::temp_dir().join(format!("gdra-info-size-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::common::dir("info-size");
         let img = image::DynamicImage::new_rgb8(40, 30);
         img.save(d.join("a.png")).unwrap();
         img.save(d.join("a.avif")).unwrap();
@@ -235,7 +234,6 @@ mod tests {
         }
         std::fs::write(d.join("b.jpg"), "%PDF-1.7\n").unwrap();
         assert!(read(&d.join("b.jpg")).iter().all(|f| f.0 != "Image" && f.0 != "Embedded metadata"), "a PDF");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -291,15 +289,13 @@ mod tests {
     #[test]
     fn read_media_fields_for_mp3() {
         let Some(t) = ffmpeg::cached() else { println!("skip: no ffmpeg"); return };
-        let d = std::env::temp_dir().join(format!("gdra-info-test-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::common::dir("info-test");
         let f = d.join("t.mp3");
         let args: Vec<std::ffi::OsString> = ["-f", "lavfi", "-i", "sine=d=2", "-y", "-b:a", "128k"].map(Into::into).to_vec();
         let mut args = args;
         args.push(format!("file:{}", f.display()).into());
         ffmpeg::run(&t.ffmpeg, &args, std::time::Duration::from_secs(20), &AtomicBool::new(false)).unwrap();
         let fields = media(&f, &AtomicBool::new(false));
-        let _ = std::fs::remove_dir_all(&d);
         let get = |s: &str, k: &str| fields.iter().find(|x| x.0 == s && x.1 == k).map(|x| x.2.clone());
         assert_eq!(get("Media", "Container").as_deref(), Some("MP3"));
         assert_eq!(get("Media", "Duration").as_deref(), Some("0:02"));

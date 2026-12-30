@@ -5,15 +5,15 @@ use image_converter::{app::{App, history::History, host, images::State, jobs::{J
     ipc::{FromWorker, Task, Verdict, Work}};
 use std::{collections::HashSet, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, mpsc}, time::{Duration, Instant}};
 
+mod common;
+
 /// A folder for the files of one test, deleted at its end. The history lies beside it, so tests can count the files.
-struct Dir { root: PathBuf, files: PathBuf }
+struct Dir { root: common::Dir, files: PathBuf }
 impl std::ops::Deref for Dir { type Target = PathBuf; fn deref(&self) -> &PathBuf { &self.files } }
-impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); } }
 
 fn dir(name: &str) -> Dir {
-    let root = std::env::temp_dir().join(format!("gdra-worker-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("files")).unwrap();
+    let root = common::dir(&format!("worker-{name}"));
+    std::fs::create_dir(root.join("files")).unwrap();
     Dir { files: root.join("files"), root }
 }
 

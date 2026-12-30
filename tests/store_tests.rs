@@ -3,16 +3,13 @@
 use image_converter::{app::{history::History, jobs::{ItemResult, Status}, store::{write_atomic, Notice, Store}}, domain::{conversion::Compression, preset, settings::Window}};
 use std::path::{Path, PathBuf};
 
+mod common;
+use common::dir;
+
 /// Both written by v0.4.1 itself; only the folder in the history is another.
 const RON: &str = include_str!("fixtures/app.ron");
 const JOBS: &str = include_str!("fixtures/jobs.tsv");
 
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gdra-store-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 fn names(d: &Path) -> Vec<String> {
     let mut v: Vec<_> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     v.sort();
@@ -47,7 +44,6 @@ fn settings_of_v041_are_taken_over_once() {
         // From now on only settings.txt counts.
         std::fs::write(d.join("app.ron"), "{\"lang\": \"en\"}").unwrap();
         assert_eq!(Store::open(&d).settings(), store.settings());
-        let _ = std::fs::remove_dir_all(d);
     }
 }
 
@@ -63,7 +59,6 @@ fn a_new_install_writes_nothing_until_something_changes() {
     let again = Store::open(&d);
     assert_eq!((again.settings().int("quality"), again.settings().module_on("menu")), (60, true));
     assert_eq!(names(&d), ["settings.txt"]);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -83,7 +78,6 @@ fn a_damaged_file_is_kept_and_defaults_are_used() {
         s.set("lang", "en");
         let again = Store::open(&d);
         assert_eq!((again.settings().get("lang"), again.settings().get("theme_mode"), &again.notice), ("en", "system", &None));
-        let _ = std::fs::remove_dir_all(d);
     }
 }
 
@@ -94,7 +88,6 @@ fn a_damaged_app_ron_stays_where_it_is() {
     let s = Store::open(&d);
     assert_eq!((s.notice.clone(), s.settings().get("lang")), (Some(Notice::Damaged(d.join("app.ron"))), "system"));
     assert_eq!(names(&d), ["app.ron"]);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -107,7 +100,6 @@ fn a_file_of_a_newer_version_is_read_but_never_written() {
     s.set("lang", "en");
     assert_eq!(s.settings().get("lang"), "en", "works until exit");
     assert_eq!(std::fs::read_to_string(d.join("settings.txt")).unwrap(), text);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -123,7 +115,6 @@ fn a_read_only_file_keeps_working_in_memory() {
     assert_eq!(std::fs::read_to_string(d.join("settings.txt")).unwrap(), text);
     assert_eq!(names(&d), ["settings.txt"], "no temp file left");
     set_read_only(&d.join("settings.txt"), false);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -138,7 +129,6 @@ fn a_locked_file_is_not_written_over() {
     assert_eq!(s.notice, Some(Notice::NotSaved));
     s.set("quality", "10"); // would drop `lang`, which could not be read
     assert_eq!(std::fs::read_to_string(d.join("settings.txt")).unwrap(), text);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -151,7 +141,6 @@ fn a_crash_before_the_rename_leaves_the_old_settings() {
     s.set("quality", "10");
     assert_eq!(names(&d), ["settings.txt"]);
     assert_eq!(Store::open(&d).settings().get("lang"), "vi");
-    let _ = std::fs::remove_dir_all(d);
 }
 
 const NOW: u64 = 1_800_000_000;
@@ -186,7 +175,6 @@ fn history_keeps_unknown_jobs_and_drops_old_and_broken_lines() {
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
     h.clear().unwrap();
     assert!(h.entries().is_empty() && History::open(file, 30, NOW).entries().is_empty());
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -196,7 +184,6 @@ fn history_lists_the_newest_200_and_keeps_the_rest_in_the_file() {
     for i in 0..230 { h.append(i, NOW + i, "action.zip", Status::Succeeded, 1, &[result("C:\\a", Ok("C:\\a.zip"))]).unwrap(); }
     for h in [&h, &History::open(d.join("jobs.tsv"), 30, NOW)] { assert_eq!((h.entries().len(), h.entries()[0].finished, h.entries()[199].finished), (200, NOW + 229, NOW + 30)); }
     assert_eq!(std::fs::read_to_string(d.join("jobs.tsv")).unwrap().lines().count(), 230);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 /// Both ways: what v0.4.1 wrote is read, and what is added looks the same.
@@ -214,7 +201,6 @@ fn history_is_the_same_file_as_in_v041() {
     assert_eq!(items, [result("C:\\Pictures\\Ảnh 1.png", Ok("C:\\Pictures\\Ảnh 1-demo.png"))]);
     h.append(1, written, &e.op, e.status, e.total, &items).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text.repeat(2));
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -225,7 +211,6 @@ fn write_atomic_creates_the_folder_and_replaces() {
     write_atomic(&p, b"two").unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), b"two");
     assert_eq!(names(&d.join("sub")), ["f.txt"]);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -247,5 +232,4 @@ fn a_reader_does_not_keep_a_setting_from_being_saved() {
     });
     assert!(failed.is_empty(), "{} of 500: {:?}", failed.len(), failed.first());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "499");
-    let _ = std::fs::remove_dir_all(&d);
 }

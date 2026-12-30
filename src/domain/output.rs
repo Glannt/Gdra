@@ -164,8 +164,7 @@ mod tests {
 
     #[test]
     fn never_overwrites_and_cleans_up() {
-        let dir = std::env::temp_dir().join(format!("gdra-out-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::common::dir("out");
         std::fs::write(dir.join("a.png"), b"original").unwrap();
         std::fs::write(dir.join("a (2).png"), b"other").unwrap();
         let t = Temp::new(&dir).unwrap();
@@ -177,13 +176,13 @@ mod tests {
         let p = dropped.path().to_path_buf();
         drop(dropped);
         assert!(!p.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The last name appears only when the file is whole. Tests two drives where TEMP and `target` are on different ones.
     #[test]
     fn a_move_to_another_drive_is_never_seen_half_done() {
-        let from = std::env::temp_dir().join(format!("gdra-move-{}.bin", std::process::id()));
+        let temp = crate::common::dir("move");
+        let from = temp.join("a.bin");
         let dir = std::path::absolute(format!("target/gdra-move-{}", std::process::id())).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         let to = dir.join("moved.bin");
@@ -206,13 +205,13 @@ mod tests {
     #[test]
     fn a_locked_file_is_not_moved() {
         use std::os::windows::fs::OpenOptionsExt;
-        let from = std::env::temp_dir().join(format!("gdra-locked-{}.txt", std::process::id()));
+        let temp = crate::common::dir("locked");
+        let from = temp.join("a.txt");
         let to = std::path::absolute(format!("target/gdra-locked-{}.txt", std::process::id())).unwrap();
         std::fs::write(&from, b"mine").unwrap();
         let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&from).unwrap();
         assert!(rename_no_replace(&from, &to).is_err());
         drop(held);
         assert!(!to.exists() && std::fs::read(&from).unwrap() == b"mine");
-        let _ = std::fs::remove_file(from);
     }
 }

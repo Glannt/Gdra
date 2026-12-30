@@ -79,7 +79,8 @@ mod tests {
     /// The calls OLE makes, with a list of files made by the shell. No pointer and no window take part.
     #[test]
     fn a_drag_is_followed_and_never_moves_the_files() {
-        let file = std::env::temp_dir().join(format!("gdra-drop-{}.png", std::process::id()));
+        let dir = crate::common::dir("drop");
+        let file = dir.join("a.png");
         std::fs::write(&file, b"x").unwrap();
         let events = Events { enter: |f| seen(format!("enter {}", f.len())), over: |p| p.0 > 0, leave: || seen("leave".into()), dropped: |f| seen(format!("drop {}", f[0].extension().unwrap().display())) };
         let effects = unsafe {
@@ -100,7 +101,6 @@ mod tests {
             OleUninitialize();
             effects
         };
-        std::fs::remove_file(file).unwrap();
         assert_eq!(effects, [DROPEFFECT_COPY, DROPEFFECT_NONE, DROPEFFECT_NONE]);
         assert_eq!(SEEN.take(), ["enter 1", "drop png", "enter 1", "leave", "enter 1", "drop png"]);
     }

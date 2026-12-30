@@ -5,12 +5,8 @@ use image_converter::engine::{decoder, pipeline};
 use image_converter::domain::conversion::{ConversionSettings, OutputFormat};
 use std::path::{Path, PathBuf};
 
-fn dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gdra-corpus-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+mod common;
+use common::dir;
 
 fn png_bytes(img: &DynamicImage) -> Vec<u8> {
     let mut b = Vec::new();
@@ -53,7 +49,6 @@ fn transparency_kept_where_the_format_has_it() {
     }
     let r = convert(&src, OutputFormat::Jpeg, &d.join("out")).unwrap();
     assert!(decoder::decode(&r).unwrap().to_rgb8().get_pixel(1, 1).0.iter().all(|c| *c > 230), "JPG: white, not black");
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -71,7 +66,6 @@ fn broken_and_truncated_files_fail_cleanly() {
         assert!(convert(&p, OutputFormat::Png, &d.join("out")).is_err(), "{name} is an error, not a panic");
     }
     assert!(no_files_in(&d.join("out")), "no partial outputs or temp files left");
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -90,7 +84,6 @@ fn huge_dimensions_are_refused_without_allocating() {
     let t = std::time::Instant::now();
     assert!(convert(&p, OutputFormat::WebP, &d.join("out")).is_err());
     assert!(t.elapsed().as_secs() < 5, "refused up front");
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -105,7 +98,6 @@ fn corrupt_icc_profile_does_not_block_conversion() {
     std::fs::write(&p, png).unwrap();
     let r = convert(&p, OutputFormat::Jpeg, &d.join("out")).expect("pixels are fine; a bad colour profile is ignored");
     assert_eq!(decoder::header(&r).unwrap(), (16, 16, 4));
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -123,7 +115,6 @@ fn animated_gif_uses_the_first_frame() {
     let back = decoder::decode(&r).unwrap().to_rgba8();
     assert_eq!((back.width(), back.height()), (10, 6));
     assert!(back.get_pixel(3, 3)[0] > 200, "first frame (red)");
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -138,7 +129,6 @@ fn sixteen_bit_and_grayscale_inputs_convert() {
             convert(src, f, &d.join("out")).unwrap_or_else(|e| panic!("{} → {f:?}: {e:#}", src.display()));
         }
     }
-    let _ = std::fs::remove_dir_all(d);
 }
 
 /// By name an SVG counts as PNG, but its text must never end up in a `.png` because it is smaller than the pixels.
@@ -149,5 +139,4 @@ fn svg_becomes_a_real_png() {
     std::fs::write(&p, r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><circle cx="12" cy="6" r="5" fill="#ff0000"/></svg>"##).unwrap();
     let r = convert(&p, OutputFormat::Png, &d.join("out")).unwrap();
     assert_eq!(image::guess_format(&std::fs::read(&r).unwrap()).unwrap(), ImageFormat::Png);
-    let _ = std::fs::remove_dir_all(d);
 }

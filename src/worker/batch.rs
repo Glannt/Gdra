@@ -200,8 +200,7 @@ mod tests {
 
     #[test]
     fn convert_keeps_source_and_names_safely() {
-        let dir = std::env::temp_dir().join(format!("gdra-exec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::common::dir("exec");
         let src = dir.join("pic.png");
         image::RgbImage::from_pixel(8, 6, image::Rgb([200, 10, 10])).save(&src).unwrap();
         std::fs::write(dir.join("pic.jpg"), b"someone else's file").unwrap();
@@ -213,17 +212,14 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("pic.jpg")).unwrap(), b"someone else's file");
         let rot = apply(Op::Rotate(90), &ctx.items[0], None, "rotated", &AtomicBool::new(false)).unwrap();
         assert_eq!(image::image_dimensions(&rot).unwrap(), (6, 8));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn corrupt_image_fails_without_output() {
-        let dir = std::env::temp_dir().join(format!("gdra-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::common::dir("bad");
         std::fs::write(dir.join("bad.png"), b"\x89PNG\r\n\x1a\nnope").unwrap();
         let ctx = FileContext::new([dir.join("bad.png")]);
         assert!(apply(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false)).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp or partial file left");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

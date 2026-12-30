@@ -288,8 +288,7 @@ mod tests {
 
     #[test]
     fn every_job_is_listed_once() {
-        let dir = std::env::temp_dir().join(format!("gdra-activity-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::common::dir("activity");
         let mut app = App::open(&dir, PathBuf::new(), Arc::new(|| {}));
         app.jobs.list = vec![job(1, WEBP, Status::Succeeded, 1, &[Ok("a")]), job(2, WEBP, Status::Succeeded, 1, &[Ok("b")]), job(3, WEBP, Status::Running, 1, &[]), job(4, WEBP, Status::Queued, 1, &[])];
         let old = [ItemResult { input: "c".into(), output: Ok("d".into()) }];
@@ -298,6 +297,5 @@ mod tests {
         let all = list(&app);
         assert_eq!(all.iter().map(|s| (s.job.map(|j| j.id), s.op)).collect::<Vec<_>>(), [(Some(3), "convert.image.webp"), (Some(4), "convert.image.webp"), (Some(2), "convert.image.webp"), (Some(1), "convert.image.webp"), (None, "future.op")]);
         assert_eq!(all[4].title(Lang::En), "future.op");
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

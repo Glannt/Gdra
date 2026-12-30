@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn every_text_of_the_main_window_fits_in_both_languages() {
-        let (dir, text) = (std::env::temp_dir().join(format!("gdra-fits-{}", std::process::id())), TextEngine::new().unwrap());
+        let (dir, text) = (crate::common::dir("fits"), TextEngine::new().unwrap());
         for (page, lang, width) in ["files", "general", "wheel", "activity", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "scan", "scan-none", "scan-run", "audio", "audio-down", "audio-check", "audio-failed", "audio-own", "audio-busy", "audio-path", "menu", "menu-on", "menu-failed", "menu-part"].into_iter().flat_map(|p| [Lang::En, Lang::Vi].map(|l| (p, l))).flat_map(|(p, l)| [MAIN.0, 640.0].map(|w| (p, l, w))) {
             let (mut view, _) = scene(page, &dir);
             let mut state = UiState::default();
@@ -339,12 +339,11 @@ mod tests {
             image((size.0 as i32, size.1 as i32), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
             assert_eq!(text.cut.take(), [""; 0], "{page} in {} at {width}", lang.tr("English", "Vietnamese"));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn every_text_of_the_small_windows_fits_in_both_languages() {
-        let (dir, text) = (std::env::temp_dir().join(format!("gdra-small-{}", std::process::id())), TextEngine::new().unwrap());
+        let (dir, text) = (crate::common::dir("small"), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
             "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
             "dialog-ffmpeg", "dialog-ffmpeg-down", "dialog-ffmpeg-failed", "dialog-guide", "info-photo", "info-reading", "info-ffmpeg", "info-song", "info-list", "editor-one", "editor-many"];
@@ -356,14 +355,13 @@ mod tests {
             image((size.0 as i32, 700), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
             assert_eq!(text.cut.take(), [""; 0], "{name} in {}", lang.tr("English", "Vietnamese"));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Someone who hears the window needs a name for each control, and someone without a mouse needs a way to each.
     #[test]
     fn every_control_has_a_name_and_is_reached_by_keys() {
         use crate::ui::core::{Key, Role};
-        let (dir, text) = (std::env::temp_dir().join(format!("gdra-keys-{}", std::process::id())), TextEngine::new().unwrap());
+        let (dir, text) = (crate::common::dir("keys"), TextEngine::new().unwrap());
         for name in ["files", "general", "wheel", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "scan", "scan-none", "audio", "audio-down", "audio-own", "menu",
             "notice-runs", "notice-done", "dialog-move", "dialog-shortcut", "dialog-preset", "dialog-quarantine", "dialog-ffmpeg", "dialog-guide", "info-list", "editor-one", "editor-many"] {
             let (mut view, size) = scene(name, &dir);
@@ -383,7 +381,6 @@ mod tests {
                 if n.enabled && !matches!(n.role, Role::Radio | Role::Tab) { assert!(reached.contains(&n.id), "{:?} \"{}\" in {name}", n.role, n.name); }
             }
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

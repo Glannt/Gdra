@@ -308,14 +308,7 @@ mod tests {
     use super::*;
     use crate::app::jobs::{ItemResult, Status};
 
-    /// Files and folders of one test.
-    struct Dir(PathBuf);
-    impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-    fn dir(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("gdra-images-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
-    }
+    fn dir(name: &str) -> crate::common::Dir { crate::common::dir(&format!("images-{name}")) }
 
     fn list(names: &[&str]) -> Images {
         let mut i = Images::new(PathBuf::new(), Arc::new(|| {}));
@@ -328,11 +321,11 @@ mod tests {
     #[test]
     fn folders_are_searched_and_the_rest_is_counted() {
         let d = dir("collect");
-        std::fs::create_dir_all(d.0.join("in/deep")).unwrap();
-        for f in ["a.PNG", "b.txt", "in/c.jpg", "in/deep/d.svg", "in/deep/e.exe"] { std::fs::write(d.0.join(f), b"12345").unwrap(); }
+        std::fs::create_dir_all(d.join("in/deep")).unwrap();
+        for f in ["a.PNG", "b.txt", "in/c.jpg", "in/deep/d.svg", "in/deep/e.exe"] { std::fs::write(d.join(f), b"12345").unwrap(); }
         let got = |paths: &[&str], deep| {
-            let a = collect(paths.iter().map(|p| d.0.join(p)).collect(), deep);
-            (a.files.iter().map(|f| (f.0.strip_prefix(&d.0).unwrap().to_string_lossy().replace('\\', "/"), f.1)).collect::<Vec<_>>(), a.refused.not_images, a.folders)
+            let a = collect(paths.iter().map(|p| d.join(p)).collect(), deep);
+            (a.files.iter().map(|f| (f.0.strip_prefix(&d).unwrap().to_string_lossy().replace('\\', "/"), f.1)).collect::<Vec<_>>(), a.refused.not_images, a.folders)
         };
         let is = |names: &[&str]| names.iter().map(|n| (n.to_string(), 5)).collect::<Vec<_>>();
         assert_eq!(got(&["a.PNG", "b.txt", "gone.png"], true), (is(&["a.PNG"]), 2, false));
@@ -457,7 +450,7 @@ mod tests {
     #[test]
     fn presets_are_applied_saved_replaced_and_deleted() {
         let d = dir("presets");
-        let mut a = App::open(&d.0, PathBuf::new(), Arc::new(|| {}));
+        let mut a = App::open(&d, PathBuf::new(), Arc::new(|| {}));
         let all = a.presets();
         assert_eq!(a.preset(&all), None, "quality 85 is none of them");
         a.use_preset(&all[1]);
@@ -477,7 +470,7 @@ mod tests {
     #[test]
     fn the_format_comes_from_the_settings() {
         let d = dir("format");
-        let mut a = App::open(&d.0, PathBuf::new(), Arc::new(|| {}));
+        let mut a = App::open(&d, PathBuf::new(), Arc::new(|| {}));
         assert_eq!(a.image_settings(), ConversionSettings::default());
         a.set_image("keep_format", "0");
         a.set_image("convert_format", "avif");

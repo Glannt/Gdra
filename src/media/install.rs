@@ -164,12 +164,7 @@ mod tests {
 
     /// As `install` does it after the download.
     fn verify_and_extract(zip: &Path, sha256: &str, dest: &Path) -> Result<(), String> { verify(zip, sha256).and_then(|()| extract(zip, dest)) }
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("gdra-install-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    fn tmp(name: &str) -> crate::common::Dir { crate::common::dir(&format!("install-test-{name}")) }
     /// A zip at `dir/t.zip` with these entries (each holding its own name); returns its path and SHA-256.
     fn make_zip(dir: &Path, names: &[&str]) -> (PathBuf, String) {
         let path = dir.join("t.zip");
@@ -228,7 +223,6 @@ mod tests {
         let dest = d.join("out");
         assert!(verify_and_extract(&zip, &"0".repeat(64), &dest).is_err());
         assert!(!dest.exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -240,7 +234,6 @@ mod tests {
         verify_and_extract(&zip, &sha, &dest).unwrap();
         assert_eq!(files_under(&dest), ["LICENSE.txt", "bin/avcodec-63.dll", "bin/ffmpeg.exe", "bin/ffprobe.exe"]);
         assert_eq!(std::fs::read(dest.join("bin/ffmpeg.exe")).unwrap(), b"ffmpeg-x/bin/ffmpeg.exe");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The real pinned zip, if one was downloaded by hand: `GDRA_FFMPEG_ZIP=<path> cargo test -- --ignored pinned_zip`.
@@ -253,7 +246,6 @@ mod tests {
         assert!(d.join("own/LICENSE.txt").is_file());
         let t = ffmpeg::find_in(&d.join("own"), &[]).expect("extracted tools run");
         assert_eq!(t.source, ffmpeg::Source::Gdra);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -263,6 +255,5 @@ mod tests {
         let dest = d.join("out");
         assert!(verify_and_extract(&zip, &sha, &dest).is_err());
         assert!(!d.join("evil.exe").exists()); // where ../evil.exe from out/ would land
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -139,8 +139,7 @@ pub fn has_child(owner: u32) -> bool {
 fn measure_images() {
     let exe = std::env::var_os("GDRA_EXE").expect("GDRA_EXE is the release build");
     if !hidden("measure::measure_images") { return; }
-    let dir = std::env::temp_dir().join(format!("gdra-window-measure-many-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("measure-many");
     let small = dir.join("DSC_00000.png");
     photo(&small, 16, 16);
     for i in 1..10_000 { std::fs::copy(&small, dir.join(format!("DSC_{i:05}.png"))).unwrap(); }
@@ -201,7 +200,6 @@ fn measure_images() {
     post(g.hidden(), WM_INPUT, CANCEL, 0);
     no_wheel();
     report(&g, "all closed again");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// As `measure`, for the editor with a photo of 12 megapixels, file info and the Audio page. A release build knows no

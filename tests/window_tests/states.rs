@@ -4,7 +4,7 @@ use super::{*, measure::has_child};
 use windows::Win32::UI::Shell::NIN_SELECT;
 
 /// The files that stand for the selection, and their folder.
-fn picked(test: &str, names: &[&str]) -> (PathBuf, Vec<String>) {
+fn picked(test: &str, names: &[&str]) -> (common::Dir, Vec<String>) {
     let dir = folder(test);
     let args = names.iter().flat_map(|n| ["--pick".into(), dir.join(n).to_str().unwrap().into()]).collect();
     (dir, args)
@@ -41,7 +41,7 @@ fn a_damaged_settings_file_is_told_and_kept() {
     if !hidden("states::a_damaged_settings_file_is_told_and_kept") { return; }
     let dir = folder("damaged");
     std::fs::write(dir.join("settings.txt"), "not the settings of Gdra").unwrap();
-    let g = Gdra { process: run(Path::new(env!("CARGO_BIN_EXE_gdra")), &dir, &[]), dir };
+    let g = Gdra { process: run(Path::new(env!("CARGO_BIN_EXE_gdra")), &dir, &[]), dir: dir.clone() };
     let (r, main) = (Reader::new(), g.window());
     // In the language of Windows, whichever that is.
     let texts = ["The settings file was damaged, so Gdra started with default settings. A copy of the old file was kept.", "Tệp cài đặt bị hỏng nên Gdra dùng cài đặt mặc định. Bản cũ vẫn được giữ lại."];

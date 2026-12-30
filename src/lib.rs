@@ -10,3 +10,7 @@ mod shortcuts;
 pub mod ui;
 pub mod win;
 pub mod worker;
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;

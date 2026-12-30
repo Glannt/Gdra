@@ -154,8 +154,7 @@ mod tests {
 
     #[test]
     fn only_audio_jobs_wait() {
-        let dir = std::env::temp_dir().join(format!("gdra-held-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::common::dir("held");
         std::fs::write(dir.join("a.wav"), b"RIFF\0\0\0\0WAVEfmt ").unwrap();
         // Without a program a job that starts only fails.
         let mut jobs = Jobs::new(PathBuf::new(), History::open(dir.join("jobs.tsv"), 30, 0), Arc::new(|| {}));
@@ -170,6 +169,5 @@ mod tests {
         assert_eq!((status(&jobs, mp3), jobs.held().collect::<Vec<_>>()), (Status::Cancelled, vec![wav]));
         jobs.hold(false);
         assert_eq!(jobs.held().count(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

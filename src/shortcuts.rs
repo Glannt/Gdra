@@ -382,12 +382,11 @@ mod tests {
 
     #[test]
     fn a_module_that_is_off_wants_no_keys() {
-        let dir = std::env::temp_dir().join(format!("gdra-want-{}", std::process::id()));
+        let dir = crate::common::dir("want");
         let mut app = App::open(&dir, PathBuf::new(), Arc::new(|| {}));
         assert_eq!(want(&app).combos[1], Combo { mods: 3, vk: 86 });
         app.set_module("files", false);
         app.set_module("wheel", false);
         assert_eq!((want(&app).combos[1], want(&app).wheel), (Combo::OFF, false));
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

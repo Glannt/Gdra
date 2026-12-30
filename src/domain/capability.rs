@@ -102,32 +102,27 @@ mod tests {
 
     #[test]
     fn m4a_with_generic_brand_is_audio() {
-        let d = std::env::temp_dir().join(format!("gdra-m4a-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::common::dir("m4a");
         let bytes = b"\0\0\0\x18ftypmp42\0\0\0\0";
         std::fs::write(d.join("song.m4a"), bytes).unwrap();
         std::fs::write(d.join("clip.mp4"), bytes).unwrap();
         assert_eq!(detect(&d.join("song.m4a")), FileKind::Audio);
         assert_eq!(detect(&d.join("clip.mp4")), FileKind::Video);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn asf_is_audio_only_as_wma() {
-        let d = std::env::temp_dir().join(format!("gdra-asf-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::common::dir("asf");
         let bytes = b"\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C";
         std::fs::write(d.join("song.wma"), bytes).unwrap();
         std::fs::write(d.join("clip.wmv"), bytes).unwrap();
         assert_eq!(detect(&d.join("song.wma")), FileKind::Audio);
         assert_eq!(detect(&d.join("clip.wmv")), FileKind::Video);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
     fn contents_beat_the_extension() {
-        let d = std::env::temp_dir().join(format!("gdra-cap-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::common::dir("cap");
         let fake = d.join("holiday.jpg");
         std::fs::write(&fake, b"%PDF-1.4 PIXELFORGE-TEST").unwrap();
         assert_eq!(detect(&fake), FileKind::Pdf);
@@ -140,6 +135,5 @@ mod tests {
         let notes = d.join("notes.txt");
         std::fs::write(&notes, b"plain text").unwrap();
         assert_eq!(detect(&notes), FileKind::Document, "no signature: extension decides");
-        let _ = std::fs::remove_dir_all(d);
     }
 }

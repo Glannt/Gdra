@@ -2,12 +2,9 @@
 use image_converter::{app::{history::History, jobs::{self, News, Status}}, domain::{context::FileContext, registry::{self, Mode, Op}}, ipc::Work};
 use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gdra-it-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+mod common;
+use common::dir;
+
 fn png(p: &PathBuf) { image::RgbImage::from_pixel(10, 4, image::Rgb([1, 2, 3])).save(p).unwrap(); }
 fn op(id: &str) -> Op { registry::all().find(|d| d.id == id).unwrap().op }
 
@@ -37,6 +34,14 @@ impl Jobs {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+#[test]
+fn the_folder_of_a_failed_test_goes_too() {
+    let at = std::sync::Mutex::new(PathBuf::new());
+    let failed = std::panic::catch_unwind(|| { let d = dir("fails"); png(&d.join("a.png")); *at.lock().unwrap() = d.to_path_buf(); assert!(!d.exists(), "on purpose"); });
+    let at = at.into_inner().unwrap();
+    assert!(failed.is_err() && at.is_absolute() && !at.exists());
 }
 
 #[test]

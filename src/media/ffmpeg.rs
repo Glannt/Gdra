@@ -137,12 +137,7 @@ mod tests {
         if t.is_none() { println!("skip: no ffmpeg"); }
         t
     }
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("gdra-ffmpeg-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    fn tmp(name: &str) -> crate::common::Dir { crate::common::dir(&format!("ffmpeg-test-{name}")) }
     /// `-re` paces input in real time; without it ffmpeg renders 600 s of sine into null in well under 500 ms.
     fn sine() -> Vec<OsString> { ["-re", "-f", "lavfi", "-i", "sine=d=600", "-f", "null", "-"].map(OsString::from).to_vec() }
 
@@ -180,7 +175,6 @@ mod tests {
         std::fs::write(bin.join(exe("ffprobe")), b"").unwrap();
         assert!(find_in(&d, &[]).is_none());
         assert!(find_in(&std::env::temp_dir().join("gdra-no-such-dir"), &[bin]).is_none());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -219,7 +213,6 @@ mod tests {
             threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
         });
         assert!(failed.is_empty(), "{} of 80 files still held: {:?}", failed.len(), failed.first());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -248,7 +241,6 @@ mod tests {
         let p = probe(&t, &wav, &AtomicBool::new(false)).unwrap();
         assert_eq!(p.container, "wav");
         assert_eq!(p.streams[0].kind, crate::media::probe::StreamKind::Audio);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

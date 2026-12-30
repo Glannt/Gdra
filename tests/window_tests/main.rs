@@ -9,6 +9,8 @@ use windows::{Win32::{Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, REC
         Threading::{CREATE_NO_WINDOW, CreateProcessW, GetCurrentThreadId, GetExitCodeProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject}},
     UI::{Accessibility::*, HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext}, Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_UP}, WindowsAndMessaging::*}}, core::{HSTRING, Interface, PCWSTR, PWSTR, w}};
 
+#[path = "../common/mod.rs"]
+mod common;
 mod explorer_menu;
 mod measure;
 mod states;
@@ -196,14 +198,13 @@ fn the_window_comes_back_where_it_was() {
 #[test]
 fn the_first_start_after_v041_takes_its_settings_and_history() {
     if !hidden("the_first_start_after_v041_takes_its_settings_and_history") { return; }
-    let dir = std::env::temp_dir().join(format!("gdra-window-v041-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("v041");
     let ron = include_str!("../fixtures/app.ron");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let job = format!("{now}\t{}", include_str!("../fixtures/jobs.tsv").split_once('\t').unwrap().1);
     std::fs::write(dir.join("app.ron"), ron).unwrap();
     std::fs::write(dir.join("jobs.tsv"), &job).unwrap();
-    let mut g = Gdra { process: run(Path::new(env!("CARGO_BIN_EXE_gdra")), &dir, &[]), dir };
+    let mut g = Gdra { process: run(Path::new(env!("CARGO_BIN_EXE_gdra")), &dir, &[]), dir: dir.clone() };
     g.hidden();
     g.wait_saved("theme_mode=dark");
     assert!(find(w!("Gdra.Window")).is_none(), "it starts in the tray");
@@ -341,7 +342,8 @@ fn picture(g: &Gdra, name: &str) -> PathBuf {
 #[test]
 fn a_click_on_the_wheel_converts_and_the_notice_takes_it_back() {
     if !hidden("a_click_on_the_wheel_converts_and_the_notice_takes_it_back") { return; }
-    let pick = std::env::temp_dir().join(format!("gdra-window-click-{}", std::process::id())).join("a.png");
+    let dir = folder("click");
+    let pick = dir.join("a.png");
     let g = Gdra::start("click", "wheel_season=0\n", &["--minimized", "--pick", pick.to_str().unwrap()]);
     let (made, r) = (picture(&g, "a.png").with_extension("jpg"), Reader::new());
     post(g.hidden(), WM_INPUT, SHORTCUT, 0);
@@ -464,7 +466,8 @@ fn the_wheel_page_sets_the_key_and_the_actions() {
 #[test]
 fn a_failed_job_is_retried_and_the_history_cleared() {
     if !hidden("a_failed_job_is_retried_and_the_history_cleared") { return; }
-    let pick = std::env::temp_dir().join(format!("gdra-window-activity-{}", std::process::id())).join("half.png");
+    let dir = folder("activity");
+    let pick = dir.join("half.png");
     let g = Gdra::start("activity", "wheel_season=0\nnotifications=0\npage=activity\n", &["--pick", pick.to_str().unwrap()]);
     let (w, r) = (g.window(), Reader::new());
     r.get(w, UIA_TextControlTypeId, "No jobs yet");
@@ -495,7 +498,8 @@ fn a_failed_job_is_retried_and_the_history_cleared() {
 fn a_long_job_shows_its_progress_and_the_exit_asks() {
     if !hidden("a_long_job_shows_its_progress_and_the_exit_asks") { return; }
     unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
-    let pick = std::env::temp_dir().join(format!("gdra-window-long-{}", std::process::id())).join("hang.png");
+    let dir = folder("long");
+    let pick = dir.join("hang.png");
     let mut g = Gdra::start("long", "wheel_season=0\n", &["--minimized", "--pick", pick.to_str().unwrap()]);
     picture(&g, "hang.png");
     let (hidden, r) = (g.hidden(), Reader::new());
@@ -523,7 +527,8 @@ fn a_long_job_shows_its_progress_and_the_exit_asks() {
 fn a_job_that_had_to_wait_shows_its_progress_when_it_runs() {
     if !hidden("a_job_that_had_to_wait_shows_its_progress_when_it_runs") { return; }
     unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
-    let pick = folder("queue").join("hang.png");
+    let dir = folder("queue");
+    let pick = dir.join("hang.png");
     let g = Gdra::start("queue", "wheel_season=0\npage=activity\n", &["--pick", pick.to_str().unwrap()]);
     picture(&g, "hang.png");
     let (main, r) = (g.window(), Reader::new());
@@ -554,7 +559,7 @@ fn with_part(r: &Reader, w: HWND, kind: UIA_CONTROLTYPE_ID, part: &str) -> Strin
 #[test]
 fn images_are_added_previewed_and_converted() {
     if !hidden("images_are_added_previewed_and_converted") { return; }
-    let dir = std::env::temp_dir().join(format!("gdra-window-images-{}", std::process::id()));
+    let dir = folder("images");
     let more = dir.join("more");
     std::fs::create_dir_all(more.join("deep")).unwrap();
     for (p, w) in [(dir.join("a.jpg"), 640), (more.join("b.jpg"), 320), (more.join("deep").join("c.jpg"), 320), (dir.join("d.jpg"), 320)] { photo(&p, w, 240); }
@@ -641,8 +646,7 @@ fn images_are_added_previewed_and_converted() {
 fn converting_images_is_canceled() {
     if !hidden("converting_images_is_canceled") { return; }
     unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
-    let dir = std::env::temp_dir().join(format!("gdra-window-cancel-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cancel");
     photo(&dir.join("hang.png"), 64, 48);
     photo(&dir.join("hang.2.png"), 64, 48);
     let text = |n: &str| dir.join(n).to_str().unwrap().to_string();
@@ -677,8 +681,7 @@ fn window_with(r: &Reader, text: &str) -> HWND {
 #[test]
 fn dangerous_images_are_quarantined_restored_and_deleted() {
     if !hidden("dangerous_images_are_quarantined_restored_and_deleted") { return; }
-    let dir = std::env::temp_dir().join(format!("gdra-window-scan-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("scan");
     photo(&dir.join("good.png"), 32, 24);
     let evil = ["evil 1.png", "evil 2.png"].map(|n| dir.join(n));
     evil.iter().for_each(|p| polyglot(p));
@@ -719,8 +722,7 @@ fn dangerous_images_are_quarantined_restored_and_deleted() {
 fn a_hidden_window_gets_a_notice_and_then_the_question() {
     if !hidden("a_hidden_window_gets_a_notice_and_then_the_question") { return; }
     unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
-    let dir = std::env::temp_dir().join(format!("gdra-window-review-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("review");
     // Slow enough for the window to be closed first.
     let evil = dir.join("slow.evil.png");
     polyglot(&evil);
@@ -750,11 +752,8 @@ fn with_gps(p: &Path) {
     jpg.splice(2..2, head);
     std::fs::write(p, jpg).unwrap();
 }
-fn folder(test: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gdra-window-{test}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+/// Where `Gdra::start` puts the data of this test. Made before it, so it goes after Gdra has ended.
+fn folder(test: &str) -> common::Dir { common::dir(&format!("window-{test}")) }
 /// Packs the fake FFmpeg as the real one comes. The programs of this process find it instead of the network, and none on `PATH`.
 fn fake_ffmpeg(zip: &Path) {
     let exe = std::fs::read(Path::new(env!("CARGO_BIN_EXE_gdra")).with_file_name("examples").join("fake_ffmpeg.exe")).unwrap();
@@ -777,7 +776,8 @@ fn leftovers(g: &Gdra) -> Vec<String> { std::fs::read_dir(g.dir.join("local/Gdra
 #[test]
 fn file_info_is_read_copied_and_cleaned() {
     if !hidden("file_info_is_read_copied_and_cleaned") { return; }
-    let photo = folder("info").join("gps.jpg");
+    let dir = folder("info");
+    let photo = dir.join("gps.jpg");
     with_gps(&photo);
     let g = Gdra::start("info", "", &[photo.to_str().unwrap()]);
     let (r, main) = (Reader::new(), g.window());
@@ -831,7 +831,8 @@ fn closing_file_info_ends_the_probe() {
 #[test]
 fn an_image_is_edited_into_a_new_file() {
     if !hidden("an_image_is_edited_into_a_new_file") { return; }
-    let photo = folder("edit").join("a.png");
+    let dir = folder("edit");
+    let photo = dir.join("a.png");
     let g = Gdra::start("edit", "wheel_season=0\nwheel_order=tool.image.edit\n", &["--minimized", "--pick", photo.to_str().unwrap()]);
     picture(&g, "a.png");
     let (r, before) = (Reader::new(), std::fs::read(&photo).unwrap());

@@ -3,15 +3,12 @@
 //! ("PIXELFORGE-TEST ..."): nothing here can run. The scanner must flag every one and pass clean images.
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
 use image_converter::security::{self, quarantine, Options, Verdict};
-use std::{io::Cursor, path::{Path, PathBuf}, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{io::Cursor, path::{Path, PathBuf}, sync::Arc};
+
+mod common;
+use common::dir;
 
 const MARK: &str = "PIXELFORGE-TEST harmless fake payload";
-
-fn workdir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("pf-sec-{tag}-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn encoded(fmt: ImageFormat) -> Vec<u8> {
     let img = DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 48, |x, y| Rgb([x as u8 * 4, y as u8 * 5, 120])));
@@ -59,7 +56,7 @@ fn assert_verdict(r: &security::ScanReport, want: Verdict, reason: &str) {
 
 #[test]
 fn clean_images_pass() {
-    let d = workdir("clean");
+    let d = dir("clean");
     for (fmt, name) in [(ImageFormat::Jpeg, "a.jpg"), (ImageFormat::Png, "a.png"), (ImageFormat::Gif, "a.gif"), (ImageFormat::Bmp, "a.bmp"),
         (ImageFormat::Tiff, "a.tiff"), (ImageFormat::Qoi, "a.qoi"), (ImageFormat::Ico, "a.ico"), (ImageFormat::Tga, "a.tga")] {
         let r = scan_bytes(&d, name, &encoded(fmt));
@@ -73,7 +70,7 @@ fn clean_images_pass() {
 
 #[test]
 fn polyglot_jpeg_with_zip_is_caught() {
-    let d = workdir("zip");
+    let d = dir("zip");
     let r = scan_bytes(&d, "holiday.jpg", &[encoded(ImageFormat::Jpeg), tiny_zip()].concat());
     assert_verdict(&r, Verdict::Malicious, "polyglot");
 }
@@ -81,21 +78,21 @@ fn polyglot_jpeg_with_zip_is_caught() {
 #[test]
 fn gifar_style_php_after_gif_header_is_caught() {
     // Classic upload-filter bypass: a GIF header followed by a PHP web shell.
-    let d = workdir("gifphp");
+    let d = dir("gifphp");
     let r = scan_bytes(&d, "avatar.gif", format!("GIF89a;<?php echo '{MARK}'; ?>").as_bytes());
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
 }
 
 #[test]
 fn webshell_in_png_text_chunk_is_caught() {
-    let d = workdir("tExt");
+    let d = dir("tExt");
     let r = scan_bytes(&d, "logo.png", &png_with_chunk(b"tEXt", format!("Comment\0<?php system($_GET['c']); /* {MARK} */ ?>").as_bytes()));
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
 }
 
 #[test]
 fn webshell_in_compressed_png_chunk_is_caught() {
-    let d = workdir("zTXt");
+    let d = dir("zTXt");
     let payload = miniz_oxide::deflate::compress_to_vec_zlib(format!("<?php eval(base64_decode('{MARK}')); ?>").as_bytes(), 6);
     let r = scan_bytes(&d, "chart.png", &png_with_chunk(b"zTXt", &[b"Comment\0\0".as_slice(), &payload].concat()));
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
@@ -103,7 +100,7 @@ fn webshell_in_compressed_png_chunk_is_caught() {
 
 #[test]
 fn script_in_jpeg_comment_is_caught() {
-    let d = workdir("com");
+    let d = dir("com");
     let jpg = encoded(ImageFormat::Jpeg);
     let text = format!("<script>alert('{MARK}')</script>");
     let mut com = vec![0xFF, 0xFE];
@@ -115,7 +112,7 @@ fn script_in_jpeg_comment_is_caught() {
 
 #[test]
 fn executable_renamed_to_jpg_is_caught() {
-    let d = workdir("exe");
+    let d = dir("exe");
     let fake_pe = format!("MZ\u{90}\0\u{3}\0\0\0This program cannot be run in DOS mode.\r\n{MARK}");
     assert_verdict(&scan_bytes(&d, "invoice.jpg", fake_pe.as_bytes()), Verdict::Malicious, "Not an image");
     assert_verdict(&scan_bytes(&d, "page.png", format!("<html><script>/* {MARK} */</script>").as_bytes()), Verdict::Malicious, "Not an image");
@@ -123,7 +120,7 @@ fn executable_renamed_to_jpg_is_caught() {
 
 #[test]
 fn decompression_bombs_are_caught() {
-    let d = workdir("bomb");
+    let d = dir("bomb");
     // Header claims 100 000 x 100 000 px (40 GB of pixels) in a file of a few hundred bytes.
     let mut png = encoded(ImageFormat::Png);
     png[16..20].copy_from_slice(&100_000u32.to_be_bytes());
@@ -138,7 +135,7 @@ fn decompression_bombs_are_caught() {
 
 #[test]
 fn deceptive_file_names_are_flagged() {
-    let d = workdir("names");
+    let d = dir("names");
     // Right-to-left override: Explorer shows "photo_gpj.exe" reversed as a harmless-looking name.
     assert_verdict(&scan_bytes(&d, "photo_\u{202E}gnp.exe.png", &encoded(ImageFormat::Png)), Verdict::Malicious, "Unicode direction override");
     assert_verdict(&scan_bytes(&d, "setup.exe.png", &encoded(ImageFormat::Png)), Verdict::Suspicious, "Executable extension inside");
@@ -146,7 +143,7 @@ fn deceptive_file_names_are_flagged() {
 
 #[test]
 fn disguised_and_padded_images_are_suspicious() {
-    let d = workdir("susp");
+    let d = dir("susp");
     assert_verdict(&scan_bytes(&d, "really-png.jpg", &encoded(ImageFormat::Png)), Verdict::Suspicious, "does not match");
     let junk: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
     assert_verdict(&scan_bytes(&d, "padded.png", &[encoded(ImageFormat::Png), junk].concat()), Verdict::Suspicious, "Unknown data after");
@@ -154,7 +151,7 @@ fn disguised_and_padded_images_are_suspicious() {
 
 #[test]
 fn blocklisted_hash_is_caught() {
-    let d = workdir("hash");
+    let d = dir("hash");
     let bytes = encoded(ImageFormat::Png);
     let p = d.join("known-bad.png");
     std::fs::write(&p, &bytes).unwrap();
@@ -176,7 +173,7 @@ fn triage(files: &[PathBuf], store: &Path) -> (Vec<(PathBuf, Verdict)>, Vec<quar
 
 #[test]
 fn triage_quarantines_and_restores() {
-    let d = workdir("triage");
+    let d = dir("triage");
     let (good, evil, odd) = (d.join("good.png"), d.join("evil.jpg"), d.join("odd.jpg"));
     std::fs::write(&good, encoded(ImageFormat::Png)).unwrap();
     let evil_bytes = [encoded(ImageFormat::Jpeg), tiny_zip()].concat();
@@ -208,13 +205,12 @@ fn triage_quarantines_and_restores() {
     quarantine::delete(&moved[0]).unwrap();
     assert!(!evil.exists() && std::fs::read_dir(&qdir).unwrap().next().is_none(), "deleted for good, with its record");
     assert!(quarantine::delete(&moved[0]).is_err());
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
 fn compressing_a_suspicious_file_never_copies_its_payload() {
     use image_converter::{domain::conversion::ConversionSettings, engine::pipeline};
-    let d = workdir("cdr");
+    let d = dir("cdr");
     let input = d.join("padded.png");
     // Unknown data after the image: suspicious, so it is still converted (code there would be blocked).
     let junk: Vec<u8> = MARK.bytes().cycle().take(4096).collect();
@@ -231,7 +227,7 @@ fn compressing_a_suspicious_file_never_copies_its_payload() {
 #[test]
 #[ignore]
 fn defender_integration_runs() {
-    let d = workdir("defender");
+    let d = dir("defender");
     let p = d.join("clean.png");
     std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
     assert_eq!(security::external::defender(&p), Some(false));
@@ -273,14 +269,14 @@ fn jpeg_with_segment(marker: u8, body: &[u8]) -> Vec<u8> {
 #[test]
 fn php_inside_png_pixel_data_is_caught() {
     // The "webshell that survives in IDAT" trick: short patterns used to be searched in metadata only.
-    let d = workdir("idat");
+    let d = dir("idat");
     let r = scan_bytes(&d, "pixels.png", &png_with_chunk(b"IDAT", format!("<?php system($_GET[0]); /* {MARK} */ ?>").as_bytes()));
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
 }
 
 #[test]
 fn php_inside_jpeg_scan_data_is_caught() {
-    let d = workdir("scan");
+    let d = dir("scan");
     let jpg = encoded(ImageFormat::Jpeg);
     let end = jpg.len() - 2; // before FFD9, inside entropy-coded data
     let r = scan_bytes(&d, "scan.jpg", &[&jpg[..end], format!("<?php echo '{MARK}';?>").as_bytes(), &jpg[end..]].concat());
@@ -289,7 +285,7 @@ fn php_inside_jpeg_scan_data_is_caught() {
 
 #[test]
 fn utf16_webshell_in_exif_is_caught() {
-    let d = workdir("utf16");
+    let d = dir("utf16");
     let text: Vec<u8> = format!("<?php system($_GET['c']); // {MARK}").encode_utf16().flat_map(u16::to_le_bytes).collect();
     let r = scan_bytes(&d, "exif.jpg", &jpeg_with_segment(0xE1, &[b"Exif\0\0".as_slice(), &text].concat()));
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
@@ -297,41 +293,41 @@ fn utf16_webshell_in_exif_is_caught() {
 
 #[test]
 fn php_short_tag_in_comment_is_caught() {
-    let d = workdir("short");
+    let d = dir("short");
     let r = scan_bytes(&d, "short.jpg", &jpeg_with_segment(0xFE, b"<?= `$_GET[0]` ?> PIXELFORGE-TEST"));
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
 }
 
 #[test]
 fn archive_inside_private_png_chunk_is_caught() {
-    let d = workdir("prvt");
+    let d = dir("prvt");
     assert_verdict(&scan_bytes(&d, "chunk.png", &png_with_chunk(b"prVt", &tiny_zip())), Verdict::Malicious, "hidden inside");
 }
 
 #[test]
 fn office_document_appended_is_caught() {
-    let d = workdir("ole");
+    let d = dir("ole");
     let ole = [b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".as_slice(), MARK.as_bytes()].concat();
     assert_verdict(&scan_bytes(&d, "scan.jpg", &[encoded(ImageFormat::Jpeg), ole].concat()), Verdict::Malicious, "polyglot");
 }
 
 #[test]
 fn doctype_html_renamed_is_caught() {
-    let d = workdir("doctype");
+    let d = dir("doctype");
     let page = format!("\u{FEFF}  <!DOCTYPE html><body onload=\"alert('{MARK}')\">");
     assert_verdict(&scan_bytes(&d, "banner.png", page.as_bytes()), Verdict::Malicious, "Not an image");
 }
 
 #[test]
 fn zero_width_characters_in_name_are_flagged() {
-    let d = workdir("zw");
+    let d = dir("zw");
     let r = scan_bytes(&d, "photo.exe\u{200B}.png", &encoded(ImageFormat::Png));
     assert!(r.verdict >= Verdict::Suspicious, "{:?}", r.findings);
 }
 
 #[test]
 fn riff_size_that_swallows_a_payload_is_caught() {
-    let d = workdir("riff");
+    let d = dir("riff");
     let img = image::RgbImage::from_fn(32, 32, |x, y| Rgb([x as u8 * 8, y as u8 * 8, 99]));
     let mut webp = webp::Encoder::from_rgb(img.as_raw(), 32, 32).encode(80.0).to_vec();
     let payload = format!("<?php echo '{MARK}'; ?>");
@@ -343,7 +339,7 @@ fn riff_size_that_swallows_a_payload_is_caught() {
 #[test]
 fn scanner_never_panics_on_broken_input() {
     // Truncations and bit flips of every format: the scanner must return, never panic or hang.
-    let d = workdir("fuzz");
+    let d = dir("fuzz");
     let mut seed = 0x2545F4914F6CDD1Du64;
     let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
     for fmt in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::Gif, ImageFormat::Bmp, ImageFormat::Tiff, ImageFormat::Ico, ImageFormat::Qoi, ImageFormat::Tga] {
@@ -369,7 +365,7 @@ fn sandboxed(deep: bool, test: Option<&'static str>) -> Options {
 
 #[test]
 fn sandbox_passes_clean_images() {
-    let d = workdir("sb-clean");
+    let d = dir("sb-clean");
     for (fmt, name) in [(ImageFormat::Png, "a.png"), (ImageFormat::Jpeg, "a.jpg"), (ImageFormat::Gif, "a.gif")] {
         let p = d.join(name);
         std::fs::write(&p, encoded(fmt)).unwrap();
@@ -381,7 +377,7 @@ fn sandbox_passes_clean_images() {
 #[test]
 fn hostile_decoder_behaviour_is_caught() {
     // The worker is told to misbehave the way an exploited decoder would.
-    let d = workdir("sb-evil");
+    let d = dir("sb-evil");
     let p = d.join("x.png");
     std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
     for mode in ["hang", "crash"] {
@@ -393,7 +389,7 @@ fn hostile_decoder_behaviour_is_caught() {
 /// An honest huge image reaches the cap too: that is no evidence, so the file is not called dangerous or moved.
 #[test]
 fn a_file_that_could_not_be_scanned_is_not_dangerous() {
-    let d = workdir("sb-memory");
+    let d = dir("sb-memory");
     let p = d.join("x.png");
     std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
     let mut absent = sandboxed(true, None);
@@ -413,7 +409,7 @@ fn a_file_that_could_not_be_scanned_is_not_dangerous() {
 
 #[test]
 fn suspicious_files_are_test_decoded_without_deep_mode() {
-    let d = workdir("sb-auto");
+    let d = dir("sb-auto");
     let p = d.join("really-png.jpg"); // extension mismatch: 20 points, so the sandbox runs
     std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
     assert_verdict(&security::scan(&p, &sandboxed(false, Some("crash"))), Verdict::Malicious, "sandbox");
@@ -424,7 +420,7 @@ fn suspicious_files_are_test_decoded_without_deep_mode() {
 
 #[test]
 fn lsb_steganography_is_reported() {
-    let d = workdir("stego");
+    let d = dir("stego");
     let mut seed = 99u64;
     let mut bit = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed & 1) as u8 };
     let img = image::RgbImage::from_fn(256, 256, |x, y| Rgb([((x / 2 + y / 4) as u8 & 0xFE) | bit(), ((y / 2) as u8 & 0xFE) | bit(), (90 & 0xFE) | bit()]));
@@ -436,7 +432,7 @@ fn lsb_steganography_is_reported() {
 
 #[test]
 fn dense_encoded_text_fields_are_noted() {
-    let d = workdir("entropy");
+    let d = dir("entropy");
     let mut seed = 5u64;
     let b64 = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let blob: Vec<u8> = (0..8192).map(|_| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; b64[(seed % 64) as usize] }).collect();
@@ -452,7 +448,7 @@ fn dense_encoded_text_fields_are_noted() {
 #[test]
 fn short_tag_webshell_in_pixel_data_is_caught() {
     // `<?=` is too short to search in pixel data, so the shell's superglobal access must give it away.
-    let d = workdir("idat-short");
+    let d = dir("idat-short");
     let r = scan_bytes(&d, "px.png", &png_with_chunk(b"IDAT", b"<?=`$_GET[0]`?>"));
     assert_verdict(&r, Verdict::Malicious, "Script or command code");
 }
@@ -460,7 +456,7 @@ fn short_tag_webshell_in_pixel_data_is_caught() {
 #[test]
 fn archive_disguised_as_phone_preview_is_caught() {
     // Starts like an appended MPF preview JPEG so the lenient tail check is skipped.
-    let d = workdir("fake-mpf");
+    let d = dir("fake-mpf");
     let fake = [b"\xFF\xD8\xFF\xE0".as_slice(), &tiny_zip()].concat();
     assert_verdict(&scan_bytes(&d, "phone.jpg", &[encoded(ImageFormat::Jpeg), fake].concat()), Verdict::Malicious, "polyglot");
 }
@@ -476,7 +472,7 @@ fn csv_report_defuses_formula_file_names() {
 #[test]
 fn executable_in_alternate_data_stream_is_caught() {
     // NTFS lets a file carry hidden named streams; `photo.png:run.exe` is invisible in Explorer.
-    let d = workdir("ads");
+    let d = dir("ads");
     let p = d.join("photo.png");
     std::fs::write(&p, encoded(ImageFormat::Png)).unwrap();
     let stream = PathBuf::from(format!("{}:run.exe", p.display()));
@@ -492,7 +488,7 @@ fn executable_in_alternate_data_stream_is_caught() {
 #[test]
 fn design_tool_quirks_are_not_flagged() {
     // Found in Visual Studio's own icons: an OLE source document in a private chunk, and valid chunks after IEND.
-    let d = workdir("quirks");
+    let d = dir("quirks");
     let ole = [b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".as_slice(), &[0u8; 2048]].concat();
     assert_verdict(&scan_bytes(&d, "icon.png", &png_with_chunk(b"cpIp", &ole)), Verdict::Clean, "");
     let png = encoded(ImageFormat::Png);
@@ -510,7 +506,7 @@ fn design_tool_quirks_are_not_flagged() {
 
 #[test]
 fn padded_second_png_is_not_flagged_but_its_payload_is() {
-    let d = workdir("twopng");
+    let d = dir("twopng");
     let png = encoded(ImageFormat::Png);
     let padded = [png.clone(), vec![0u8; 900], png.clone()].concat();
     assert_verdict(&scan_bytes(&d, "two.png", &padded), Verdict::Clean, "");
@@ -520,7 +516,7 @@ fn padded_second_png_is_not_flagged_but_its_payload_is() {
 
 #[test]
 fn stale_png_remainder_is_not_flagged_but_zip_inside_it_is() {
-    let d = workdir("stale");
+    let d = dir("stale");
     let png = encoded(ImageFormat::Png);
     let noise: Vec<u8> = (0..3000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8 | 1).collect();
     let stale = [png.clone(), noise.clone(), b"\0\0\0\0IEND\xAE\x42\x60\x82".to_vec()].concat();
@@ -532,7 +528,7 @@ fn stale_png_remainder_is_not_flagged_but_zip_inside_it_is() {
 #[test]
 fn sweep_false_positives_stay_fixed() {
     // From the Program Files sweep: random binary in a text chunk containing "<?=" by chance, and a long sprite strip.
-    let d = workdir("fp3");
+    let d = dir("fp3");
     let mut seed = 11u64;
     let mut noise: Vec<u8> = (0..6000).map(|_| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as u8 }).collect();
     noise[3000..3003].copy_from_slice(b"<?=");
@@ -548,7 +544,7 @@ fn sweep_false_positives_stay_fixed() {
 
 #[test]
 fn svg_with_script_is_flagged_and_plain_svg_passes() {
-    let d = workdir("svg");
+    let d = dir("svg");
     let clean = d.join("logo.svg");
     std::fs::write(&clean, r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#).unwrap();
     assert_eq!(security::scan(&clean, &Options::default()).verdict, Verdict::Clean);
@@ -562,5 +558,4 @@ fn svg_with_script_is_flagged_and_plain_svg_passes() {
         std::fs::write(&p, a).unwrap();
         assert_verdict(&security::scan(&p, &Options::default()), Verdict::Malicious, "SVG");
     }
-    let _ = std::fs::remove_dir_all(d);
 }

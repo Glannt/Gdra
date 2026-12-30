@@ -3,12 +3,8 @@
 use image_converter::{domain::{context::FileContext, conversion::{ConversionSettings, OutputFormat}, output::Replace, reason::Reason}, ipc::{FromWorker, Work}, security::{self, quarantine}, worker::batch};
 use std::{path::{Path, PathBuf}, sync::Mutex};
 
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("gdra-loss-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+mod common;
+use common::dir;
 
 /// A picture that every encoder changes, so an overwritten source shows up as different bytes.
 fn picture(p: &Path, shade: u8) -> Vec<u8> {
@@ -41,7 +37,6 @@ fn source_is_never_replaced_when_the_output_folder_is_its_own() {
         assert_eq!(std::fs::read(&src).unwrap(), before, "{name}, replace {replace}: source bytes");
         assert_eq!(out.file_stem().unwrap(), "a (2)");
         assert!(out.exists() && no_temp_in(&d));
-        let _ = std::fs::remove_dir_all(d);
     }
 }
 
@@ -53,7 +48,6 @@ fn source_is_never_replaced_through_another_spelling_of_its_path() {
     let folder = PathBuf::from(d.to_string_lossy().to_uppercase());
     job(&[d.join("PHOTO.jpg")], OutputFormat::Same, &folder, true).remove(0).expect("converted");
     assert_eq!(std::fs::read(&src).unwrap(), before);
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -66,7 +60,6 @@ fn source_is_never_replaced_through_a_hard_link() {
     assert_eq!(made, out.join("a (2).jpg"));
     assert_eq!(std::fs::read(&src).unwrap(), before);
     assert_eq!(std::fs::read(out.join("a.jpg")).unwrap(), before);
-    let _ = (std::fs::remove_dir_all(d), std::fs::remove_dir_all(out));
 }
 
 /// One input of a job must not be replaced by the result of another one.
@@ -78,7 +71,6 @@ fn another_input_of_the_job_is_never_replaced() {
     for r in job(&[png.clone(), jpg.clone()], OutputFormat::Jpeg, &d, true) { r.expect("converted"); }
     assert_eq!((std::fs::read(&png).unwrap(), std::fs::read(&jpg).unwrap()), before);
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "two inputs, two results");
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -89,7 +81,6 @@ fn inputs_with_the_same_name_give_two_results() {
         for (i, p) in inputs.iter().enumerate() { picture(p, i as u8 * 40); }
         let made: std::collections::HashSet<_> = job(&inputs, OutputFormat::WebP, &out, replace).into_iter().map(|r| r.expect("converted")).collect();
         assert_eq!(made.len(), 4, "replace {replace}: {made:?}");
-        let _ = (std::fs::remove_dir_all(d), std::fs::remove_dir_all(out));
     }
 }
 
@@ -108,7 +99,6 @@ fn equal_dangerous_files_both_survive_quarantine() {
     assert_eq!(listed.len(), 3, "each file has its own record");
     for e in &listed { quarantine::restore(e).unwrap(); }
     for p in &paths { assert_eq!(std::fs::read(p).unwrap(), bytes, "{} is back", p.display()); }
-    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
@@ -125,7 +115,6 @@ fn replacing_keeps_one_result_and_recycles_the_old_one() {
     for r in job(&inputs, OutputFormat::WebP, &out, true) { r.expect("second run"); }
     assert_eq!(names(), first, "same names again, no temp files");
     assert!(image::guess_format(&std::fs::read(out.join("a.webp")).unwrap()).is_ok(), "the new result has the name");
-    let _ = (std::fs::remove_dir_all(d), std::fs::remove_dir_all(out));
 }
 
 /// Without a Recycle Bin the earlier file would be gone for good, so it stays. A held-open file cannot go there.
@@ -141,7 +130,6 @@ fn a_file_that_cannot_be_recycled_stays() {
     assert_eq!(made, out.join("a (2).webp"));
     drop(held);
     assert_eq!(std::fs::read(out.join("a.webp")).unwrap(), b"PIXELFORGE-TEST");
-    let _ = (std::fs::remove_dir_all(d), std::fs::remove_dir_all(out));
 }
 
 #[test]
@@ -152,5 +140,4 @@ fn without_replace_an_existing_file_is_kept() {
     std::fs::write(out.join("a.webp"), b"PIXELFORGE-TEST").unwrap();
     assert_eq!(job(&[src], OutputFormat::WebP, &out, false).remove(0).unwrap(), out.join("a (2).webp"));
     assert_eq!(std::fs::read(out.join("a.webp")).unwrap(), b"PIXELFORGE-TEST");
-    let _ = (std::fs::remove_dir_all(d), std::fs::remove_dir_all(out));
 }

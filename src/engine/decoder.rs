@@ -112,11 +112,7 @@ mod tests {
 
     fn dimensions(path: &Path) -> Result<(u32, u32)> { header(path).map(|(w, h, _)| (w, h)) }
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("gdra-decoder-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
+    fn dir(name: &str) -> crate::common::Dir { crate::common::dir(&format!("decoder-{name}")) }
 
     /// A 4×2 JPEG whose EXIF says "rotate 90° clockwise" (orientation 6), like a phone photo taken upright.
     fn rotated_jpeg() -> Vec<u8> {
@@ -136,12 +132,12 @@ mod tests {
 
     #[test]
     fn exif_orientation_is_applied() {
-        let p = dir("exif").join("phone.jpg");
+        let d = dir("exif");
+        let p = d.join("phone.jpg");
         std::fs::write(&p, rotated_jpeg()).unwrap();
         let img = decode(&p).unwrap();
         assert_eq!((img.width(), img.height()), (2, 4), "turned upright");
         assert_eq!(dimensions(&p).unwrap(), (2, 4));
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
     #[test]
@@ -153,7 +149,6 @@ mod tests {
         let img = decode(&p).unwrap().to_rgba8();
         assert_eq!((img.width(), img.height()), (1024, 512));
         assert_eq!(img.get_pixel(500, 300).0, [255, 0, 0, 255]);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     /// The size comes from the first bytes: the pixels are not there at all.
@@ -167,7 +162,6 @@ mod tests {
             std::fs::write(d.join(name), bytes).unwrap();
             assert_eq!(dimensions(&d.join(name)).unwrap(), (900, 700), "{name}");
         }
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -182,6 +176,5 @@ mod tests {
         std::fs::write(&webp, &*webp::Encoder::from_rgba(&px, 6, 4).encode_lossless()).unwrap();
         assert_eq!(decode(&webp).unwrap().height(), 4);
         assert_eq!(dimensions(&webp).unwrap(), (6, 4));
-        let _ = std::fs::remove_dir_all(d);
     }
 }
