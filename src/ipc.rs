@@ -25,7 +25,7 @@ pub enum Task {
     Pick(Pick),
     /// Saves the picture or text on the clipboard as a new file in this folder.
     Clipboard(PathBuf),
-    /// Takes back what follows as `ToWorker::Undo`.
+    /// Takes back what follows as `ToWorker::Undo`, then removes each `ToWorker::Made` that is empty.
     Undo,
     /// Looks for hidden code in the images that follow; dangerous ones go to quarantine.
     Scan(Scan),
@@ -94,6 +94,8 @@ pub enum ToWorker {
     Keep(PathBuf),
     Item(PathBuf, FileKind),
     Undo(Undo),
+    /// A folder that was made for the results.
+    Made(PathBuf),
     /// No more input: start. From now on the end of stdin means "cancel".
     Go,
     /// For a preview, after `Go`.
@@ -117,6 +119,8 @@ pub enum FromWorker {
     Started(u32),
     Done { item: u32, output: PathBuf },
     Failed { item: u32, reason: Reason, detail: String },
+    /// The folder for the result of this item was not there; the worker has just made it.
+    Made(u32),
     /// One line of file information: section, name, value.
     Field([String; 3]),
     Picked(PathBuf),
@@ -231,6 +235,7 @@ impl ToWorker {
             Self::Task(Task::Pick(p)) => { let mut o = frame(4); o.some(match &p.kind { PickKind::Folder => Some(None), PickKind::Save(name) => Some(Some(name)), PickKind::Images => None }, |o, k| o.some(k, |o, n| o.text(n))); o.text(&p.title); o.u64(p.owner); o }
             Self::Keep(p) => { let mut o = frame(5); o.path(p); o }
             Self::Item(p, kind) => { let mut o = frame(6); o.path(p); o.u8(*kind as u8); o }
+            Self::Made(p) => { let mut o = frame(15); o.path(p); o }
             Self::Go => frame(7),
             Self::Task(Task::Clipboard(folder)) => { let mut o = frame(8); o.path(folder); o }
             Self::Task(Task::Undo) => frame(9),
@@ -276,6 +281,7 @@ impl ToWorker {
             12 => Self::Settings(get_settings(i)?),
             13 => Self::Task(Task::Scan(Scan { dir: i.path()?, defender: i.flag()?, clamav: i.flag()?, deep: i.flag()? })),
             14 => Self::Task(Task::Ffmpeg { install: i.flag()? }),
+            15 => Self::Made(i.path()?),
             _ => return None,
         }))
     }
@@ -287,6 +293,7 @@ impl FromWorker {
             Self::Started(n) => { let mut o = frame(1); o.u32(*n); o }
             Self::Done { item, output } => { let mut o = frame(2); o.u32(*item); o.path(output); o }
             Self::Failed { item, reason, detail } => { let mut o = frame(3); o.u32(*item); o.u8(*reason as u8); o.text(detail); o }
+            Self::Made(n) => { let mut o = frame(11); o.u32(*n); o }
             Self::Field(f) => { let mut o = frame(4); for s in f { o.text(s); } o }
             Self::Picked(p) => { let mut o = frame(5); o.path(p); o }
             Self::End => frame(6),
@@ -333,6 +340,7 @@ impl FromWorker {
             } },
             9 => Self::Step(match (i.some(In::u64)?, i.flag()?) { (Some(got), _) => Step::Downloading(got), (None, false) => Step::Verifying, (None, true) => Step::Extracting }),
             10 => Self::Ffmpeg { own: i.flag()?, folder: i.path()? },
+            11 => Self::Made(i.u32()?),
             _ => return None,
         }))
     }
@@ -390,12 +398,12 @@ mod tests {
             ToWorker::Task(Task::Pick(Pick { kind: PickKind::Images, title: String::new(), owner: 0 })), ToWorker::Task(Task::Pick(Pick { kind: PickKind::Save("a.csv".into()), title: "Lưu".into(), owner: 0 })),
             ToWorker::Task(Task::Scan(Scan { dir: odd.clone(), defender: true, clamav: false, deep: true })),
             ToWorker::Task(Task::Ffmpeg { install: true }), ToWorker::Task(Task::Ffmpeg { install: false }),
-            ToWorker::Keep(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go,
+            ToWorker::Keep(odd.clone()), ToWorker::Made(odd.clone()), ToWorker::Item(odd.clone(), FileKind::Other), ToWorker::Go,
             ToWorker::Task(Task::Clipboard(odd.clone())), ToWorker::Task(Task::Undo),
             ToWorker::Task(Task::Preview(odd.clone(), (460, 195))), ToWorker::Settings(ConversionSettings { format: OutputFormat::Avif, max_height: Some(9), ..Default::default() }),
             ToWorker::Undo(Undo::Created { path: odd.clone(), size: u64::MAX, modified: None }),
             ToWorker::Undo(Undo::Moved { from: odd.clone(), to: "D:\\đích\\a".into(), size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(1_790_000_000_123_456_700)) })]);
-        let from = vec![FromWorker::Started(u32::MAX), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Windows, detail: "ổ đĩa đầy".into() },
+        let from = vec![FromWorker::Started(u32::MAX), FromWorker::Made(7), FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Windows, detail: "ổ đĩa đầy".into() },
             FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd.clone()), FromWorker::End,
             FromWorker::Step(Step::Downloading(1 << 40)), FromWorker::Step(Step::Verifying), FromWorker::Step(Step::Extracting), FromWorker::Ffmpeg { own: true, folder: odd.clone() },
             FromWorker::Scanned { item: 1, found: Found { verdict: Verdict::Dangerous, score: 100, sha256: "ab".into(), stored: Some(odd), reasons: vec![("a".into(), "ả".into(), String::new()); MAX_REASONS] } },

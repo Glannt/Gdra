@@ -240,7 +240,7 @@ pub fn state(r: &Row, l: Lang) -> (char, &str, String) {
         RowState::Waiting => (ICON, l.tr("Waiting", "Đang chờ"), String::new()),
         RowState::Scanning => (ICON, l.tr("Scanning…", "Đang quét…"), String::new()),
         RowState::Working => (RUNS, l.tr("Processing…", "Đang xử lý…"), String::new()),
-        RowState::Done { bytes } => (icon::CHECK, "", change(r.bytes, *bytes, l)),
+        RowState::Done { bytes, .. } => (icon::CHECK, "", change(r.bytes, *bytes, l)),
         RowState::Failed(_) => (icon::FAILED, l.tr("Failed", "Lỗi"), String::new()),
         RowState::Skipped => (WAITS, l.tr("Skipped", "Bỏ qua"), String::new()),
     }
@@ -257,7 +257,7 @@ fn row(ui: &mut Ui, id: Id, r: Rect, row: &Row, lit: bool, running: bool) -> Opt
         RowState::Failed(e) => (t.danger, Some(reason(e, l))),
         _ => (t.text, None),
     };
-    let size = if let RowState::Done { bytes } = row.state { l.size(bytes) } else { String::new() };
+    let size = if let RowState::Done { bytes, .. } = row.state { l.size(bytes) } else { String::new() };
     let text = if size.is_empty() { text } else { &size };
     ui.draw_text(icon.encode_utf8(&mut [0; 4]), Style::Icon, r.cut_left(16.0).at_left(16.0, 16.0), Align::Center, Overflow::End, color);
     let mut right = r.cut_right(16.0);
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_job_says_what_it_brought() {
-        let both = |good, total, saved| [Lang::En, Lang::Vi].map(|l| finished(&Ended { good, total, saved, folder: None }, l).0);
+        let both = |good, total, saved| [Lang::En, Lang::Vi].map(|l| finished(&Ended { job: 1, good, total, saved, folder: None }, l).0);
         assert_eq!(both(12, 12, 42_886_758), ["12 images done, 40.9 MB saved", "Xong 12 ảnh, tiết kiệm 40,9 MB"]);
         assert_eq!(both(1, 1, -2048), ["1 image done, 2 KB larger", "Xong 1 ảnh, lớn hơn 2 KB"]);
         assert_eq!(both(3, 12, 0), ["3 of 12 images done", "Xong 3/12 ảnh"]);

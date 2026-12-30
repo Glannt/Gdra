@@ -754,7 +754,7 @@ fn the_page_runs_its_list_as_a_job() {
     for r in &a.images.rows {
         let name = r.path.file_name().unwrap();
         match &r.state {
-            State::Done { bytes } => assert_eq!(*bytes, std::fs::metadata(d.join("out").join(name)).unwrap().len()),
+            State::Done { bytes, .. } => assert_eq!(*bytes, std::fs::metadata(d.join("out").join(name)).unwrap().len()),
             State::Failed(_) => assert_eq!(name, "bad.png"),
             other => panic!("{name:?} {other:?}"),
         }
@@ -763,4 +763,48 @@ fn the_page_runs_its_list_as_a_job() {
     a.convert_images(true).unwrap();
     until(&mut a, |a| !a.images.is_running());
     assert_eq!(names(&d.join("out")).len(), 4, "the second result of one file got a free name");
+}
+
+#[test]
+fn after_an_undo_the_page_and_the_disk_are_as_before_the_job() {
+    let d = dir("page-undo");
+    let inputs = pictures(&d, &["a.png", "b.png", "c.png"]);
+    let mut a = App::open(&d.root.join("data"), gdra(), Arc::new(|| {}));
+    a.set_flag("auto_scan", false);
+    a.add_images(inputs.clone());
+    wait_for(&mut a, "the list", |a| a.images.rows.len() == 3);
+    let converted = d.join("converted");
+    let convert = |a: &mut App| { let id = a.convert_images(false).unwrap(); wait_for(a, "the job", |a| !a.images.is_running()); assert_eq!(names(&converted).len(), 3); id };
+    let undo = |a: &mut App, id| { assert!(a.jobs.undo(id)); wait_for(a, "the undo", |a| a.jobs.list.iter().any(|j| j.id == id && j.undone != Taken::Running)); };
+    let waiting = |a: &App| a.images.rows.iter().map(|r| r.state == State::Waiting).collect::<Vec<_>>();
+
+    let id = convert(&mut a);
+    undo(&mut a, id);
+    assert_eq!((waiting(&a), a.images.ended.clone()), (vec![true; 3], None));
+    assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "c.png"].map(String::from)), "Gdra made the folder");
+
+    // One result is in use at first.
+    let id = convert(&mut a);
+    let result = converted.join("b.png");
+    let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&result).unwrap();
+    undo(&mut a, id);
+    assert_eq!(waiting(&a), [true, false, true]);
+    let ended = a.images.ended.clone().unwrap();
+    let saved = |p: &Path| std::fs::metadata(p).unwrap().len() as i64;
+    assert_eq!((ended.good, ended.total, ended.saved, ended.folder), (1, 1, saved(&inputs[1]) - saved(&result), Some(converted.clone())));
+    drop(held);
+    undo(&mut a, id);
+    assert_eq!((waiting(&a), a.images.ended.clone(), converted.exists()), (vec![true; 3], None, false));
+
+    // The user had the folder.
+    std::fs::create_dir(&converted).unwrap();
+    let id = convert(&mut a);
+    undo(&mut a, id);
+    assert!(converted.exists());
+    // Gdra made it, and the user put something in it.
+    std::fs::remove_dir(&converted).unwrap();
+    let id = convert(&mut a);
+    std::fs::create_dir(converted.join("mine")).unwrap();
+    undo(&mut a, id);
+    assert_eq!(names(&converted), HashSet::from(["mine".to_string()]));
 }

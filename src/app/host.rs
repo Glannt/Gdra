@@ -128,15 +128,18 @@ enum State { Waiting, Started, Ended }
 /// The result of one file: what was made, or the text of a `Reason`.
 type Answer = Result<PathBuf, String>;
 
+/// What a batch says about a file. `Made`: this folder was not there and was made for the result.
+pub enum Told { Started, Made(PathBuf), Ended(Answer) }
+
 pub struct Batch { pub exe: PathBuf, pub work: Work, pub items: Vec<Item>, pub silence: Duration }
 
 impl Batch {
-    /// `report` hears `None` when a file is started, and gets the result of every item once (of a zip: of the first), in any order; `done` runs last.
-    pub fn start(self, mut report: impl FnMut(&Item, Option<Answer>) + Send + 'static, done: impl FnOnce() + Send + 'static) -> io::Result<Handle> {
+    /// `report` hears when a file is started, and gets the result of every item once (of a zip: of the first), in any order; `done` runs last.
+    pub fn start(self, mut report: impl FnMut(&Item, Told) + Send + 'static, done: impl FnOnce() + Send + 'static) -> io::Result<Handle> {
         Handle::start(move |mut line| { self.run(&mut line, &mut report); done(); })
     }
 
-    fn run(&self, line: &mut Line, report: &mut dyn FnMut(&Item, Option<Answer>)) {
+    fn run(&self, line: &mut Line, report: &mut dyn FnMut(&Item, Told)) {
         let total = if self.work.is_aggregate() { 1 } else { self.items.len() };
         // Copying and zipping are as slow as the disk and say nothing on the way; the user can cancel them.
         let quiet = matches!(self.work, Work::Op { op, .. } if op.is_file_action());
@@ -153,7 +156,13 @@ impl Batch {
                         FromWorker::Started(n) => {
                             let Some(s) = state.get_mut(n as usize).filter(|s| **s == State::Waiting) else { return false };
                             *s = State::Started;
-                            report(&self.items[round[n as usize]], None);
+                            report(&self.items[round[n as usize]], Told::Started);
+                            return true;
+                        }
+                        FromWorker::Made(n) => {
+                            if state.get(n as usize) != Some(&State::Started) { return false; }
+                            let item = &self.items[round[n as usize]];
+                            if let Some(folder) = self.work.folder(&item.path) { report(item, Told::Made(folder)); }
                             return true;
                         }
                         FromWorker::Done { item, output } => (item as usize, Ok(output)),
@@ -165,7 +174,7 @@ impl Batch {
                     if answer.as_ref().is_ok_and(|p| p.parent() != self.work.folder(&self.items[i].path).as_deref()) { return false; }
                     *s = State::Ended;
                     results.extend(answer.as_ref().ok().cloned());
-                    report(&self.items[i], Some(answer));
+                    report(&self.items[i], Told::Ended(answer));
                     true
                 });
                 if !matches!(exit, Exit::Finished) { self.clean(pid); }
@@ -174,7 +183,7 @@ impl Batch {
             made.append(&mut results);
             let with = |want: State| round.iter().zip(&state).filter(|(_, s)| **s == want).map(|(i, _)| *i).collect::<Vec<_>>();
             let (started, waiting) = (with(State::Started), with(State::Waiting));
-            let mut fail = |items: &[usize], why: String| for i in items { report(&self.items[*i], Some(Err(why.clone()))); };
+            let mut fail = |items: &[usize], why: String| for i in items { report(&self.items[*i], Told::Ended(Err(why.clone()))); };
             if line.cancelled {
                 fail(&started, Reason::Cancelled.key().into());
                 fail(&waiting, Reason::Cancelled.key().into());

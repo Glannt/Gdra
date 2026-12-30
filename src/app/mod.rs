@@ -123,6 +123,7 @@ impl App {
     pub fn poll(&mut self) -> Vec<News> {
         let news = self.jobs.poll();
         self.images.poll(&self.jobs.list);
+        for n in &news { if let News::Undone(u) = n && let Some(j) = self.jobs.list.iter().find(|j| j.id == u.job) { self.images.undone(j); } }
         self.poll_scan();
         self.poll_ffmpeg();
         news

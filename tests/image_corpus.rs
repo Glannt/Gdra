@@ -29,7 +29,7 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 /// Converts `input` to `format` in `out`, and checks the source did not change.
 fn convert(input: &Path, format: OutputFormat, out: &Path) -> anyhow::Result<PathBuf> {
     let before = std::fs::read(input).unwrap();
-    let r = pipeline::convert(input, &ConversionSettings { format, output_dir: Some(out.to_path_buf()), ..Default::default() }, None);
+    let r = pipeline::convert(input, &ConversionSettings { format, output_dir: Some(out.to_path_buf()), ..Default::default() }, None, &|| ());
     assert_eq!(std::fs::read(input).unwrap(), before, "source unchanged");
     r
 }

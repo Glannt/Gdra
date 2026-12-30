@@ -7,7 +7,7 @@ mod preview;
 mod scan;
 
 use crate::{domain::{output::Replace, reason::Reason, undo::{self, Undo}}, ipc::{self, FromWorker, Task, ToWorker, MAX_ITEMS}, media::{ffmpeg, info, install}};
-use std::{io::{self, Read, Write}, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}};
+use std::{io::{self, Read, Write}, path::PathBuf, process::exit, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}};
 
 pub const ARG: &str = "--worker";
 /// Exit codes: a panic (as in the scan worker), and input or output that broke off.
@@ -18,7 +18,7 @@ const BAD_PIPE: i32 = 5;
 pub fn main() -> i32 {
     // Else only one thread would end, and the resident would wait for its answer.
     std::panic::set_hook(Box::new(|_| exit(PANICKED)));
-    let Ok(Some(Input { task, items, replace, undo })) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
+    let Ok(Some(Input { task, items, replace, undo, made })) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     let (ask, asked) = mpsc::channel();
@@ -57,24 +57,28 @@ pub fn main() -> i32 {
                 Err(detail) => send(FromWorker::Failed { item: 0, reason: Reason::Internal, detail }), // the text says it
             }
         }
-        Task::Undo => for (i, u) in undo.iter().enumerate() {
-            send(match undo::apply(u) {
-                Ok(()) => FromWorker::Done { item: i as u32, output: u.output().into() },
-                Err((reason, detail)) => FromWorker::Failed { item: i as u32, reason, detail },
-            });
-        },
+        Task::Undo => {
+            for (i, u) in undo.iter().enumerate() {
+                send(match undo::apply(u) {
+                    Ok(()) => FromWorker::Done { item: i as u32, output: u.output().into() },
+                    Err((reason, detail)) => FromWorker::Failed { item: i as u32, reason, detail },
+                });
+            }
+            // Windows refuses to remove a folder with something in it, but not a link to one.
+            for folder in made.iter().filter(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir())) { let _ = std::fs::remove_dir(folder); }
+        }
     }
     send(FromWorker::End);
     0
 }
 
-struct Input { task: Task, items: Vec<crate::domain::context::Item>, replace: Option<Replace>, undo: Vec<Undo> }
+struct Input { task: Task, items: Vec<crate::domain::context::Item>, replace: Option<Replace>, undo: Vec<Undo>, made: Vec<PathBuf> }
 
 /// Everything up to `Go`. `None` when the resident went away first.
 fn read_task(r: &mut impl Read) -> io::Result<Option<Input>> {
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
     let Some(ToWorker::Task(task)) = ToWorker::read(r)? else { return Err(bad()) };
-    let (mut items, mut keep, mut undo) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut items, mut keep, mut undo, mut made) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     loop {
         match ToWorker::read(r)? {
             None => return Ok(None),
@@ -82,10 +86,11 @@ fn read_task(r: &mut impl Read) -> io::Result<Option<Input>> {
             // Every input and at most one result of each.
             Some(ToWorker::Keep(path)) if keep.len() < 2 * MAX_ITEMS => keep.push(path),
             Some(ToWorker::Undo(u)) if undo.len() < MAX_ITEMS => undo.push(u),
+            Some(ToWorker::Made(folder)) if made.len() < MAX_ITEMS => made.push(folder),
             Some(ToWorker::Go) => break,
             Some(_) => return Err(bad()),
         }
     }
     let replace = if keep.is_empty() { None } else { Replace::new(&keep) };
-    Ok(Some(Input { task, items, replace, undo }))
+    Ok(Some(Input { task, items, replace, undo, made }))
 }

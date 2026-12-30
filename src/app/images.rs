@@ -9,7 +9,7 @@ pub enum State {
     Waiting,
     Scanning,
     Working,
-    Done { bytes: u64 },
+    /** By this job. */ Done { bytes: u64, job: u64 },
     /// The text of a `Reason`.
     Failed(Box<str>),
     /// The job was cancelled before its turn.
@@ -26,9 +26,9 @@ pub struct Refused { pub not_images: usize, pub known: usize, /** More than one 
 /// The rows `first..first + total` are the files of this job, in this order.
 struct Run { job: u64, first: usize, total: usize, /** Results taken in. */ seen: usize, good: usize, /** Row after the last result. */ next: usize, saved: i64 }
 
-/// How the last job of this page went.
+/// How the last job of this page went, without the results that were taken back.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Ended { pub good: usize, pub total: usize, /** Bytes; negative when the results are larger. */ pub saved: i64, /** Of the first result. */ pub folder: Option<PathBuf> }
+pub struct Ended { pub job: u64, pub good: usize, pub total: usize, /** Bytes; negative when the results are larger. */ pub saved: i64, /** Of the first result. */ pub folder: Option<PathBuf> }
 
 /// Files that were found in what the user gave.
 struct Added { files: Vec<(Arc<Path>, u64)>, refused: Refused, folders: bool, /** They are to be scanned. */ scan: bool }
@@ -222,7 +222,7 @@ impl Images {
                     let bytes = match job.undo.get(run.good) { Some(Undo::Created { size, .. } | Undo::Moved { size, .. }) => *size, None => 0 };
                     run.good += 1;
                     run.saved += rows[at].bytes as i64 - bytes as i64;
-                    State::Done { bytes }
+                    State::Done { bytes, job: job.id }
                 }
                 Err(_) if !i.failed() => State::Skipped,
                 Err(e) => State::Failed(e.as_str().into()),
@@ -232,8 +232,23 @@ impl Images {
         for r in rows.iter_mut().take(job.started).filter(|r| r.state == State::Waiting) { r.state = State::Working; }
         if job.status.active() { return; }
         let folder = job.items.iter().find_map(|i| i.output.as_ref().ok()?.parent().map(Path::to_path_buf));
-        self.ended = Some(Ended { good: run.good, total: run.total, saved: run.saved, folder });
+        self.ended = Some(Ended { job: job.id, good: run.good, total: run.total, saved: run.saved, folder });
         self.run = None;
+    }
+
+    /// An undo of this job ended: the rows of results that are gone are as before the job.
+    pub(super) fn undone(&mut self, job: &Job) {
+        self.output.forget(); // its folder may be gone, too
+        let gone: HashSet<&Path> = job.items.iter().filter(|i| i.output.as_ref().is_ok_and(|o| job.gone.contains(o))).map(|i| &*i.input).collect();
+        let mut ended = self.ended.as_mut().filter(|e| e.job == job.id);
+        for r in &mut self.rows {
+            let State::Done { bytes, job: by } = r.state else { continue };
+            if by != job.id || !gone.contains(&*r.path) { continue; }
+            r.state = State::Waiting;
+            if let Some(e) = &mut ended { (e.good, e.total, e.saved) = (e.good - 1, e.total - 1, e.saved - (r.bytes as i64 - bytes as i64)); }
+        }
+        if let Some(e) = &mut ended { e.folder = job.first_left.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf); }
+        if ended.is_some_and(|e| e.good == 0) { self.ended = None; }
     }
 }
 
@@ -413,14 +428,14 @@ mod tests {
         i.follow(&[job(7, 3, &[("b", Ok(100))], 5, Status::Running)]);
         use State::*;
         let states = |i: &Images| i.rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>();
-        assert_eq!(states(&i), [Working, Done { bytes: 100 }, Working, Waiting, Waiting, Waiting]);
+        assert_eq!(states(&i), [Working, Done { bytes: 100, job: 7 }, Working, Waiting, Waiting, Waiting]);
         i.remove(0);
         i.clear();
         assert_eq!((i.rows.len(), i.job()), (6, Some(7)), "nothing is removed meanwhile");
         let end = [("b", Ok(100)), ("a", Err("Output failed validation")), ("c", Ok(1500)), ("d", Err("Cancelled")), ("e", Err("Cancelled"))];
         i.follow(&[job(7, 4, &end, 5, Status::Cancelled)]);
-        assert_eq!(states(&i), [Failed("Output failed validation".into()), Done { bytes: 100 }, Done { bytes: 1500 }, Skipped, Skipped, Waiting]);
-        assert_eq!((i.ended.clone(), i.is_running()), (Some(Ended { good: 2, total: 5, saved: 400, folder: Some(r"D:\out".into()) }), false));
+        assert_eq!(states(&i), [Failed("Output failed validation".into()), Done { bytes: 100, job: 7 }, Done { bytes: 1500, job: 7 }, Skipped, Skipped, Waiting]);
+        assert_eq!((i.ended.clone(), i.is_running()), (Some(Ended { job: 7, good: 2, total: 5, saved: 400, folder: Some(r"D:\out".into()) }), false));
         i.follow(&[]);
         i.merge(found(&["g"], false));
         assert_eq!(i.ended, None, "a new list");
@@ -454,14 +469,35 @@ mod tests {
     #[test]
     fn a_job_for_one_row_changes_only_that() {
         let mut i = list(&["a", "b", "c"]);
-        i.rows[0].state = State::Done { bytes: 5 };
+        i.rows[0].state = State::Done { bytes: 5, job: 0 };
         assert_eq!(i.files(Some(1)).1.items.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b"]);
         i.began(1, 1, 1);
         i.follow(&[job(1, 1, &[("b", Ok(10))], 1, Status::Succeeded)]);
-        assert_eq!(i.rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>(), [State::Done { bytes: 5 }, State::Done { bytes: 10 }, State::Waiting]);
+        assert_eq!(i.rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>(), [State::Done { bytes: 5, job: 0 }, State::Done { bytes: 10, job: 1 }, State::Waiting]);
         i.began(2, 0, 3);
         i.follow(&[]);
         assert!(!i.is_running(), "a job that is gone does not hold the list");
+    }
+
+    #[test]
+    fn an_undo_resets_only_the_rows_of_its_job() {
+        let mut i = list(&["a", "b", "c"]);
+        i.began(1, 0, 3);
+        let mut first = job(1, 3, &[("a", Ok(100)), ("b", Ok(200)), ("c", Err("Internal error"))], 3, Status::Partial);
+        i.follow(std::slice::from_ref(&first));
+        i.began(2, 0, 1); // only "a", again
+        let mut second = job(2, 1, &[("a", Ok(300))], 1, Status::Succeeded);
+        i.follow(std::slice::from_ref(&second));
+        let ended = i.ended.clone();
+        let take_all = |j: &mut Job| j.gone = j.items.iter().filter_map(|r| r.output.clone().ok()).collect();
+        take_all(&mut first);
+        i.undone(&first);
+        let failed = State::Failed("Internal error".into());
+        assert_eq!(i.rows.iter().map(|r| r.state.clone()).collect::<Vec<_>>(), [State::Done { bytes: 300, job: 2 }, State::Waiting, failed]);
+        assert!(ended.is_some() && i.ended == ended, "the bar tells of the second job");
+        take_all(&mut second);
+        i.undone(&second);
+        assert_eq!((&i.rows[0].state, &i.ended), (&State::Waiting, &None));
     }
 
     #[test]

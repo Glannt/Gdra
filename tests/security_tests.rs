@@ -216,7 +216,7 @@ fn compressing_a_suspicious_file_never_copies_its_payload() {
     let junk: Vec<u8> = MARK.bytes().cycle().take(4096).collect();
     std::fs::write(&input, [encoded(ImageFormat::Png), junk].concat()).unwrap();
     assert_eq!(security::scan(&input, &Options::default()).verdict, Verdict::Suspicious);
-    let out = pipeline::convert(&input, &ConversionSettings { output_dir: Some(d.join("out")), ..Default::default() }, None).unwrap();
+    let out = pipeline::convert(&input, &ConversionSettings { output_dir: Some(d.join("out")), ..Default::default() }, None, &|| ()).unwrap();
     let bytes = std::fs::read(&out).unwrap();
     assert!(memchr::memmem::find(&bytes, MARK.as_bytes()).is_none(), "output must be rebuilt from pixels only");
     assert_eq!(security::scan(&out, &Options::default()).verdict, Verdict::Clean);

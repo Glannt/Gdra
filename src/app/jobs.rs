@@ -1,6 +1,6 @@
 //! The job queue: one job at a time, in order, each in worker processes (see `host`). Finished jobs go to the history;
 //! the newest stay here in full, for undo and retry.
-use super::{history::History, host::{self, Batch, Handle}};
+use super::{history::History, host::{self, Batch, Handle, Told}};
 use crate::{domain::{context::{FileContext, Item}, reason::Reason, registry::Op, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
 use std::{collections::{HashSet, VecDeque}, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
@@ -41,6 +41,8 @@ pub struct Job {
     pub started: usize,
     /// What can still be taken back.
     pub undo: Vec<Undo>,
+    /// Folders that were made for the results. An undo removes those that are empty then.
+    pub made: Vec<PathBuf>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
     /// Results that an undo took back or did not find any more.
@@ -65,7 +67,7 @@ pub enum News { /** It waited or was just added; now it runs. */ Began(u64), End
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), made: Vec::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     fn can_undo(&self) -> bool { !self.status.active() && matches!(self.undone, Taken::No | Taken::NotAll) && !self.undo.is_empty() }
@@ -75,7 +77,7 @@ impl Job {
     }
 }
 
-enum Event { Tell(News), Started(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
+enum Event { Tell(News), Started(PathBuf), Made(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
 
 /// An undo that runs. `left`: results without an answer yet. `gone`: those that are not there any more.
 /// `again`: another try may help. `before`: the state of the job.
@@ -141,10 +143,11 @@ impl Jobs {
             let op = match job.work { Work::Op { op, .. } => Some(op), Work::Images { .. } => None };
             let (tx, notify) = (self.tx.clone(), self.notify.clone());
             let (ended, wake) = (tx.clone(), notify.clone());
-            let report = move |input: &Item, output: Option<Result<PathBuf, String>>| {
-                let _ = tx.send(match output {
-                    None => Event::Started(input.path.clone()),
-                    Some(output) => {
+            let report = move |input: &Item, told: Told| {
+                let _ = tx.send(match told {
+                    Told::Started => Event::Started(input.path.clone()),
+                    Told::Made(folder) => Event::Made(folder),
+                    Told::Ended(output) => {
                         let undo = output.as_ref().ok().map(|o| Undo::after(op, &input.path, o));
                         Event::Item(ItemResult { input: input.path.clone(), output }, undo)
                     }
@@ -166,6 +169,7 @@ impl Jobs {
             let job = self.list.iter_mut().find(|j| Some(j.id) == running);
             match (event, job, running) {
                 (Event::Started(file), Some(j), _) => (j.current, j.started) = (Some(file), j.started + 1),
+                (Event::Made(folder), Some(j), _) => j.made.push(folder),
                 (Event::Item(result, undo), Some(j), _) => { j.items.push(result); j.undo.extend(undo); }
                 (Event::Ended, _, Some(id)) => { self.running = None; self.finish(id); news.push(News::Ended(id)); self.start_next(); }
                 (Event::Tell(n), ..) => news.push(n),
@@ -221,7 +225,7 @@ impl Jobs {
         (!files.is_empty()).then(|| (j.work.clone(), files))
     }
 
-    /// Takes back every result of the job that is still as it was made; `poll` tells how it went. False when there is no
+    /// Takes back every result of the job that is still as it was made, and the folders made for them; `poll` tells how it went. False when there is no
     /// such job or nothing is left to take back. A worker does it: the code of the Recycle Bin keeps 2 MB in the process that
     /// used it.
     pub fn undo(&mut self, id: u64) -> bool {
@@ -229,7 +233,7 @@ impl Jobs {
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
         let tell = Arc::new(move |answer| { let _ = tx.send(Event::Undo(id, answer)); notify(); });
         let end = tell.clone();
-        let list = job.undo.iter().cloned().map(ToWorker::Undo).collect();
+        let list = job.undo.iter().cloned().map(ToWorker::Undo).chain(job.made.iter().cloned().map(ToWorker::Made)).collect();
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
         self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone });

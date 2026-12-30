@@ -48,8 +48,8 @@ fn images(app: &mut App, main: &mut MainWindow, what: &str) {
     let mut rows = vec![("DSC_0417.png", mb(4.1), Waiting), ("DSC_0418.png", mb(3.8), Waiting), ("ảnh bìa mùa hè – bản cuối cùng gửi in.jpg", mb(6.2), Waiting), ("banner_old.gif", mb(1.9), Waiting), ("IMG_2203.heic.jpg", mb(2.7), Scanning),
         ("logo.svg", kb(18.0), Waiting), ("DSC_0419.png", mb(3.9), Waiting), ("DSC_0420.png", mb(4.4), Waiting), ("DSC_0421.png", mb(5.0), Waiting), ("DSC_0422.png", mb(5.1), Waiting), ("DSC_0423.png", mb(5.4), Waiting), ("DSC_0424.png", mb(5.6), Waiting)];
     if matches!(what, "run" | "done") {
-        for (row, state) in rows.iter_mut().zip([Done { bytes: kb(612.0) }, Done { bytes: kb(574.0) }, Working, failed()]) { row.2 = state; }
-        for row in &mut rows[4..] { row.2 = if what == "done" { Done { bytes: row.1 / 7 } } else { Waiting }; }
+        for (row, state) in rows.iter_mut().zip([Done { bytes: kb(612.0), job: 1 }, Done { bytes: kb(574.0), job: 1 }, Working, failed()]) { row.2 = state; }
+        for row in &mut rows[4..] { row.2 = if what == "done" { Done { bytes: row.1 / 7, job: 1 } } else { Waiting }; }
         if what == "done" { rows[2].2 = Skipped; }
     }
     app.images.rows = rows.into_iter().map(|(name, bytes, state)| Row { path: Path::new(r"D:\Ảnh").join(name).into(), bytes, state, scan: (name == "banner_old.gif").then_some(Verdict::Suspicious) }).collect();
@@ -79,7 +79,7 @@ fn images(app: &mut App, main: &mut MainWindow, what: &str) {
         app.jobs.list.push(j);
         app.images.began(1, 0, 0);
     }
-    if what == "done" { app.images.ended = Some(images::Ended { good: 10, total: 12, saved: mb(40.9) as i64, folder: Some(r"D:\Ảnh\converted".into()) }); }
+    if what == "done" { app.images.ended = Some(images::Ended { job: 1, good: 10, total: 12, saved: mb(40.9) as i64, folder: Some(r"D:\Ảnh\converted".into()) }); }
 }
 
 /// How it is with FFmpeg: `down`, `check`, `failed`, `own`, `busy` (own while a job runs), `path`, or missing.
