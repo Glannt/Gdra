@@ -367,7 +367,6 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
         // Theme, contrast, transparency, language, wallpaper: too many names to tell apart, and it is cheap.
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => { window::refresh(); set_tip(); }
         WM_ENDSESSION if w.0 != 0 => end(),
-
         _ if m == TASKBAR_CREATED.get() && m != 0 => TRAY.with_borrow(|t| if let Some(t) = t { t.show(); }),
         // SAFETY: the values Windows gave.
         _ => return unsafe { DefWindowProcW(hwnd, m, w, l) },

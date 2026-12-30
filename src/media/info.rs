@@ -51,7 +51,7 @@ fn size(bytes: u64) -> String {
 pub fn is_media(path: &Path) -> bool { matches!(crate::domain::capability::detect(path), FileKind::Audio | FileKind::Video) }
 
 /// The value of "Streams" when they cannot be read without FFmpeg.
-pub const NEEDS_FFMPEG: &str = "Install FFmpeg (Settings › Advanced) to see streams";
+pub const NEEDS_FFMPEG: &str = "FFmpeg is needed";
 
 /// Container and streams via ffprobe. Slow, so callers run it off the UI thread; `cancel` kills the probe.
 /// A missing FFmpeg or a failed probe is shown as a field, never fatal.

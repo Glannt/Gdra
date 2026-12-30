@@ -121,7 +121,6 @@ impl TextEngine {
         self.lay_out(s, style, max_width, Align::Left, Overflow::Wrap).map_or((0.0, 0.0), |l| (l.w, l.h))
     }
 
-
     /// Draws `s` in `r`, centred between its top and bottom. A text DirectWrite refuses is left out.
     pub(super) fn draw(&self, t: &mut Target, s: &str, style: Style, r: Rect, align: Align, overflow: Overflow) {
         let Ok(l) = self.lay_out(s, style, r.w, align, overflow) else { return };

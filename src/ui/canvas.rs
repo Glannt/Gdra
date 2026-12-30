@@ -78,7 +78,6 @@ impl Color {
 pub struct Radius { pub top: f32, pub bottom: f32 }
 impl From<f32> for Radius { fn from(r: f32) -> Self { Self { top: r, bottom: r } } }
 
-
 pub struct Canvas<'a> {
     /// `width` pixels per row; the first pixel is `origin` of the window.
     buf: &'a mut [u8],

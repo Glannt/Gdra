@@ -104,4 +104,3 @@ mod sink {
         fn ResumeTimer(&self) -> Result<()> { Ok(()) }
     }
 }
-
