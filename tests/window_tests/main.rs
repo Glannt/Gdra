@@ -539,6 +539,20 @@ fn a_job_that_had_to_wait_shows_its_progress_when_it_runs() {
     start();
     r.get(notice, UIA_TextControlTypeId, "Waiting, 1 file");
     assert!(names(&r, notice, UIA_ProgressBarControlTypeId).is_empty(), "nothing is done yet");
+    // The one that runs is there again, with its progress and Cancel; also after the result of another.
+    let runs = || {
+        // On a busy PC the notice before it may have closed first.
+        let notice = wait("the running job", || other(main).filter(|n| names(&r, *n, UIA_TextControlTypeId).contains(&"Convert to JPG, 0 of 1".into())));
+        assert_eq!((names(&r, notice, UIA_ProgressBarControlTypeId).len(), names(&r, notice, UIA_ButtonControlTypeId).contains(&"Cancel".into())), (1, true));
+        notice
+    };
+    assert_eq!(runs(), notice);
+    let last = wait("both", || r.all(main).into_iter().filter(|e| unsafe { e.CurrentName() }.is_ok_and(|n| n == "Cancel")).nth(1));
+    unsafe { pattern::<IUIAutomationInvokePattern>(&last, UIA_InvokePatternId).Invoke().unwrap(); }
+    r.get(notice, UIA_TextControlTypeId, "Convert to JPG, cancelled");
+    let notice = runs();
+    start();
+    r.get(notice, UIA_TextControlTypeId, "Waiting, 1 file");
     press(&r, main, "Cancel"); // the first in the list is the one that runs
     r.get(notice, UIA_TextControlTypeId, "Convert to JPG, cancelled");
     r.get(notice, UIA_TextControlTypeId, "Convert to JPG, 0 of 1");

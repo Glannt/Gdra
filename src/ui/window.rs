@@ -112,6 +112,8 @@ pub fn is_shown(key: &str) -> bool {
     find(key).is_some_and(|w| !unsafe { IsIconic(w) }.as_bool())
 }
 
+pub fn is_pointed_at(key: &str) -> bool { find(key).and_then(|w| on(w, |w| w.tracked)) == Some(true) }
+
 pub fn enable(key: &str) {
     // SAFETY: plain call for a window of this thread.
     if let Some(w) = find(key) { unsafe { let _ = EnableWindow(w, true); } }

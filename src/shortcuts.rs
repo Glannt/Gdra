@@ -1,8 +1,8 @@
 //! What happens after a shortcut, a drag to the wheel or a button of a notice: ask Explorer, open the wheel, start the
 //! job, say what became of it. Runs on the thread of the resident; slow questions go to a thread or worker of their own,
 //! whose answers come back through `later`.
-use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, FileKind, Item}, menu, modules, reason::Reason, registry::{self, Descriptor, Op}},
-    ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, editor::Editor, ffmpeg::Prompt, i18n::Lang, info::FileInfo, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
+use crate::{app::{Act, App, Choose, host, jobs::{News, Status}}, domain::{context::{FileContext, FileKind, Item}, menu, modules, reason::Reason, registry::{self, Descriptor, Op}},
+    ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, editor::Editor, ffmpeg::Prompt, i18n::Lang, info::FileInfo, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window::{self, Kind}},
     win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system, verb::Call}};
 use std::{cell::{Cell, RefCell}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
@@ -11,6 +11,8 @@ use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging
 const PATIENCE: u32 = 2000;
 /// A job that ends within this time shows only its result.
 const QUICK: u32 = 1000;
+/// How long "Waiting" is told before the notice of the job that runs is back.
+const TOLD: u32 = 4000;
 /// Timers of the hidden window: one for Explorer, and one for each job from `JOBS` on.
 const EXPLORER: usize = 1;
 const JOBS: usize = 0x100;
@@ -27,6 +29,10 @@ thread_local! {
     /// Number of the drag over the wheel, and what was dropped before its files were known.
     static DRAG: Cell<u32> = const { Cell::new(0) };
     static DROPPED: RefCell<Vec<(u32, Descriptor)>> = const { RefCell::new(Vec::new()) };
+    /// The job in the notice that was opened last.
+    static SHOWN: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The running job whose notice had to give way to another and comes back.
+    static BACK: Cell<Option<u64>> = const { Cell::new(None) };
     /// A file dialog is open or on its way.
     static CHOOSING: Cell<bool> = const { Cell::new(false) };
     /// Files that stand for the selection and for the answer of a file dialog in an isolated run, which has neither.
@@ -84,6 +90,8 @@ pub fn timer(id: usize) {
         if let Some((_, then)) = WAITING.take() { then(Found::default()); }
     } else if id >= JOBS {
         let id = (id - JOBS) as u64;
+        // Not under the pointer: the user may be about to press a button of the other one.
+        if BACK.get() == Some(id) && window::is_pointed_at(Notice::KEY) { return start_timer(JOBS + id as usize, QUICK); }
         if window::app(|a| a.jobs.list.iter().any(|j| j.id == id && j.status.active())) == Some(true) { say(Notice::Job(id)); }
     }
 }
@@ -150,7 +158,14 @@ pub fn signal(s: Signal) {
 
 /// A notice, unless the user wants none.
 fn say(n: Notice) {
-    let Some(spec) = window::app(|a| a.store.settings().flag("notifications").then(|| n.spec(a))).flatten() else { return };
+    let Some((spec, runs)) = window::app(|a| a.store.settings().flag("notifications").then(|| (n.spec(a), a.jobs.list.iter().find(|j| j.status == Status::Running).map(|j| j.id)))).flatten() else { return };
+    let job = if let Notice::Job(id) = n { Some(id) } else { None };
+    let last = SHOWN.replace(job).filter(|_| window::find(Notice::KEY).is_some());
+    // One that the user closed stays away.
+    let back = runs.filter(|_| job != runs && (last == runs || BACK.get() == runs));
+    BACK.set(back);
+    // Just before the other one goes, so that the window does not close and open again.
+    if let (Some(id), Kind::Notice { life }) = (back, spec.kind) { start_timer(JOBS + id as usize, life.map_or(TOLD, |l| l.as_millis() as u32 - 100)); }
     let _ = window::open(spec, Box::new(n));
 }
 

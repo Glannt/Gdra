@@ -10,7 +10,7 @@ Gdra uses semantic versioning while it is 0.x:
 - Explorer menu: right-click files and choose "Gdra" to convert, compress, edit, zip or extract. It is off until you turn it on. On Windows 11 it is under "Show more options". Windows hides it when more than 100 files are selected.
 - Pages for Images, Audio, Files and clipboard, Image scan, Wheel, Explorer menu, Activity and General. Each feature has a switch; one that is off is also gone from the wheel and the Explorer menu.
 - Images from the Images page run as jobs: they are listed in Activity and can be undone and retried.
-- Long jobs show a notice with progress and Cancel. One that has to wait for another says so. Exit asks before it stops a running job.
+- Long jobs show a notice with progress and Cancel; after the notice of something else it comes back. One that has to wait for another says so. Exit asks before it stops a running job.
 - A file in quarantine can be deleted for good.
 - The whole window works with the keyboard and with screen readers, and follows Windows high contrast.
 - Files given to a second Gdra on the command line are added to the one that runs.
