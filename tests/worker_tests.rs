@@ -163,15 +163,16 @@ fn jobs_run_in_order_and_a_waiting_one_can_be_cancelled() {
     let ids: Vec<_> = [OutputFormat::Jpeg, OutputFormat::Bmp, OutputFormat::Gif, OutputFormat::Tga].map(|f| j.submit(op(Op::Convert(f)), FileContext::new(inputs.clone())).unwrap()).into();
     assert_eq!(j.list.iter().map(|j| j.status).collect::<Vec<_>>(), [Status::Running, Status::Queued, Status::Queued, Status::Queued]);
     j.cancel(ids[2]);
-    let mut ended = Vec::new();
+    let mut news = Vec::new();
     let t = Instant::now();
-    while ended.len() < 3 {
-        ended.extend(j.poll().into_iter().filter_map(|n| if let News::Ended(id) = n { Some(id) } else { None }));
+    while news.len() < 7 {
+        news.extend(j.poll());
         assert!(j.list.iter().filter(|j| j.status == Status::Running).count() <= 1);
         assert!(t.elapsed() < Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(ended, [ids[0], ids[1], ids[3]]);
+    use News::*;
+    assert_eq!(news, [Began(ids[0]), Ended(ids[2]), Ended(ids[0]), Began(ids[1]), Ended(ids[1]), Began(ids[3]), Ended(ids[3])]);
     assert_eq!(j.list.iter().map(|j| j.status).collect::<Vec<_>>(), [Status::Succeeded, Status::Succeeded, Status::Cancelled, Status::Succeeded]);
     assert!(!d.join("a.gif").exists() && d.join("a.tga").exists());
     assert_eq!(j.history.entries().iter().map(|e| e.op.as_str()).collect::<Vec<_>>(), ["convert.image.tga", "convert.image.bmp", "convert.image.jpg", "convert.image.gif"]);

@@ -55,7 +55,7 @@ pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** The f
 
 /// What `Jobs::poll` found.
 #[derive(Debug, Clone, PartialEq)]
-pub enum News { Ended(u64), Undone(Undone) }
+pub enum News { /** It waited or was just added; now it runs. */ Began(u64), Ended(u64), Undone(Undone) }
 
 impl Job {
     /// One that waits.
@@ -69,7 +69,7 @@ impl Job {
     }
 }
 
-enum Event { Started(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
+enum Event { Tell(News), Started(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
 
 /// An undo that runs. `left`: results without an answer yet.
 struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>> }
@@ -129,6 +129,7 @@ impl Jobs {
         while self.running.is_none() && let Some((id, files)) = next(self) {
             let Some(job) = self.list.iter_mut().find(|j| j.id == id) else { continue };
             job.status = Status::Running;
+            let _ = self.tx.send(Event::Tell(News::Began(id))); // the news of its first file wakes whoever polls
             let batch = Batch { exe: self.exe.clone(), work: job.work.clone(), items: files.items, silence: self.silence };
             let op = match job.work { Work::Op { op, .. } => Some(op), Work::Images { .. } => None };
             let (tx, notify) = (self.tx.clone(), self.notify.clone());
@@ -160,6 +161,7 @@ impl Jobs {
                 (Event::Started(file), Some(j), _) => (j.current, j.started) = (Some(file), j.started + 1),
                 (Event::Item(result, undo), Some(j), _) => { j.items.push(result); j.undo.extend(undo); }
                 (Event::Ended, _, Some(id)) => { self.running = None; self.finish(id); news.push(News::Ended(id)); self.start_next(); }
+                (Event::Tell(n), ..) => news.push(n),
                 (Event::Undo(id, answer), ..) => news.extend(self.undo_answer(id, answer).map(News::Undone)),
                 _ => {}
             }
@@ -187,6 +189,8 @@ impl Jobs {
         if let Some((_, handle)) = self.running.as_ref().filter(|r| r.0 == id) { return handle.cancel(); }
         self.waiting.retain(|w| w.0 != id);
         self.finish(id);
+        let _ = self.tx.send(Event::Tell(News::Ended(id)));
+        (self.notify)();
     }
 
     /// Ends everything, for the exit of the program: waits until the worker is gone and its temp files are deleted.

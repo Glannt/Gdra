@@ -131,6 +131,7 @@ impl Reader {
 fn pattern<T: Interface>(e: &IUIAutomationElement, id: UIA_PATTERN_ID) -> T { unsafe { e.GetCurrentPatternAs(id).unwrap() } }
 fn toggle(e: &IUIAutomationElement) -> IUIAutomationTogglePattern { pattern(e, UIA_TogglePatternId) }
 fn open_page(r: &Reader, w: HWND, name: &str) { unsafe { pattern::<IUIAutomationSelectionItemPattern>(&r.get(w, UIA_TabItemControlTypeId, name), UIA_SelectionItemPatternId).Select().unwrap() } }
+fn gone(w: HWND) { wait("it to close", || (!unsafe { IsWindow(Some(w)) }.as_bool()).then_some(())); }
 fn names(r: &Reader, w: HWND, kind: UIA_CONTROLTYPE_ID) -> Vec<String> {
     r.all(w).iter().filter(|e| unsafe { e.CurrentControlType() }.ok() == Some(kind)).map(|e| unsafe { e.CurrentName() }.unwrap().to_string()).collect()
 }
@@ -516,6 +517,30 @@ fn a_long_job_shows_its_progress_and_the_exit_asks() {
     r.get(notice, UIA_TextControlTypeId, "Convert to JPG, 0 of 1");
     press(&r, exit(), "Stop and exit");
     assert!(wait("the end", || g.process.try_wait().unwrap()).success());
+}
+
+#[test]
+fn a_job_that_had_to_wait_shows_its_progress_when_it_runs() {
+    if !hidden("a_job_that_had_to_wait_shows_its_progress_when_it_runs") { return; }
+    unsafe { std::env::set_var("GDRA_WORKER_TEST", "1") }; // this process runs one test
+    let pick = folder("queue").join("hang.png");
+    let g = Gdra::start("queue", "wheel_season=0\npage=activity\n", &["--pick", pick.to_str().unwrap()]);
+    picture(&g, "hang.png");
+    let (main, r) = (g.window(), Reader::new());
+    let start = || { post(g.hidden(), WM_INPUT, SHORTCUT, 0); click(wheel(), 200, 80); no_wheel(); };
+    start();
+    let notice = wait("the notice", || other(main));
+    r.get(notice, UIA_TextControlTypeId, "Convert to JPG, 0 of 1");
+    start();
+    r.get(notice, UIA_TextControlTypeId, "Waiting, 1 file");
+    assert!(names(&r, notice, UIA_ProgressBarControlTypeId).is_empty(), "nothing is done yet");
+    press(&r, main, "Cancel"); // the first in the list is the one that runs
+    r.get(notice, UIA_TextControlTypeId, "Convert to JPG, cancelled");
+    r.get(notice, UIA_TextControlTypeId, "Convert to JPG, 0 of 1");
+    assert_eq!(names(&r, notice, UIA_ProgressBarControlTypeId).len(), 1);
+    press(&r, notice, "Cancel");
+    gone(notice);
+    r.get(wait("its result", || other(main)), UIA_TextControlTypeId, "Convert to JPG, cancelled");
 }
 
 /// A picture that gets smaller with less quality.

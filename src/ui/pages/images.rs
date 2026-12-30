@@ -1,6 +1,6 @@
 //! Images: the list of files with a preview above it, the options beside it, and the bar that starts the job.
 use crate::{app::{App, Choose, Command, images::{Ended, Images, Row, State as RowState}, preview::Request}, domain::{conversion::{Compression, OutputFormat}, preset::Preset},
-    ui::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, notice::{INFO, RUNS, name, part, reason}, text::{Align, Overflow, Style}, widgets::*}};
+    ui::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, notice::{INFO, RUNS, WAITS, name, part, reason}, text::{Align, Overflow, Style}, widgets::*}};
 use crate::ipc::Verdict;
 use std::path::Path;
 
@@ -10,7 +10,6 @@ pub const FOLDER: char = '\u{E8B7}';
 const BIN: char = '\u{E74D}';
 const SAVE: char = '\u{E74E}';
 pub const SHIELD: char = '\u{EA18}';
-const WAITS: char = '\u{E823}';
 
 const ID: Id = Id::new("images");
 const LIST: Id = Id::new("images-list");

@@ -67,7 +67,12 @@ const UNDO: char = '\u{E7A7}';
 pub const INFO: char = '\u{E946}';
 pub const RUNS: char = '\u{E895}';
 pub const SHOW: Text = ("Show", "Hiện tệp");
-pub const NEEDS_FFMPEG: Text = ("Waiting for FFmpeg", "Đang chờ FFmpeg");
+pub const WAITS: char = '\u{E823}';
+/// What a job waits for: FFmpeg, or the jobs before it.
+pub fn waits(j: &Job, l: Lang) -> String {
+    if j.needs_ffmpeg { l.tr("Waiting for FFmpeg", "Đang chờ FFmpeg").into() } else { format!("{}, {}", l.tr("Waiting", "Đang chờ"), count(j.total, l)) }
+}
+const CANCEL: Text = ("Cancel", "Hủy");
 const DETAILS: Text = ("Details", "Chi tiết");
 
 #[derive(Default, Debug, PartialEq)]
@@ -113,9 +118,10 @@ fn of_job(j: &Job, l: Lang) -> Content {
     if !j.status.active() && j.undo_open(Duration::MAX) { buttons.push((("Undo", "Hoàn tác"), Act::Undo(j.id))); }
     if let Some(first) = good.first().filter(|_| !j.status.active()) { buttons.push((SHOW, Act::Reveal((*first).clone()))); }
     match j.status {
-        Status::Queued | Status::Running => Content {
-            icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: if j.needs_ffmpeg { l.pick(NEEDS_FFMPEG).into() } else { j.current.as_deref().map(name).unwrap_or_default() }, done: Some(j.progress()),
-            buttons: vec![(("Cancel", "Hủy"), Act::Cancel(j.id))],
+        Status::Queued => Content { icon: WAITS, title, detail: waits(j, l), done: None, buttons: vec![(CANCEL, Act::Cancel(j.id))] },
+        Status::Running => Content {
+            icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: j.current.as_deref().map(name).unwrap_or_default(), done: Some(j.progress()),
+            buttons: vec![(CANCEL, Act::Cancel(j.id))],
         },
         Status::Succeeded => {
             let title = match image {
@@ -204,6 +210,15 @@ mod tests {
         j.current = Some(r"D:\DSC_0419.png".into());
         assert_eq!(both(&j), [is("Convert to WebP, 3 of 12", "DSC_0419.png", &["Cancel"]), is("Chuyển sang WebP, 3/12", "DSC_0419.png", &["Hủy"])]);
         assert_eq!(of_job(&j, Lang::En).done, Some(0.25));
+    }
+
+    #[test]
+    fn a_job_that_waits_says_so() {
+        let mut j = job(Op::Convert(OutputFormat::WebP), Status::Queued, 12, &[]);
+        assert_eq!(both(&j), [is("Convert to WebP", "Waiting, 12 files", &["Cancel"]), is("Chuyển sang WebP", "Đang chờ, 12 tệp", &["Hủy"])]);
+        assert_eq!(of_job(&j, Lang::En).done, None);
+        j.needs_ffmpeg = true;
+        assert_eq!(both(&j)[0].1, "Waiting for FFmpeg");
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub fn work() {
     for f in answers { f(); }
     for news in window::app(App::poll).unwrap_or_default() {
         match news {
+            News::Began(id) => started(id),
             News::Ended(id) => { stop_timer(JOBS + id as usize); say(Notice::Job(id)); }
             News::Undone(u) => say(Notice::Undone(u)),
         }
@@ -252,7 +253,7 @@ fn start_job(d: &Descriptor, files: FileContext, to: Option<PathBuf>) {
     }
 }
 
-/// The job gets a notice when it takes longer.
+/// The job gets a notice when it takes longer, and one more when it had to wait and still runs then.
 fn started(id: u64) { start_timer(JOBS + id as usize, QUICK); }
 
 /// Runs the failed files of a job as a new one. Another thread looks what they are now.

@@ -11,7 +11,6 @@ fn picked(test: &str, names: &[&str]) -> (PathBuf, Vec<String>) {
 }
 fn strs(list: &[String]) -> Vec<&str> { list.iter().map(String::as_str).collect() }
 fn is_on(r: &Reader, w: HWND, name: &str) -> bool { unsafe { toggle(&r.get(w, UIA_ButtonControlTypeId, name)).CurrentToggleState().unwrap() == ToggleState_On } }
-fn gone(w: HWND) { wait("it to close", || (!unsafe { IsWindow(Some(w)) }.as_bool()).then_some(())); }
 
 #[test]
 fn a_module_that_is_off_says_so_and_stays_off() {
