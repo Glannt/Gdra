@@ -1,7 +1,7 @@
-use crate::domain::capability::is_svg;
+use crate::{domain::capability::is_svg, files::view::view};
 use anyhow::{Context, Result};
 use image::{metadata::Orientation, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
-use std::{io::Read, path::Path};
+use std::{io::Cursor, path::Path};
 
 fn has_ext(path: &Path, ext: &str) -> bool { path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) }
 
@@ -35,9 +35,7 @@ pub fn decode_bytes(path: &Path, bytes: &[u8]) -> Result<DynamicImage> {
         }
         None => {}
     }
-    let mut reader = ImageReader::new(std::io::Cursor::new(bytes));
-    if let Ok(f) = ImageFormat::from_path(path) { reader.set_format(f); } // for formats without a signature (TGA)
-    let mut decoder = reader.with_guessed_format()?.into_decoder().with_context(|| format!("Cannot decode {}", path.display()))?;
+    let mut decoder = reader(path, bytes)?.into_decoder().with_context(|| format!("Cannot decode {}", path.display()))?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).with_context(|| format!("Cannot decode {}", path.display()))?;
     image.apply_orientation(orientation);
@@ -46,22 +44,22 @@ pub fn decode_bytes(path: &Path, bytes: &[u8]) -> Result<DynamicImage> {
 
 /// Size of the decoded image (after EXIF orientation), read where the format allows without decoding, and the bytes one
 /// decoded RGBA pixel takes: 4, or 8 and more for deep colours.
-pub fn header(path: &Path) -> Result<(u32, u32, u32)> {
-    let mut head = Vec::new();
-    std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head)).with_context(|| format!("Cannot open {}", path.display()))?;
-    if has_ext(path, "svg") || is_svg(&head) { let s = svg_size(&svg_tree(path, &read(path)?)?); return Ok((s.0 as u32, s.1 as u32, 4)); }
-    match special(path, &head) {
+pub fn header(path: &Path) -> Result<(u32, u32, u32)> { view(path, |bytes| header_of(path, bytes)).with_context(|| format!("Cannot open {}", path.display()))? }
+
+fn header_of(path: &Path, bytes: &[u8]) -> Result<(u32, u32, u32)> {
+    if has_ext(path, "svg") || is_svg(bytes) { let s = svg_size(&svg_tree(path, bytes)?); return Ok((s.0 as u32, s.1 as u32, 4)); }
+    match special(path, bytes) {
         Some(ImageFormat::Avif) => {
-            let info = av1oxide::avif::parse_info(&read(path)?).map_err(|e| anyhow::anyhow!("Cannot read AVIF header: {e:?}"))?;
+            let info = av1oxide::avif::parse_info(bytes).map_err(|e| anyhow::anyhow!("Cannot read AVIF header: {e:?}"))?;
             return Ok((info.width, info.height, 4));
         }
         Some(_) => {
-            let f = webp::BitstreamFeatures::new(&head).with_context(|| format!("Cannot read dimensions for {}", path.display()))?;
+            let f = webp::BitstreamFeatures::new(bytes).with_context(|| format!("Cannot read dimensions for {}", path.display()))?;
             return Ok((f.width(), f.height(), 4));
         }
         None => {}
     }
-    let mut decoder = reader(path)?.into_decoder().with_context(|| format!("Cannot read dimensions for {}", path.display()))?;
+    let mut decoder = reader(path, bytes)?.into_decoder().with_context(|| format!("Cannot read dimensions for {}", path.display()))?;
     let (w, h) = decoder.dimensions();
     let color = decoder.color_type();
     let pixel = 4 * color.bytes_per_pixel() as u32 / color.channel_count() as u32;
@@ -102,8 +100,14 @@ fn svg(path: &Path, data: &[u8]) -> Result<DynamicImage> {
     image::RgbaImage::from_raw(w as u32, h as u32, px).map(DynamicImage::ImageRgba8).context("Bad SVG pixel buffer")
 }
 
-fn reader(path: &Path) -> Result<ImageReader<std::io::BufReader<std::fs::File>>> {
-    ImageReader::open(path).with_context(|| format!("Cannot open {}", path.display()))?.with_guessed_format().context("Cannot detect image format")
+/// The EXIF block as it is in the file.
+pub fn exif(path: &Path) -> Option<Vec<u8>> { view(path, |bytes| reader(path, bytes).ok()?.into_decoder().ok()?.exif_metadata().ok().flatten()).ok()? }
+
+/// Always from bytes: every decoder is in the exe once for each kind of source.
+fn reader<'a>(path: &Path, bytes: &'a [u8]) -> Result<ImageReader<Cursor<&'a [u8]>>> {
+    let mut r = ImageReader::new(Cursor::new(bytes));
+    if let Ok(f) = ImageFormat::from_path(path) { r.set_format(f); } // for formats without a signature (TGA)
+    r.with_guessed_format().context("Cannot detect image format")
 }
 
 #[cfg(test)]

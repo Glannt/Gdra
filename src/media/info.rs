@@ -1,7 +1,7 @@
 //! File information (SPEC S11): file-system facts and, for images, size and the main EXIF fields.
 //! File-system timestamps and embedded metadata are kept in separate sections, as the SPEC asks.
 use super::{ffmpeg, probe::{Stream, StreamKind}};
-use crate::{domain::{capability::detect, context::FileKind}, win::system::local};
+use crate::{domain::{capability::detect, context::FileKind}, engine::decoder, win::system::local};
 use std::{path::Path, sync::atomic::AtomicBool};
 
 /// (section, field, value). Sections: "General", "File system", "Image", "Embedded metadata".
@@ -22,8 +22,8 @@ pub fn read(path: &Path) -> Vec<Field> {
         out.push(("File system", "Read-only", if m.permissions().readonly() { "Yes" } else { "No" }.into()));
     }
     if detect(path) == FileKind::Image {
-        if let Ok((w, h, _)) = crate::engine::decoder::header(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
-        match exif(path) {
+        if let Ok((w, h, _)) = decoder::header(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
+        match decoder::exif(path) {
             Some(raw) => {
                 let e = parse_exif(&raw);
                 for (k, v) in [("Camera make", e.make), ("Camera model", e.model), ("Taken", e.taken), ("Author", e.artist)] {
@@ -140,12 +140,6 @@ fn stream_line(s: &Stream) -> String {
     if let Some(b) = s.bit_rate { parts.push(kbps(b)); }
     if let Some(l) = s.language.as_deref().filter(|l| *l != "und") { parts.push(language(l).into()); }
     parts.join(" · ")
-}
-
-fn exif(path: &Path) -> Option<Vec<u8>> {
-    use image::ImageDecoder;
-    let mut d = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
-    d.exif_metadata().ok().flatten()
 }
 
 /// On the clock of this PC.

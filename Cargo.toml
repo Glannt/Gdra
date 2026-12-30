@@ -33,36 +33,44 @@ lto = "fat" # 1 MB less than "thin", for a build of 6 minutes instead of 2
 codegen-units = 1
 strip = true
 
-# Never in a loop over pixels: reading SVG and fonts, screen readers, archives. Small instead of fast keeps the exe under 18 MB.
+# Never in a loop over pixels: reading SVG and fonts, screen readers, archives. The smallest code instead of the fastest
+# keeps the exe under 18 MB.
 [profile.release.package.accesskit]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.accesskit_consumer]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.accesskit_windows]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.usvg]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.fontdb]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.harfrust]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.read-fonts]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.skrifa]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.roxmltree]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.zip]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.kurbo]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.svgtypes]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.simplecss]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.moxcms]
-opt-level = "s"
+opt-level = "z"
 [profile.release.package.pxfm]
+opt-level = "z"
+[profile.release.package.unicode-bidi]
+opt-level = "z"
+[profile.release.package.imagesize]
+opt-level = "z"
+# Only for WebP pictures inside an SVG; libwebp decodes the others.
+[profile.release.package.image-webp]
 opt-level = "s"
 
 # Every pixel of the windows goes through these; without optimisation one paint takes 0.3 s in debug builds.
