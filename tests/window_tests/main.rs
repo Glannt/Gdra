@@ -11,6 +11,7 @@ use windows::{Win32::{Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, REC
 
 mod explorer_menu;
 mod measure;
+mod states;
 
 const DESKTOP: &str = "GdraTests";
 
@@ -210,6 +211,8 @@ fn the_first_start_after_v041_takes_its_settings_and_history() {
     assert!(unsafe { IsZoomed(w) }.as_bool());
     open_page(&r, w, "Hoạt động");
     r.get(w, UIA_TextControlTypeId, "Ảnh xám");
+    let buttons = names(&r, w, UIA_ButtonControlTypeId);
+    assert!(buttons.iter().any(|b| b == "Hiện tệp") && buttons.iter().all(|b| b != "Hoàn tác"), "no undo for a job of an earlier run: {buttons:?}");
     g.wait_saved("page=activity");
     g.again();
     g.hidden();
@@ -474,6 +477,7 @@ fn a_failed_job_is_retried_and_the_history_cleared() {
     press(&r, w, "Retry 1 failed");
     r.get(w, UIA_ButtonControlTypeId, "Undo");
     assert!(pick.with_extension("jpg").exists());
+    assert!(other(w).is_none(), "no notice when the user wants none");
     assert_eq!(names(&r, w, UIA_TextControlTypeId).iter().filter(|n| *n == "Convert to JPG").count(), 2);
 
     let clear = || { press(&r, w, "Clear history…"); wait("the question", || other(w)) };
@@ -683,7 +687,12 @@ fn a_hidden_window_gets_a_notice_and_then_the_question() {
     r.get(notice, UIA_TextControlTypeId, "slow.evil.png");
     assert!(unsafe { GetWindowLongW(notice, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0 && !evil.exists());
     press(&r, notice, "Review");
-    r.get(window_with(&r, "They show signs of malware. They are locked away and cannot run."), UIA_ButtonControlTypeId, "Keep in quarantine");
+    let question = window_with(&r, "They show signs of malware. They are locked away and cannot run.");
+    r.get(question, UIA_ButtonControlTypeId, "Keep in quarantine");
+    // Esc is the same as Keep.
+    post(question, WM_KEYDOWN, 0x1B, 0);
+    wait("the answer", || (!unsafe { IsWindow(Some(question)) }.as_bool()).then_some(()));
+    assert!(!evil.exists() && std::fs::read_dir(g.dir.join("quarantine")).unwrap().count() == 2, "the file and its record");
 }
 
 // ---- file info, editor, FFmpeg, guide

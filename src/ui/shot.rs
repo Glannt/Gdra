@@ -359,6 +359,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Someone who hears the window needs a name for each control, and someone without a mouse needs a way to each.
+    #[test]
+    fn every_control_has_a_name_and_is_reached_by_keys() {
+        use crate::ui::core::{Key, Role};
+        let (dir, text) = (std::env::temp_dir().join(format!("gdra-keys-{}", std::process::id())), TextEngine::new().unwrap());
+        for name in ["files", "general", "wheel", "activity-jobs", "images", "images-files", "images-run", "images-done", "images-options", "scan", "scan-none", "audio", "audio-down", "audio-own", "menu",
+            "notice-runs", "notice-done", "dialog-move", "dialog-shortcut", "dialog-preset", "dialog-quarantine", "dialog-ffmpeg", "dialog-guide", "info-list", "editor-one", "editor-many"] {
+            let (mut view, size) = scene(name, &dir);
+            let (env, size, mut state) = (Env { text: &text, theme: &theme::DARK, lang: Lang::En, scale: 1.0 }, (size.0, 1600.0), UiState::default());
+            state.handle(env, size, Event::None, &mut view);
+            let (mut controls, mut reached) = (state.nodes().to_vec(), std::collections::HashSet::new());
+            for _ in 0..controls.len() {
+                state.handle(env, size, Event::Key(Key::Tab), &mut view);
+                let Some(id) = state.focused() else { break };
+                if !reached.insert(id) { break; }
+                state.handle(env, size, Event::Edited(id, false), &mut view); // Tab opens the box of a field
+            }
+            controls.extend_from_slice(state.nodes()); // a row shows its buttons only with the focus
+            for n in controls.iter().filter(|n| n.role.takes_focus()) {
+                assert!(!n.name.trim().is_empty(), "a {:?} without a name at {:?} in {name}", n.role, n.rect);
+                // Tab goes to one of a group, and the arrow keys to the others.
+                if n.enabled && !matches!(n.role, Role::Radio | Role::Tab) { assert!(reached.contains(&n.id), "{:?} \"{}\" in {name}", n.role, n.name); }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Draws the gallery whole, and in bands put together.
     fn draw_both(lang: Lang, theme: &Theme, scale: f32) -> (TextEngine, Vec<u8>, Vec<u8>) {
         let text = TextEngine::new().unwrap();

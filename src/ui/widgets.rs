@@ -668,6 +668,17 @@ mod tests {
     }
 
     #[test]
+    fn the_divider_of_two_pictures_follows_the_pointer_and_the_keys() {
+        let pixels = Pixels::new(4, 4, vec![0; 64]).unwrap();
+        let (mut split, mut seen) = (0.5, vec![0.5]);
+        play(&[Event::Down(at(150.0, 50.0)), Event::Move(at(40.0, 250.0)), Event::Move(at(-30.0, 50.0)), Event::Up(at(100.0, 50.0)), Event::Move(at(180.0, 50.0)), Event::Key(Key::Right)], &mut |ui| {
+            split = compare(ui, Id::new("c"), Rect::new(0.0, 0.0, 200.0, 100.0), (&pixels, ""), Some((&pixels, "")), split);
+            if seen.last() != Some(&split) { seen.push(split); }
+        });
+        assert_eq!(seen, [0.5, 0.75, 0.2, 0.0, 0.02], "neither the release nor a pointer without a button moves it");
+    }
+
+    #[test]
     fn a_list_of_ten_thousand_makes_only_what_shows() {
         let mut selected = None;
         let mut opened = None;

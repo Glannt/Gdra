@@ -109,7 +109,7 @@ fn measure_menu() {
     g.process = start_as_com(exe, &g.dir);
     println!("start until it answers COM: {:.0} ms, then click to worker: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0, click(&g));
 }
-fn has_child(owner: u32) -> bool {
+pub fn has_child(owner: u32) -> bool {
     unsafe {
         let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
         let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };

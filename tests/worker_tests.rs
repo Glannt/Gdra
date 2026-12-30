@@ -190,6 +190,20 @@ fn stop_ends_all_jobs() {
 }
 
 #[test]
+fn clearing_the_history_keeps_what_still_runs_or_waits() {
+    let d = dir("clear");
+    let inputs = pictures(&d, &["a.png", "hang.png"]);
+    let mut j = jobs(&d);
+    let done = run(&mut j, op(Op::Grayscale), &inputs[..1]);
+    let made = wait(&mut j, done).items[0].output.clone().unwrap();
+    let left = [&inputs[1..], &inputs[..1]].map(|f| j.submit(op(Op::Convert(OutputFormat::Jpeg)), FileContext::new(f.to_vec())).unwrap());
+    j.clear();
+    assert_eq!(j.list.iter().map(|j| (j.id, j.status)).collect::<Vec<_>>(), [(left[0], Status::Running), (left[1], Status::Queued)]);
+    assert!(made.exists() && j.history.entries().is_empty() && std::fs::read(d.root.join("jobs.tsv")).unwrap().is_empty());
+    j.stop();
+}
+
+#[test]
 fn a_dangerous_image_is_blocked_and_stays_where_it_is() {
     let d = dir("evil");
     // Harmless marker payload: a PNG with a ZIP appended (polyglot).
@@ -261,6 +275,33 @@ fn added_images_are_scanned_before_they_can_be_converted() {
     assert_eq!(of(&app, "evil.png"), Some((State::Waiting, None)));
     app.scan_images();
     wait_for(&mut app, "the second scan", |a| a.scanning().is_none() && a.scan.entries.len() == 1);
+}
+
+/// The quarantine folder and the blocklist as v0.4.1 left them in the data folder.
+#[test]
+fn the_quarantine_and_the_blocklist_of_v041_are_used() {
+    let (d, data) = (dir("old-scan"), dir("old-scan-data"));
+    let listed = picture(&d.join("listed.png"), 7);
+    let sum = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(std::fs::read(&listed).unwrap()));
+    std::fs::write(data.join("blocklist.txt"), format!("# mine\r\n{sum}\r\n")).unwrap();
+    let store = data.join("quarantine");
+    std::fs::create_dir_all(&store).unwrap();
+    let old = d.join("Ảnh cũ.png");
+    std::fs::write(store.join("0123456789abcdef-1766000000.quarantined"), b"PIXELFORGE-TEST").unwrap();
+    std::fs::write(store.join("0123456789abcdef-1766000000.txt"), format!("{}\n1766000000\n0123456789abcdef\nFile hash is on the blocklist\tHash của file nằm trong danh sách chặn\t0123\n", old.display())).unwrap();
+
+    let mut app = App::open(&data, gdra(), Arc::new(|| {}));
+    app.scan.show();
+    wait_for(&mut app, "the old entry", |a| a.scan.entries.len() == 1);
+    let e = app.scan.entries[0].clone();
+    assert_eq!((&e.original, e.when, e.reasons[0].0.as_str(), e.reasons[0].2.as_str()), (&old, 1_766_000_000, "File hash is on the blocklist", "0123"));
+    app.scan.take_out(&e.stored, false);
+    wait_for(&mut app, "the restored file", |a| a.scan.entries.is_empty());
+    assert_eq!(std::fs::read(&old).unwrap(), b"PIXELFORGE-TEST");
+
+    app.add_images(vec![listed.clone()]);
+    wait_for(&mut app, "the scan", |a| a.scan.news().len() == 1);
+    assert!(!listed.exists() && app.images.rows.is_empty());
 }
 
 #[test]
