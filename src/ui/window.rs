@@ -566,7 +566,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) ->
                     let gone: Vec<Win> = h.windows.extract_if(.., |w| w.hwnd == hwnd).collect();
                     (gone, if h.windows.is_empty() { h.text.take() } else { None })
                 });
+                let last = gone.as_ref().is_some_and(|g| g.1.is_some());
                 drop(gone);
+                if last { system::free_heaps(); }
                 return DefWindowProcW(hwnd, m, w, l);
             }
             _ => return DefWindowProcW(hwnd, m, w, l),

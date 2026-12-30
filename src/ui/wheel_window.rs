@@ -62,6 +62,8 @@ pub fn close() {
     o.accept = None;
     // SAFETY: made by `open` on this thread.
     unsafe { let _ = DestroyWindow(o.hwnd); }
+    drop(o);
+    system::free_heaps();
 }
 
 /// The wheel key again.

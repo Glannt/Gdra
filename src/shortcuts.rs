@@ -63,6 +63,8 @@ pub fn stop() {
 pub fn work() {
     let answers = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner()));
     for f in answers { f(); }
+    let looks_at_many = || window::app(|a| a.images.is_adding() || a.scan.is_running());
+    let before = looks_at_many();
     for news in window::app(App::poll).unwrap_or_default() {
         match news {
             News::Began(id) => started(id),
@@ -70,6 +72,7 @@ pub fn work() {
             News::Undone(u) => say(Notice::Undone(u)),
         }
     }
+    if before == Some(true) && looks_at_many() == Some(false) { system::free_heaps(); }
     tell_of_quarantine();
     if window::app(|a| a.needs_ffmpeg() && !a.ffmpeg.is_getting()) == Some(true) && window::find(Prompt::KEY).is_none() { let _ = window::open(Prompt::spec(), Box::new(Prompt::default())); }
     window::update_all();

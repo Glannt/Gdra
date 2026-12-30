@@ -244,6 +244,7 @@ impl TextEngine {
 
 fn utf16(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 
+/// One of our own: what the shared one has learned about fonts stays until the process ends.
 fn factory() -> Result<IDWriteFactory2> {
     type Create = unsafe extern "system" fn(DWRITE_FACTORY_TYPE, *const GUID, *mut *mut c_void) -> HRESULT;
     // SAFETY: `Create` is the documented signature of DWriteCreateFactory, and `p` receives an owned interface pointer.
@@ -251,7 +252,7 @@ fn factory() -> Result<IDWriteFactory2> {
         let dll = LoadLibraryExW(w!("dwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let create = GetProcAddress(dll, s!("DWriteCreateFactory")).ok_or_else(Error::from_thread)?;
         let mut p = std::ptr::null_mut();
-        std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(create)(DWRITE_FACTORY_TYPE_SHARED, &IDWriteFactory2::IID, &mut p).ok()?;
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(create)(DWRITE_FACTORY_TYPE_ISOLATED, &IDWriteFactory2::IID, &mut p).ok()?;
         Ok(IDWriteFactory2::from_raw(p))
     }
 }

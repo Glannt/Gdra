@@ -5,7 +5,7 @@ use windows::{Wdk::System::SystemServices::RtlGetVersion, Win32::{
     Foundation::{ERROR_SUCCESS, FILETIME, LPARAM, RECT, SYSTEMTIME},
     Globalization::{GEO_LATITUDE, GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, GetSysColor, HDC, HMONITOR, MONITORINFO, SYS_COLOR_INDEX},
-    System::{Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW}, SystemInformation::{GetLocalTime, OSVERSIONINFOW}, Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}},
+    System::{Memory::{HeapOptimizeResources, HeapSetInformation}, Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW}, SystemInformation::{GetLocalTime, OSVERSIONINFOW}, Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime}},
     UI::{Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW}, HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, WindowsAndMessaging::{MONITORINFOF_PRIMARY, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW}},
 }, core::{BOOL, PCWSTR, PWSTR, w}};
 
@@ -15,6 +15,14 @@ pub fn build() -> u32 {
     // SAFETY: `v` says its own size.
     unsafe { let _ = RtlGetVersion(&mut v); }
     v.dwBuildNumber
+}
+
+/// Gives Windows the memory that the heaps of this process keep for later. They keep a lot after many blocks of one size
+/// came and went, such as ten thousand paths or the texts of a window. Takes less than a millisecond.
+pub fn free_heaps() {
+    let how = [1_u32, 0]; // HEAP_OPTIMIZE_RESOURCES_INFORMATION: its version, no flags
+    // SAFETY: `how` is as long as said; without a heap it is for all.
+    unsafe { let _ = HeapSetInformation(None, HeapOptimizeResources, Some(how.as_ptr().cast()), size_of_val(&how)); }
 }
 
 // ---- appearance
