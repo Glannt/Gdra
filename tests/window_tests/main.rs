@@ -332,7 +332,10 @@ fn click(w: HWND, x: i32, y: i32) {
     let at = |v: i32| (v * (r.right - r.left) / 400) as isize;
     post(w, WM_LBUTTONUP, 0, at(y) << 16 | at(x));
 }
-fn press(r: &Reader, w: HWND, name: &str) { unsafe { pattern::<IUIAutomationInvokePattern>(&r.get(w, UIA_ButtonControlTypeId, name), UIA_InvokePatternId).Invoke().unwrap() } }
+/// Waits until the button can be pressed: "Convert" cannot while an image is scanned.
+fn press(r: &Reader, w: HWND, name: &str) {
+    wait(name, || unsafe { r.get(w, UIA_ButtonControlTypeId, name).GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok()?.Invoke().ok() });
+}
 fn picture(g: &Gdra, name: &str) -> PathBuf {
     let p = g.dir.join(name);
     image::RgbImage::from_pixel(32, 24, image::Rgb([200, 40, 40])).save(&p).unwrap();
