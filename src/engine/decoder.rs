@@ -101,7 +101,7 @@ fn svg(path: &Path, data: &[u8]) -> Result<DynamicImage> {
 }
 
 /// The EXIF block as it is in the file.
-pub fn exif(path: &Path) -> Option<Vec<u8>> { view(path, |bytes| reader(path, bytes).ok()?.into_decoder().ok()?.exif_metadata().ok().flatten()).ok()? }
+pub fn exif(path: &Path) -> Option<Vec<u8>> { view(path, |bytes| anyhow::Ok(reader(path, bytes)?.into_decoder()?.exif_metadata()?)).ok()?.ok()? }
 
 /// Always from bytes: every decoder is in the exe once for each kind of source.
 fn reader<'a>(path: &Path, bytes: &'a [u8]) -> Result<ImageReader<Cursor<&'a [u8]>>> {
