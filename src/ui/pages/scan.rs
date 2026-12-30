@@ -1,6 +1,6 @@
 //! Image scan: when images are scanned and by what, the result for the list, and the quarantine.
 use super::flag_row;
-use crate::{app::{App, Choose, Command, scan::Trouble}, ipc::Verdict, security::{NO_EVIDENCE, UNREAD, quarantine::Entry}, ui::{canvas::Rect, core::{Id, Ui}, i18n::Lang, notice::{name, part, reason, tep}, widgets::*}};
+use crate::{app::{App, Choose, Command, scan::Trouble}, ipc::Verdict, security::{EVIDENCE, NAMED, NO_EVIDENCE, UNREAD, quarantine::Entry}, ui::{canvas::Rect, core::{Id, Ui}, i18n::Lang, notice::{name, part, reason, tep}, widgets::*}};
 
 pub use super::images::SHIELD as ICON;
 const DEEP: char = '\u{E721}';
@@ -119,7 +119,9 @@ fn about(e: &Entry, trouble: Option<&Trouble>, l: Lang) -> (String, bool) {
 pub fn why((en, vi, detail): &(String, String, String), l: Lang) -> String {
     let text = match l { Lang::En => en.clone(), Lang::Vi => tep(vi) };
     if en == UNREAD { return format!("{text}: {}", reason(detail, l)); }
-    if detail.is_empty() || NO_EVIDENCE.contains(&en.as_str()) { text } else { format!("{text}: {detail}") }
+    if detail.is_empty() || NO_EVIDENCE.contains(&en.as_str()) { return text; }
+    let words = if l == Lang::En || NAMED.contains(&en.as_str()) { &[] } else { EVIDENCE };
+    format!("{text}: {}", words.iter().fold(detail.clone(), |d, (en, vi)| d.replace(en, vi)))
 }
 
 /// A file in quarantine with its two buttons.
@@ -170,6 +172,13 @@ mod tests {
         let why = |en: &str, vi: &str, detail: &str| why(&(en.into(), vi.into(), detail.into()), Lang::Vi);
         assert_eq!(why("File could not be read", "Không đọc được file", "The process cannot access the file. (os error 32)"), "Không đọc được tệp: Đang được chương trình khác dùng");
         assert_eq!(why("The image cannot be decoded", "Không giải mã được ảnh", r"Cannot decode D:\a.png: unexpected end of file"), "Không giải mã được ảnh");
+        // Words of Gdra are translated, names and code are not.
+        for (detail, shown) in [("Png saved as .jpg", "Png lưu với đuôi .jpg"), ("ZIP / JAR / Office archive, 123 bytes", "Tệp nén ZIP / JAR / Office, 123 byte"), ("5000 bytes, 5.9 bits/byte", "5000 byte, 5.9 bit/byte"),
+            (":run.exe — Windows executable (PE)", ":run.exe — Tệp thực thi Windows (PE)"), ("zTXt expands beyond 1 MB", "zTXt bung ra hơn 1 MB"), ("1200 frames", "1200 khung hình"), ("eval(, <?php", "eval(, <?php")] {
+            assert_eq!(why("Odd", "Lạ", detail), format!("Lạ: {shown}"));
+        }
+        assert_eq!(why("Executable file extension", "Đuôi file thực thi", "PDF document.pdf.exe"), "Đuôi tệp thực thi: PDF document.pdf.exe");
+        assert_eq!(super::why(&("Odd".into(), "Lạ".into(), "123 bytes".into()), Lang::En), "Odd: 123 bytes");
         assert_eq!(about(&e, Some(&Trouble::NotDeleted("Access is denied. (os error 5)".into())), Lang::Vi).0, "Chưa xóa: Không có quyền đọc hoặc ghi ở đó");
         assert_eq!(about(&e, Some(&Trouble::NameTaken), Lang::Vi), ("Chưa khôi phục: đã có tệp trùng tên ở đó.".into(), true));
     }

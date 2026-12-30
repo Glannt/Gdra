@@ -89,6 +89,18 @@ const fn text(en: &str) -> Text {
 /// The detail of these is a message of a library or of Gdra for its developers, not evidence: only the CSV has it.
 pub const NO_EVIDENCE: &[&str] = &["Damaged or non-standard structure", "Decoding crashed or broke the sandbox limits", "The decoder failed unexpectedly", "The image cannot be decoded", Reason::NotScanned.key()];
 
+/// The evidence of these is the name of the file.
+pub const NAMED: &[&str] = &["File name hides its real extension (Unicode direction override)", "Invisible characters in the file name", "Executable file extension", "Executable extension inside the file name", "Reserved Windows device name"];
+
+/// The words in all other evidence that are not names, numbers or code. What is missing here reads the same in both languages.
+pub const EVIDENCE: &[Text] = &[
+    (" bytes", " byte"), (" bits/byte", " bit/byte"), (" frames", " khung hình"), (" saved as ", " lưu với đuôi "), (" expands beyond ", " bung ra hơn "),
+    ("ZIP / JAR / Office archive", "Tệp nén ZIP / JAR / Office"), ("RAR archive", "Tệp nén RAR"), ("7-Zip archive", "Tệp nén 7-Zip"), ("Windows cabinet (CAB)", "Tệp nén Windows (CAB)"),
+    ("PDF document", "Tài liệu PDF"), ("RTF document", "Tài liệu RTF"), ("Office / MSI document (OLE)", "Tài liệu Office / MSI (OLE)"), ("XML / SVG document", "Tài liệu XML / SVG"),
+    ("Windows executable (PE)", "Tệp thực thi Windows (PE)"), ("Linux executable (ELF)", "Tệp thực thi Linux (ELF)"), ("Windows shortcut (LNK)", "Lối tắt Windows (LNK)"),
+    ("PHP script", "Script PHP"), ("Unix shell script", "Script shell Unix"), ("SVG with possible script", "SVG có thể chứa script"), ("HTML page", "Trang HTML"), ("HTML application (HTA)", "Ứng dụng HTML (HTA)"),
+];
+
 /// The detail is an `io::Error`.
 pub const UNREAD: &str = "File could not be read";
 

@@ -2,6 +2,7 @@
 use super::transfer::split_name;
 use crate::domain::{context::Item, output::Temp, reason::Reason};
 use std::{collections::HashSet, io::{self, ErrorKind}, path::{Path, PathBuf}};
+use zip::result::ZipError;
 
 /// All items into one .zip next to the first item (Aggregate, ordered as selected).
 pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
@@ -59,7 +60,10 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     if zip.len() > EXTRACT_MAX_ENTRIES { return Err(Reason::ZipTooManyEntries.key().into()); }
     let mut written = 0u64;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let mut entry = zip.by_index(i).map_err(|e| match e {
+            ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => Reason::ZipPassword.key().into(),
+            e => e.to_string(),
+        })?;
         let name = entry.name().unwrap_or_default().into_owned();
         // Zip-slip: names with "..", drive letters or absolute paths are refused, not cleaned up.
         let Some(rel) = entry.enclosed_name() else { return Err(Reason::UnsafeZip.text(&name)); };

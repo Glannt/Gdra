@@ -408,6 +408,11 @@ fn a_cause_that_the_user_can_remove_is_named() {
         z.finish().unwrap();
         d.join(name)
     };
+    let secret = zip("secret.zip", &["a.txt"]);
+    let mut bytes = std::fs::read(&secret).unwrap();
+    // The flag for "encrypted", in the header of the entry and in the list at the end.
+    for (header, flags) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] { let at = bytes.windows(4).position(|w| w == header).unwrap(); bytes[at + flags] |= 1; }
+    std::fs::write(&secret, bytes).unwrap();
     let (twice, under) = (zip("twice.zip", &["A.txt", "a.txt"]), zip("under.zip", &["a", "a/b.txt"]));
     std::fs::create_dir(d.join("other")).unwrap();
     let other = picture(&d.join("other/a.png"), 0);
@@ -417,6 +422,7 @@ fn a_cause_that_the_user_can_remove_is_named() {
         (beside, &files[..1], "A file has the name of the output folder", "Có tệp trùng tên với thư mục kết quả"),
         (op(Op::Grayscale), &files[1..], "The name or path of the result is too long", "Tên hoặc đường dẫn kết quả quá dài"),
         (op(Op::Convert(OutputFormat::WebP)), &[wide], "Image too large for the format: WebP ≤ 16383 px", "Ảnh quá lớn so với định dạng: WebP ≤ 16383 px"),
+        (op(Op::Extract), &[secret], "The zip needs a password", "Tệp zip cần mật khẩu"),
         (op(Op::Extract), &[twice], "The same name twice in the zip: a.txt", "Tệp zip có hai mục trùng tên: a.txt"),
         (op(Op::Extract), &[under], "The same name twice in the zip: a/b.txt", "Tệp zip có hai mục trùng tên: a/b.txt"),
         (op(Op::Zip), &[files[0].clone(), other], "The same name twice in the zip: a.png", "Tệp zip có hai mục trùng tên: a.png"),

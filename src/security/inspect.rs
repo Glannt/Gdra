@@ -447,3 +447,15 @@ fn event_handler(t: &[u8]) -> Option<String> {
         (t.get(eq) == Some(&b'=')).then(|| String::from_utf8_lossy(&t[i..name_end]).into_owned())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_hidden_file_has_a_vietnamese_name() {
+        for what in EMBEDDED.iter().map(|e| e.1).chain(EMBEDDED_TEXT.iter().map(|e| e.1)) {
+            assert!(super::super::EVIDENCE.iter().any(|t| t.0 == what) || ["Java class / Mach-O", "HTML / JavaScript"].contains(&what), "{what}");
+        }
+    }
+}
