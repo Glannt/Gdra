@@ -284,7 +284,8 @@ fn set_menu(start: bool) {
     if !verb::is_written(&place, &keys) {
         let done = verb::write(&place, &keys);
         if !is_isolated() { verb::tell_explorer(); }
-        window::app(|a| a.menu_error = done.as_ref().err().map(|e| e.message()));
+        // As `std` writes it, with the number that `Reason::parse` knows.
+        window::app(|a| a.menu_error = done.as_ref().err().map(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF).to_string()));
         if done.is_err() && on {
             window::app(|a| a.set_flag("module.menu", false));
             SERVER.set(None);

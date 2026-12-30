@@ -31,7 +31,7 @@ fn scene(name: &str, dir: &Path) -> Scene {
     if name == "activity-jobs" { jobs(&mut app); }
     if name.starts_with("scan") { scan(&mut app, name); }
     if name.starts_with("menu-") { app.store.set("module.menu", "1"); }
-    if name == "menu-failed" { app.menu_error = Some("Access is denied.".into()); app.store.set("module.menu", "0"); }
+    if name == "menu-failed" { app.menu_error = Some("Access is denied. (os error 5)".into()); app.store.set("module.menu", "0"); }
     if name == "menu-part" { app.store.set("module.audio", "0"); app.store.set("module.wheel", "0"); }
     if let Some(what) = name.strip_prefix("audio") { ffmpeg(&mut app, what.trim_start_matches('-')); }
     let mut main = MainWindow::default();
@@ -163,7 +163,7 @@ fn jobs(app: &mut App) {
     let (memory, changed) = ("Not enough memory for this image", "File changed or missing since it was picked");
     add(1, Op::Zip, Status::Succeeded, 1, &[], 200_000);
     add(2, Op::Convert(OutputFormat::Avif), Status::Failed, 8, &[memory; 8], 86_400);
-    add(3, Op::Convert(OutputFormat::Jpeg), Status::Failed, 1, &["Blocked: a program is hidden in this image"], 3);
+    add(3, Op::Convert(OutputFormat::Jpeg), Status::Failed, 1, &["Blocked: A file is hidden inside the image"], 3);
     add(4, Op::Rotate(90), Status::Succeeded, 1, &[], 2);
     add(5, Op::Compress(70), Status::Partial, 20, &[memory, changed], 1);
     add(6, Op::Convert(OutputFormat::WebP), Status::Running, 12, &[], 0);

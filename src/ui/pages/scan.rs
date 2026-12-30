@@ -1,6 +1,6 @@
 //! Image scan: when images are scanned and by what, the result for the list, and the quarantine.
 use super::flag_row;
-use crate::{app::{App, Choose, Command, scan::Trouble}, ipc::Verdict, security::quarantine::Entry, ui::{canvas::Rect, core::{Id, Ui}, i18n::Lang, notice::{name, part}, widgets::*}};
+use crate::{app::{App, Choose, Command, scan::Trouble}, ipc::Verdict, security::{NO_EVIDENCE, UNREAD, quarantine::Entry}, ui::{canvas::Rect, core::{Id, Ui}, i18n::Lang, notice::{name, part, reason, tep}, widgets::*}};
 
 pub use super::images::SHIELD as ICON;
 const DEEP: char = '\u{E721}';
@@ -107,18 +107,19 @@ fn about(e: &Entry, trouble: Option<&Trouble>, l: Lang) -> (String, bool) {
     if let Some(t) = trouble {
         return (match t {
             Trouble::NameTaken => l.tr("Not restored: a file with this name is already there.", "Chưa khôi phục: đã có tệp trùng tên ở đó.").into(),
-            Trouble::NotRestored(why) => format!("{}: {why}", l.tr("Not restored", "Chưa khôi phục")),
-            Trouble::NotDeleted(why) => format!("{}: {why}", l.tr("Not deleted", "Chưa xóa")),
+            Trouble::NotRestored(why) => format!("{}: {}", l.tr("Not restored", "Chưa khôi phục"), reason(why, l)),
+            Trouble::NotDeleted(why) => format!("{}: {}", l.tr("Not deleted", "Chưa xóa"), reason(why, l)),
         }, true);
     }
     let folder = e.original.parent().unwrap_or(std::path::Path::new("")).display().to_string();
     (std::iter::once(folder).chain(e.reasons.iter().map(|r| why(r, l))).collect::<Vec<_>>().join("\n"), false)
 }
 
-/// A reason of the scanner. Its Vietnamese texts say "file"; the design says "tệp".
+/// A reason of the scanner with its evidence.
 pub fn why((en, vi, detail): &(String, String, String), l: Lang) -> String {
-    let text = match l { Lang::En => en.clone(), Lang::Vi => vi.replace("File", "Tệp").replace("file", "tệp") };
-    if detail.is_empty() { text } else { format!("{text}: {detail}") }
+    let text = match l { Lang::En => en.clone(), Lang::Vi => tep(vi) };
+    if en == UNREAD { return format!("{text}: {}", reason(detail, l)); }
+    if detail.is_empty() || NO_EVIDENCE.contains(&en.as_str()) { text } else { format!("{text}: {detail}") }
 }
 
 /// A file in quarantine with its two buttons.
@@ -166,6 +167,10 @@ mod tests {
         let e = Entry { original: r"D:\Downloads\a.png".into(), stored: "q".into(), when: 0, sha256: String::new(), reasons: vec![("File name is odd".into(), "Tên file lạ".into(), "a".into()), ("Odd".into(), "File lạ".into(), String::new())] };
         assert_eq!(about(&e, None, Lang::En), ("D:\\Downloads\nFile name is odd: a\nOdd".into(), false));
         assert_eq!(about(&e, None, Lang::Vi).0, "D:\\Downloads\nTên tệp lạ: a\nTệp lạ");
+        let why = |en: &str, vi: &str, detail: &str| why(&(en.into(), vi.into(), detail.into()), Lang::Vi);
+        assert_eq!(why("File could not be read", "Không đọc được file", "The process cannot access the file. (os error 32)"), "Không đọc được tệp: Đang được chương trình khác dùng");
+        assert_eq!(why("The image cannot be decoded", "Không giải mã được ảnh", r"Cannot decode D:\a.png: unexpected end of file"), "Không giải mã được ảnh");
+        assert_eq!(about(&e, Some(&Trouble::NotDeleted("Access is denied. (os error 5)".into())), Lang::Vi).0, "Chưa xóa: Không có quyền đọc hoặc ghi ở đó");
         assert_eq!(about(&e, Some(&Trouble::NameTaken), Lang::Vi), ("Chưa khôi phục: đã có tệp trùng tên ở đó.".into(), true));
     }
 }

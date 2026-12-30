@@ -119,6 +119,26 @@ fn a_suspicious_image_is_marked_explained_and_still_converted() {
     r.get(second, UIA_ButtonControlTypeId, "Show: Output");
 }
 
+/// No path, no English and no words of a library, wherever the user looks.
+#[test]
+fn a_damaged_image_says_why_in_vietnamese() {
+    if !hidden("states::a_damaged_image_says_why_in_vietnamese") { return; }
+    let dir = folder("broken");
+    photo(&dir.join("half.png"), 64, 48);
+    let whole = std::fs::read(dir.join("half.png")).unwrap();
+    std::fs::write(dir.join("half.png"), &whole[..whole.len() / 2]).unwrap();
+    let g = Gdra::start("broken", "lang=vi\nkeep_format=0\nconvert_format=webp\n", &[dir.join("half.png").to_str().unwrap()]);
+    let (r, main) = (Reader::new(), g.window());
+    let why = "Ảnh hỏng hoặc không được hỗ trợ";
+    press(&r, main, "Chuyển đổi 1 ảnh");
+    let notice = wait("the notice", || other(main));
+    assert_eq!(with_part(&r, notice, UIA_TextControlTypeId, "half.png: "), format!("half.png: {why}"));
+    assert!(with_part(&r, main, UIA_ListItemControlTypeId, "Lỗi").contains(why));
+    r.get(main, UIA_TextControlTypeId, &format!("Không xem trước được: {why}"));
+    open_page(&r, main, "Hoạt động");
+    assert_eq!(with_part(&r, main, UIA_TextControlTypeId, "half.png: "), format!("half.png: {why}"));
+}
+
 #[test]
 fn a_shortcut_is_turned_off_and_reset() {
     if !hidden("states::a_shortcut_is_turned_off_and_reset") { return; }

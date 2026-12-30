@@ -44,13 +44,14 @@ const EXTRACT_MAX_ENTRIES: usize = 100_000;
 pub fn extract(item: &Item) -> Result<PathBuf, String> {
     let dir = item.path.parent().ok_or("No parent folder")?;
     let temp = Temp::folder(dir).map_err(|e| e.to_string())?;
-    unzip_into(&item.path, temp.path())?;
+    // Without a number of Windows it is the archive that is wrong.
+    unzip_into(&item.path, temp.path()).map_err(|e| if Reason::parse(&e).0 == Reason::Internal { Reason::NotZip.text(&e) } else { e })?;
     temp.publish(dir, &split_name(item).0, "").map_err(|e| e.to_string())
 }
 
 fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| Reason::NotZip.text(&e.to_string()))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     if zip.len() > EXTRACT_MAX_ENTRIES { return Err(Reason::ZipTooManyEntries.key().into()); }
     let mut written = 0u64;
     for i in 0..zip.len() {

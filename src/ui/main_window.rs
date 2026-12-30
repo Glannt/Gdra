@@ -123,7 +123,7 @@ fn show(main: &mut MainWindow, ui: &mut Ui, app: &mut App, page: &Page, pad: f32
 fn notice(ui: &mut Ui, app: &mut App) {
     let l = ui.lang;
     if let Some(why) = &app.menu_error {
-        let text = format!("{}: {why}", l.tr("Could not add the Explorer menu", "Không thêm được menu Explorer"));
+        let text = format!("{}: {}", l.tr("Could not add the Explorer menu", "Không thêm được menu Explorer"), super::notice::reason(why, l));
         if info_bar(ui, ID.at(101), &text, "", true).is_some() { app.menu_error = None; }
         ui.space(12.0);
         return;

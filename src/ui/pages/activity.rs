@@ -273,9 +273,9 @@ mod tests {
 
     #[test]
     fn a_blocked_file_is_the_state_of_its_job() {
-        let j = job(1, WEBP, Status::Failed, 1, &[Err("Blocked: odd bytes")]);
-        assert_eq!((both(&j)[1].1.as_str(), Shown::live(&j).errors()), ("Đã chặn: odd bytes, 09:05", 0));
-        let j = job(1, WEBP, Status::Failed, 2, &[Err("Blocked: odd bytes"), Err("Blocked: odd bytes")]);
+        let j = job(1, WEBP, Status::Failed, 1, &[Err("Blocked: Decompression bomb")]);
+        assert_eq!((both(&j)[1].1.as_str(), Shown::live(&j).errors()), ("Đã chặn: Bom giải nén, 09:05", 0));
+        let j = job(1, WEBP, Status::Failed, 2, &[Err("Blocked: Decompression bomb"), Err("Blocked: odd bytes")]);
         assert_eq!((both(&j)[0].1.as_str(), Shown::live(&j).errors()), ("Failed, 09:05", 2));
     }
 

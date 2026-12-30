@@ -7,7 +7,7 @@ pub mod quarantine;
 pub mod sandbox;
 mod stego;
 
-use crate::domain::reason::Reason;
+use crate::domain::{reason::Reason, registry::Text};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
 
@@ -30,7 +30,67 @@ impl ScanReport {
     pub fn is_incomplete(&self) -> bool { self.verdict == Verdict::Clean && self.findings.iter().any(|f| f.en == Reason::NotScanned.key() || f.en == UNREAD) }
 }
 
-const UNREAD: &str = "File could not be read";
+impl Finding {
+    fn new(score: u32, (en, vi): Text, detail: impl Into<String>) -> Self { Self { score, en, vi, detail: detail.into() } }
+}
+
+/// All that a scan can say. The history file keeps the English text, so a window looks up the other one here.
+pub const TEXTS: &[Text] = &[
+    ("File name hides its real extension (Unicode direction override)", "Tên file giấu đuôi thật (ký tự đảo chiều Unicode)"),
+    ("Invisible characters in the file name", "Tên file có ký tự vô hình"),
+    ("Executable file extension", "Đuôi file thực thi"),
+    ("Executable extension inside the file name", "Tên file chứa đuôi thực thi"),
+    ("Reserved Windows device name", "Tên thiết bị dành riêng của Windows"),
+    ("Not an image: the content is another file type", "Không phải ảnh: nội dung là loại file khác"),
+    ("Content is not a recognised image format", "Nội dung không phải định dạng ảnh nhận dạng được"),
+    ("Extension does not match the real format", "Đuôi file không khớp định dạng thật"),
+    ("Damaged or non-standard structure", "Cấu trúc hỏng hoặc không chuẩn"),
+    ("Decompression bomb", "Bom giải nén"),
+    ("Image size is a decompression bomb risk", "Kích thước ảnh có nguy cơ bom giải nén"),
+    ("Too many animation frames", "Quá nhiều khung hình động"),
+    ("A hidden file or code follows the image data (polyglot)", "Có file hoặc mã ẩn nằm sau dữ liệu ảnh (polyglot)"),
+    ("Unknown data after the end of the image", "Dữ liệu lạ sau điểm kết thúc ảnh"),
+    ("A file is hidden inside the image", "Có file ẩn nằm bên trong ảnh"),
+    ("Dense encoded data in a text field", "Trường văn bản chứa dữ liệu mã hoá dày đặc"),
+    ("Script or command code hidden in the file", "Có mã script hoặc lệnh giấu trong file"),
+    ("SVG contains a script", "SVG có chứa script"),
+    ("SVG contains a javascript: link", "SVG có liên kết javascript:"),
+    ("SVG has an event handler that runs code", "SVG có event handler chạy code"),
+    ("SVG declares XML entities (entity bombs, file reads)", "SVG khai báo entity XML (bom entity, đọc file)"),
+    ("SVG embeds HTML (foreignObject)", "SVG nhúng HTML (foreignObject)"),
+    ("SVG loads content from the internet", "SVG tải nội dung từ internet"),
+    ("A file is hidden inside the SVG", "Có file ẩn trong SVG"),
+    ("File too large to scan", "File quá lớn để quét"),
+    (UNREAD, "Không đọc được file"),
+    ("File hash is on the blocklist", "Hash của file nằm trong danh sách chặn"),
+    ("Decoding crashed or broke the sandbox limits", "Giải mã bị crash hoặc vượt giới hạn sandbox"),
+    ("The decoder failed unexpectedly", "Bộ giải mã lỗi bất thường"),
+    ("The image cannot be decoded", "Không giải mã được ảnh"),
+    ("Pixel data may carry a hidden message (LSB steganography)", "Dữ liệu pixel có thể giấu tin (LSB)"),
+    ("Windows Defender reported a threat", "Windows Defender báo có mối đe doạ"),
+    ("ClamAV reported a threat", "ClamAV báo có mối đe doạ"),
+    ("A program is hidden in an NTFS data stream", "Có chương trình ẩn trong NTFS data stream"),
+    ("Hidden NTFS data stream attached", "File có NTFS data stream ẩn"),
+];
+
+/// From `TEXTS`. Used only in `const`, so a text that is not there does not compile.
+const fn text(en: &str) -> Text {
+    let mut i = 0;
+    while i < TEXTS.len() {
+        let (a, b) = (TEXTS[i].0.as_bytes(), en.as_bytes());
+        let mut n = 0;
+        while n < a.len() && n < b.len() && a[n] == b[n] { n += 1; }
+        if n == a.len() && n == b.len() { return TEXTS[i]; }
+        i += 1;
+    }
+    panic!("not in TEXTS")
+}
+
+/// The detail of these is a message of a library or of Gdra for its developers, not evidence: only the CSV has it.
+pub const NO_EVIDENCE: &[&str] = &["Damaged or non-standard structure", "Decoding crashed or broke the sandbox limits", "The decoder failed unexpectedly", "The image cannot be decoded", Reason::NotScanned.key()];
+
+/// The detail is an `io::Error`.
+pub const UNREAD: &str = "File could not be read";
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -68,28 +128,26 @@ pub fn scan(path: &Path, opts: &Options) -> ScanReport {
         finish(f, String::new())
     };
     if let Ok(m) = std::fs::metadata(path) && m.len() > MAX_BYTES {
-        return unread(Finding { score: 20, en: "File too large to scan", vi: "File quá lớn để quét", detail: format!("{} MB", m.len() >> 20) });
+        return unread(Finding::new(20, const { text("File too large to scan") }, format!("{} MB", m.len() >> 20)));
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => return unread(Finding { score: 0, en: UNREAD, vi: "Không đọc được file", detail: e.to_string() }),
+        Err(e) => return unread(Finding::new(0, const { text(UNREAD) }, e.to_string())),
     };
     let sha = format!("{:x}", Sha256::digest(&bytes));
     let mut f = scan_loaded(path, &bytes).findings;
     if opts.blocklist.contains(&sha) {
-        f.push(Finding { score: 100, en: "File hash is on the blocklist", vi: "Hash của file nằm trong danh sách chặn", detail: sha.clone() });
+        f.push(Finding::new(100, const { text("File hash is on the blocklist") }, sha.clone()));
     }
     if let Some(exe) = &opts.sandbox {
         let score: u32 = f.iter().map(|x| x.score).sum();
         // Files already judged malicious are never decoded; clean ones only in deep mode.
         if score < MALICIOUS && (opts.deep || score > 0) {
             match sandbox::check(exe, path, &opts.sandbox_limits, opts.worker_test) {
-                sandbox::Outcome::Abnormal(why) => f.push(Finding { score: 100, en: "Decoding crashed or broke the sandbox limits",
-                    vi: "Giải mã bị crash hoặc vượt giới hạn sandbox", detail: why }),
-                sandbox::Outcome::Panicked => f.push(Finding { score: 15, en: "The decoder failed unexpectedly", vi: "Bộ giải mã lỗi bất thường", detail: "panic".into() }),
-                sandbox::Outcome::Rejected(why) => f.push(Finding { score: 0, en: "The image cannot be decoded", vi: "Không giải mã được ảnh", detail: why }),
-                sandbox::Outcome::Decoded { stego: Some(p) } if p > 0.99 => f.push(Finding { score: 5,
-                    en: "Pixel data may carry a hidden message (LSB steganography)", vi: "Dữ liệu pixel có thể giấu tin (LSB)", detail: format!("p = {p:.3}") }),
+                sandbox::Outcome::Abnormal(why) => f.push(Finding::new(100, const { text("Decoding crashed or broke the sandbox limits") }, why)),
+                sandbox::Outcome::Panicked => f.push(Finding::new(15, const { text("The decoder failed unexpectedly") }, "panic")),
+                sandbox::Outcome::Rejected(why) => f.push(Finding::new(0, const { text("The image cannot be decoded") }, why)),
+                sandbox::Outcome::Decoded { stego: Some(p) } if p > 0.99 => f.push(Finding::new(5, const { text("Pixel data may carry a hidden message (LSB steganography)") }, format!("p = {p:.3}"))),
                 sandbox::Outcome::NoMemory => f.push(not_scanned("memory".into())),
                 sandbox::Outcome::Unavailable(why) => f.push(not_scanned(why)),
                 sandbox::Outcome::Decoded { .. } => {}
@@ -97,18 +155,15 @@ pub fn scan(path: &Path, opts: &Options) -> ScanReport {
         }
     }
     if opts.defender && external::defender(path) == Some(true) {
-        f.push(Finding { score: 100, en: "Windows Defender reported a threat", vi: "Windows Defender báo có mối đe doạ", detail: "MpCmdRun".into() });
+        f.push(Finding::new(100, const { text("Windows Defender reported a threat") }, "MpCmdRun"));
     }
     if opts.clamav && external::clamav(path) == Some(true) {
-        f.push(Finding { score: 100, en: "ClamAV reported a threat", vi: "ClamAV báo có mối đe doạ", detail: "clamscan".into() });
+        f.push(Finding::new(100, const { text("ClamAV reported a threat") }, "clamscan"));
     }
     finish(f, sha)
 }
 
-fn not_scanned(detail: String) -> Finding {
-    let (en, vi) = Reason::NotScanned.label();
-    Finding { score: 0, en, vi, detail }
-}
+fn not_scanned(detail: String) -> Finding { Finding::new(0, Reason::NotScanned.label(), detail) }
 
 /// Content checks only (no file name, hash or antivirus): `path` just supplies the expected extension.
 pub fn scan_bytes(path: &Path, bytes: &[u8]) -> ScanReport {
@@ -185,10 +240,8 @@ fn alternate_streams(path: &Path, f: &mut Vec<Finding>) {
         if name.is_empty() || NORMAL.contains(&name) || name.starts_with("com.dropbox") { continue; }
         let content = std::fs::read(format!("{}:{name}", path.display())).unwrap_or_default();
         match inspect::contains_dangerous(&content) {
-            Some(what) => f.push(Finding { score: 100, en: "A program is hidden in an NTFS data stream", vi: "Có chương trình ẩn trong NTFS data stream",
-                detail: format!(":{name} — {what}") }),
-            None => f.push(Finding { score: 20, en: "Hidden NTFS data stream attached", vi: "File có NTFS data stream ẩn",
-                detail: format!(":{name}, {} bytes", content.len()) }),
+            Some(what) => f.push(Finding::new(100, const { text("A program is hidden in an NTFS data stream") }, format!(":{name} — {what}"))),
+            None => f.push(Finding::new(20, const { text("Hidden NTFS data stream attached") }, format!(":{name}, {} bytes", content.len()))),
         }
     }
 }

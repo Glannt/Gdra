@@ -1,5 +1,5 @@
 //! The question that comes when an audio action needs FFmpeg, and what the Audio page says about it in the same words.
-use super::{canvas::Rect, core::Ui, core::Key, dialog::{self, Choice, frame}, i18n::Lang, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::Rect, core::Ui, core::Key, dialog::{self, Choice, frame}, i18n::Lang, notice::reason, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{App, ffmpeg::State}, domain::settings::Window, media::install::{BUILD, DAMAGED, Step}};
 
 /// "github.com/BtbN/FFmpeg-Builds"
@@ -26,10 +26,9 @@ pub fn failed(why: &str, l: Lang) -> String {
         "The download took too long. Try again." => "tải quá lâu. Hãy thử lại.",
         "The downloaded FFmpeg does not run" => "FFmpeg vừa tải không chạy được.",
         DAMAGED => "tệp bị hỏng khi tải. Hãy thử lại.",
-        // From Windows, in its own words.
         _ => match why.strip_prefix("Download failed (code ").and_then(|w| w.strip_suffix(").")) {
             Some(code) => return format!("{} ({} {code}).", l.tr("Download failed", "Tải về thất bại"), l.tr("code", "mã")),
-            None => why,
+            None => return format!("{}: {}", l.tr("Download failed", "Tải về thất bại"), reason(why, l)),
         },
     };
     let en = if why == DAMAGED { "the file was damaged on the way. Try again.".into() } else { let mut c = why.chars(); c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect()) };
@@ -98,6 +97,7 @@ mod tests {
         assert_eq!(failed(&curl_reason("curl: (56)"), Lang::Vi), "Tải về thất bại (mã 56).");
         // All the texts of `curl_reason` are known here.
         for code in [6, 22, 28, 35, 63] { let e = curl_reason(&format!("curl: ({code}) x")); assert!(!failed(&e, Lang::Vi).contains(&e), "{e}"); }
+        assert_eq!(failed("There is not enough space on the disk. (os error 112)", Lang::Vi), "Tải về thất bại: Không đủ dung lượng đĩa");
         assert!(!failed(&curl_reason("Timed out after 900 s"), Lang::Vi).contains("took"));
     }
 

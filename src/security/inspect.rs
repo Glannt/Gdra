@@ -1,11 +1,10 @@
 //! Byte-level checks. Every offset read goes through `get`, so hostile lengths can only end the walk early.
-use super::Finding;
+use super::{Finding, text};
+use crate::domain::registry::Text;
 use memchr::memmem;
 use std::path::Path;
 
-fn hit(f: &mut Vec<Finding>, score: u32, en: &'static str, vi: &'static str, detail: impl Into<String>) {
-    f.push(Finding { score, en, vi, detail: detail.into() });
-}
+fn hit(f: &mut Vec<Finding>, score: u32, what: Text, detail: impl Into<String>) { f.push(Finding::new(score, what, detail)); }
 
 const EXEC_EXT: &[&str] = &["exe", "scr", "bat", "cmd", "com", "pif", "js", "jse", "vbs", "vbe", "ps1", "hta", "lnk", "msi", "jar", "wsf", "dll", "sh"];
 const DEVICES: &[&str] = &["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
@@ -18,22 +17,22 @@ pub fn file_name(path: &Path, f: &mut Vec<Finding>) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if name.chars().any(is_bidi) {
         let shown: String = name.chars().map(|c| if is_bidi(c) { format!("<U+{:04X}>", c as u32) } else { c.to_string() }).collect();
-        hit(f, 60, "File name hides its real extension (Unicode direction override)", "Tên file giấu đuôi thật (ký tự đảo chiều Unicode)", shown);
+        hit(f, 60, const { text("File name hides its real extension (Unicode direction override)") }, shown);
     }
     if name.chars().any(is_invisible) {
         let shown: String = name.chars().map(|c| if is_invisible(c) { format!("<U+{:04X}>", c as u32) } else { c.to_string() }).collect();
-        hit(f, 20, "Invisible characters in the file name", "Tên file có ký tự vô hình", shown);
+        hit(f, 20, const { text("Invisible characters in the file name") }, shown);
     }
     // Compare extensions as Explorer shows them: invisible characters and trailing dots/spaces removed.
     let lower: String = name.chars().filter(|c| !is_invisible(*c) && !is_bidi(*c)).collect::<String>().trim_end_matches(['.', ' ']).to_ascii_lowercase();
     let lower = lower.split('.').map(str::trim).collect::<Vec<_>>().join(".");
     let parts: Vec<&str> = lower.split('.').collect();
     if parts.len() > 1 && EXEC_EXT.contains(parts.last().unwrap()) {
-        hit(f, 60, "Executable file extension", "Đuôi file thực thi", name.clone());
+        hit(f, 60, const { text("Executable file extension") }, name.clone());
     } else if parts.len() > 2 && parts[1..parts.len() - 1].iter().any(|p| EXEC_EXT.contains(p)) {
-        hit(f, 20, "Executable extension inside the file name", "Tên file chứa đuôi thực thi", name.clone());
+        hit(f, 20, const { text("Executable extension inside the file name") }, name.clone());
     }
-    if DEVICES.contains(&parts[0]) { hit(f, 20, "Reserved Windows device name", "Tên thiết bị dành riêng của Windows", name); }
+    if DEVICES.contains(&parts[0]) { hit(f, 20, const { text("Reserved Windows device name") }, name); }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,17 +129,17 @@ struct Parsed<'a> {
 pub fn content(path: &Path, b: &[u8], f: &mut Vec<Finding>) {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) && looks_like_svg(b) { return svg(b, f); }
     if let Some(what) = starts_dangerous(b) {
-        hit(f, 100, "Not an image: the content is another file type", "Không phải ảnh: nội dung là loại file khác", what);
+        hit(f, 100, const { text("Not an image: the content is another file type") }, what);
         return;
     }
     let ext = kind_of_ext(path);
     let Some(kind) = kind_of_bytes(b).or(ext.filter(|k| *k == Kind::Tga)) else {
-        hit(f, 20, "Content is not a recognised image format", "Nội dung không phải định dạng ảnh nhận dạng được", format!("{} bytes", b.len()));
+        hit(f, 20, const { text("Content is not a recognised image format") }, format!("{} bytes", b.len()));
         code_patterns(&[b], b, f);
         return;
     };
     if ext.is_some_and(|e| e != kind) {
-        hit(f, 20, "Extension does not match the real format", "Đuôi file không khớp định dạng thật", format!("{kind:?} saved as .{}",
+        hit(f, 20, const { text("Extension does not match the real format") }, format!("{kind:?} saved as .{}",
             path.extension().map(|e| e.to_string_lossy()).unwrap_or_default()));
     }
     let mut p = Parsed::default();
@@ -154,16 +153,16 @@ pub fn content(path: &Path, b: &[u8], f: &mut Vec<Finding>) {
         Kind::Tiff | Kind::Ico | Kind::Qoi | Kind::Tga => p.dims = header_dims(b, kind),
     }
     if !p.damaged.is_empty() {
-        hit(f, 15, "Damaged or non-standard structure", "Cấu trúc hỏng hoặc không chuẩn", p.damaged.join("; "));
+        hit(f, 15, const { text("Damaged or non-standard structure") }, p.damaged.join("; "));
     }
     if let Some(what) = p.bomb.take() {
-        hit(f, 60, "Decompression bomb", "Bom giải nén", what);
+        hit(f, 60, const { text("Decompression bomb") }, what);
     }
     // Area is what costs memory; long sprite strips are normal.
     if let Some((w, h)) = p.dims && (w > 1_000_000 || h > 1_000_000 || w * h > 200_000_000) {
-        hit(f, 60, "Image size is a decompression bomb risk", "Kích thước ảnh có nguy cơ bom giải nén", format!("{w} × {h} px"));
+        hit(f, 60, const { text("Image size is a decompression bomb risk") }, format!("{w} × {h} px"));
     }
-    if p.frames > 1_000 { hit(f, 60, "Too many animation frames", "Quá nhiều khung hình động", format!("{} frames", p.frames)); }
+    if p.frames > 1_000 { hit(f, 60, const { text("Too many animation frames") }, format!("{} frames", p.frames)); }
 
     // A walk that broke off (not just a CRC error) cannot tell image bytes from payload: the whole file is searched below.
     let broken = p.damaged.iter().any(|d| !d.starts_with("bad CRC"));
@@ -173,23 +172,23 @@ pub fn content(path: &Path, b: &[u8], f: &mut Vec<Finding>) {
     let mpf = rest.starts_with(b"\xFF\xD8\xFF") || rest.starts_with(b"\x89PNG\r\n\x1a\n");
     if !tail.is_empty() {
         if let Some(what) = if mpf { hidden_file(tail) } else { contains_dangerous(tail) } {
-            hit(f, 100, "A hidden file or code follows the image data (polyglot)", "Có file hoặc mã ẩn nằm sau dữ liệu ảnh (polyglot)",
+            hit(f, 100, const { text("A hidden file or code follows the image data (polyglot)") },
                 format!("{what}, {} bytes", tail.len()));
         } else if !mpf && tail.iter().filter(|c| **c != 0 && **c != 0xFF).count() > 1024 && !(kind == Kind::Png && (png_chunks_only(tail) || tail.ends_with(b"IEND\xAE\x42\x60\x82"))) {
             // Padding (0x00/0xFF) does not count; small payloads are left to the code and hidden-file checks.
             // A PNG tail ending in IEND is what remains when an editor overwrites a larger file without truncating.
-            hit(f, 20, "Unknown data after the end of the image", "Dữ liệu lạ sau điểm kết thúc ảnh", format!("{} bytes", tail.len()));
+            hit(f, 20, const { text("Unknown data after the end of the image") }, format!("{} bytes", tail.len()));
         }
     }
     let inside = p.meta.iter().copied().chain(p.inflated.iter().map(|(t, _)| t.as_slice())).chain(broken.then_some(b)).find_map(hidden_file);
     if let Some(what) = inside {
-        hit(f, 100, "A file is hidden inside the image", "Có file ẩn nằm bên trong ảnh", what);
+        hit(f, 100, const { text("A file is hidden inside the image") }, what);
     }
     // Text fields should read like text (~4–5 bits/byte); long dense ones carry encoded or encrypted data.
     let dense = p.texts.iter().copied().chain(p.inflated.iter().filter(|(_, t)| *t).map(|(t, _)| t.as_slice()))
         .filter(|t| t.len() > 4096).map(|t| (t.len(), entropy(t))).find(|(_, e)| *e > 5.5);
     if let Some((len, e)) = dense {
-        hit(f, 10, "Dense encoded data in a text field", "Trường văn bản chứa dữ liệu mã hoá dày đặc", format!("{len} bytes, {e:.1} bits/byte"));
+        hit(f, 10, const { text("Dense encoded data in a text field") }, format!("{len} bytes, {e:.1} bits/byte"));
     }
     let mut segments: Vec<&[u8]> = p.meta.clone();
     segments.extend(p.inflated.iter().map(|(t, _)| t.as_slice()));
@@ -216,7 +215,7 @@ fn code_patterns(segments: &[&[u8]], whole: &[u8], f: &mut Vec<Finding>) {
     found.sort();
     found.dedup();
     if !found.is_empty() {
-        hit(f, 60, "Script or command code hidden in the file", "Có mã script hoặc lệnh giấu trong file", found.join(", "));
+        hit(f, 60, const { text("Script or command code hidden in the file") }, found.join(", "));
     }
 }
 
@@ -427,14 +426,14 @@ fn looks_like_svg(b: &[u8]) -> bool {
 fn svg(b: &[u8], f: &mut Vec<Finding>) {
     let t = b.to_ascii_lowercase();
     let has = |s: &str| memmem::find(&t, s.as_bytes()).is_some();
-    if has("<script") { hit(f, 60, "SVG contains a script", "SVG có chứa script", "<script>"); }
-    if has("javascript:") { hit(f, 60, "SVG contains a javascript: link", "SVG có liên kết javascript:", "javascript:"); }
-    if let Some(h) = event_handler(&t) { hit(f, 60, "SVG has an event handler that runs code", "SVG có event handler chạy code", h); }
-    if has("<!entity") { hit(f, 60, "SVG declares XML entities (entity bombs, file reads)", "SVG khai báo entity XML (bom entity, đọc file)", "<!ENTITY"); }
-    if has("<foreignobject") { hit(f, 20, "SVG embeds HTML (foreignObject)", "SVG nhúng HTML (foreignObject)", "<foreignObject>"); }
-    if has("href=\"http") || has("href='http") { hit(f, 20, "SVG loads content from the internet", "SVG tải nội dung từ internet", "href=http…"); }
+    if has("<script") { hit(f, 60, const { text("SVG contains a script") }, "<script>"); }
+    if has("javascript:") { hit(f, 60, const { text("SVG contains a javascript: link") }, "javascript:"); }
+    if let Some(h) = event_handler(&t) { hit(f, 60, const { text("SVG has an event handler that runs code") }, h); }
+    if has("<!entity") { hit(f, 60, const { text("SVG declares XML entities (entity bombs, file reads)") }, "<!ENTITY"); }
+    if has("<foreignobject") { hit(f, 20, const { text("SVG embeds HTML (foreignObject)") }, "<foreignObject>"); }
+    if has("href=\"http") || has("href='http") { hit(f, 20, const { text("SVG loads content from the internet") }, "href=http…"); }
     if let Some(what) = EMBEDDED.iter().find(|(sig, _)| memmem::find(b, sig).is_some()).map(|(_, w)| *w) {
-        hit(f, 100, "A file is hidden inside the SVG", "Có file ẩn trong SVG", what);
+        hit(f, 100, const { text("A file is hidden inside the SVG") }, what);
     }
 }
 

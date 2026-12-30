@@ -1,6 +1,6 @@
 //! The small window at the bottom right that says what became of a job or shortcut. There is one; the newest replaces it.
 use super::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, pages::images::SHIELD, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
-use crate::{app::{Act, App, Command, jobs::{Job, Status, Undone}}, domain::{reason::Reason, registry::{self, Op, Text}}, ipc::Work};
+use crate::{app::{Act, App, Command, jobs::{Job, Status, Undone}}, domain::{reason::{Reason, os_code}, registry::{self, Op, Text}}, ipc::Work, security};
 use std::{path::{Path, PathBuf}, time::Duration};
 
 const WIDTH: f32 = 360.0;
@@ -56,7 +56,7 @@ impl Notice {
             Self::NoFit(_) => say(icon::FAILED, l.tr("Not done", "Không thực hiện"), l.tr("This action does not fit all these files.", "Thao tác này không hợp với tất cả tệp này.").into()),
             Self::Quarantined(n, first) => Content { buttons: vec![(("Review", "Xem lại"), Act::Review)], ..say(SHIELD, &super::dialog::quarantined(*n, l), and_more(first.clone(), *n, l)) },
             Self::Report(Ok(path)) => Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::CHECK, l.tr("Report saved", "Đã lưu báo cáo"), name(path)) },
-            Self::Report(Err(why)) => say(icon::FAILED, l.tr("Report not saved", "Chưa lưu được báo cáo"), why.clone()),
+            Self::Report(Err(why)) => say(icon::FAILED, l.tr("Report not saved", "Chưa lưu được báo cáo"), reason(why, l)),
             Self::Wheel { on: true } => say(icon::CHECK, l.tr("Wheel is on", "Đã bật vòng thao tác"), String::new()),
             Self::Wheel { on: false } => say('\u{E769}', l.tr("Wheel paused", "Đã tạm dừng vòng thao tác"), String::new()),
         }
@@ -85,11 +85,25 @@ fn and_more(first: String, n: usize, l: Lang) -> String { if n > 1 { format!("{f
 /// "3 of 12"
 pub fn part(done: usize, all: usize, l: Lang) -> String { format!("{done}{}{all}", l.tr(" of ", "/")) }
 
-/// The stored text of a reason for the user.
+/// The text of an error for the user. The words of Windows and of libraries stay in the history file: they are in one
+/// language, and full of paths.
 pub fn reason(text: &str, l: Lang) -> String {
     let (r, detail) = Reason::parse(text);
-    match (r, detail) { (Reason::Other, d) => d.into(), (r, "") => l.pick(r.label()).into(), (r, d) => format!("{}: {d}", l.pick(r.label())) }
+    let label = l.pick(r.label());
+    match r {
+        Reason::Windows => os_code(detail).map_or(label.into(), |n| format!("{label} {n}")),
+        // The name of the entry.
+        Reason::UnsafeZip if !detail.is_empty() => format!("{label}: {detail}"),
+        Reason::Blocked => {
+            let why: Vec<String> = detail.split("; ").filter_map(|en| security::TEXTS.iter().find(|t| t.0 == en)).map(|t| l.tr(t.0, &tep(t.1)).into()).collect();
+            if why.is_empty() { label.into() } else { format!("{label}: {}", why.join("; ")) }
+        }
+        _ => label.into(),
+    }
 }
+
+/// The Vietnamese texts of the scanner say "file"; the design says "tệp".
+pub fn tep(text: &str) -> String { text.replace("File", "Tệp").replace("file", "tệp") }
 
 /// What a job does, as in the list of jobs.
 pub fn job_title(work: &Work, l: Lang) -> String {
@@ -235,9 +249,18 @@ mod tests {
     fn a_failure_names_the_file_and_the_reason() {
         let j = job(Op::Compress(70), Status::Partial, 3, &[Ok("a.png"), Err("Not enough memory for this image"), Ok("c.png")]);
         assert_eq!(both(&j), [is("Partly done, 2 of 3", "1.png: Not enough memory for this image", &["Undo", "Show", "Details"]), is("Xong một phần, 2/3", "1.png: Không đủ bộ nhớ cho ảnh này", &["Hoàn tác", "Hiện tệp", "Chi tiết"])]);
-        let j = job(Op::Convert(OutputFormat::Png), Status::Failed, 1, &[Err("Blocked: odd bytes")]);
-        assert_eq!(both(&j)[1], is("Không chuyển đổi được", "0.png: Đã chặn: odd bytes", &["Chi tiết"]));
+        let j = job(Op::Convert(OutputFormat::Png), Status::Failed, 1, &[Err("Blocked: Decompression bomb; A file is hidden inside the image; from a newer Gdra")]);
+        assert_eq!(both(&j)[1], is("Không chuyển đổi được", "0.png: Đã chặn: Bom giải nén; Có tệp ẩn nằm bên trong ảnh", &["Chi tiết"]));
         assert_eq!(both(&job(Op::Extract, Status::Failed, 1, &[Err("Not a readable zip")]))[0].0, "Extract here, failed");
+    }
+
+    #[test]
+    fn no_words_of_windows_or_of_a_library_reach_the_user() {
+        let both = |text| [Lang::En, Lang::Vi].map(|l| reason(text, l));
+        assert_eq!(both(r"Cannot read D:\a.png: Data error (os error 23)"), ["Windows error 23", "Lỗi Windows 23"]);
+        assert_eq!(both("Unsafe path in archive: ../a.exe"), ["Unsafe path in archive: ../a.exe", "Tệp nén chứa đường dẫn không an toàn: ../a.exe"]);
+        assert_eq!(both("Blocked: from another version"), ["Blocked", "Đã chặn"]);
+        assert_eq!(both("no free output name"), ["Internal error", "Lỗi nội bộ"]);
     }
 
     #[test]

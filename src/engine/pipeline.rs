@@ -2,8 +2,8 @@
 //! publish. No input is ever replaced (see `output::Replace`).
 use super::{decoder, edit, encoder};
 use crate::{domain::{conversion::{Compression, ConversionSettings, OutputFormat}, output::{Replace, Temp}, reason::Reason, registry::EditParams}, security::{self, Verdict}};
-use anyhow::{bail, ensure, Context, Result};
-use image::{DynamicImage, ImageFormat};
+use anyhow::{anyhow, bail, ensure, Context, Error, Result};
+use image::{DynamicImage, ImageError, ImageFormat};
 use std::{borrow::Cow, path::{Path, PathBuf}};
 
 pub struct Plan<'a> {
@@ -55,8 +55,14 @@ pub fn load(input: &Path) -> Result<Source<'_>> {
     if report.verdict == Verdict::Malicious {
         bail!(Reason::Blocked.text(&report.findings.iter().map(|f| f.en).collect::<Vec<_>>().join("; ")));
     }
-    Ok(Source { image: Cow::Owned(decoder::decode_bytes(input, &bytes)?), bytes: bytes.into(), clean: report.verdict == Verdict::Clean, path: input })
+    let image = decoder::decode_bytes(input, &bytes).map_err(|e| {
+        let limit = e.chain().any(|c| matches!(c.downcast_ref(), Some(ImageError::Limits(_))));
+        because(if limit { Reason::NoMemory } else { Reason::Damaged }, e)
+    })?;
+    Ok(Source { image: Cow::Owned(image), bytes: bytes.into(), clean: report.verdict == Verdict::Clean, path: input })
 }
+
+fn because(r: Reason, e: Error) -> Error { anyhow!(r.text(&format!("{e:#}"))) }
 
 impl Source<'_> {
     /// For another `encode` of the same input.
@@ -89,7 +95,7 @@ pub fn encode<'a>(source: Source<'a>, settings: &ConversionSettings, edit: Optio
     if let Some(p) = edit { image = Cow::Owned(edit::apply(image.into_owned(), p)); }
     let (max_w, max_h) = (settings.max_width.unwrap_or(u32::MAX), settings.max_height.unwrap_or(u32::MAX));
     if image.width() > max_w || image.height() > max_h { image = Cow::Owned(image.thumbnail(max_w, max_h)); }
-    let bytes = encoder::encode(&image, &settings)?;
+    let bytes = encoder::encode(&image, &settings).map_err(|e| because(Reason::ConversionFailed, e))?;
     let keep = may_keep && bytes.len() > original.len() && size == (image.width(), image.height());
     Ok((settings.format, if keep { original } else { bytes.into() }))
 }

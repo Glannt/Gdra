@@ -1,6 +1,6 @@
 //! Audio: whether FFmpeg is there, its download and removal, and what it is used for.
 use crate::{app::{App, Command, ffmpeg::State}, media::{ffmpeg::own_dir, install::BUILD},
-    ui::{canvas::Rect, core::{Id, Ui}, ffmpeg::{failed, progress_of, source}, notice::INFO, widgets::*}};
+    ui::{canvas::Rect, core::{Id, Ui}, ffmpeg::{failed, progress_of, source}, notice::{INFO, reason}, widgets::*}};
 
 pub const ICON: char = '\u{E8D6}';
 const DOWNLOAD: char = '\u{E896}';
@@ -31,7 +31,7 @@ pub fn ui(ui: &mut Ui, app: &mut App) {
         State::Own(_) => {
             let free = app.can_remove_ffmpeg();
             let help = match &app.ffmpeg.not_removed {
-                Some(e) => format!("{}: {e}", l.tr("Not removed", "Chưa gỡ được")),
+                Some(e) => format!("{}: {}", l.tr("Not removed", "Chưa gỡ được"), reason(e, l)),
                 None if free => l.tr("Downloaded by Gdra", "Do Gdra tải về").into(),
                 None => l.tr("Wait until running jobs finish.", "Chờ các việc đang chạy xong.").into(),
             };

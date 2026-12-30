@@ -35,6 +35,7 @@ Gdra uses semantic versioning while it is 0.x:
 - Move to another drive: if Gdra or the PC stopped on the way, half a file could be left under the final name. A file that is locked is now left in place instead of ending up in both folders.
 - Copy to, with a destination inside the copied folder, copied the copy into itself without end.
 - Zip read every file into memory at once and failed on files over 4 GB.
+- A file that fails says why in plain words and in your language: damaged, in use by another program, no permission, disk full, a network folder that does not answer. Before, the notice and the list showed the English text of a library or of Windows, with the whole path.
 - File info did not show the dimensions of WebP, AVIF and SVG images, nor those of an image without a usual extension.
 
 ## v0.4.1

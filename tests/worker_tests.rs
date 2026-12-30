@@ -328,6 +328,40 @@ fn a_canceled_scan_leaves_the_rest_for_later() {
     assert_eq!((app.images.rows[0].state.clone(), app.images.rows[0].scan, app.scanning()), (State::Waiting, None, None));
 }
 
+/// Nobody reads the words of Windows or of a library, nor a path: the notice, the row and Activity all show `notice::reason`.
+#[test]
+fn a_file_that_fails_says_why_in_the_language_of_the_user() {
+    use image_converter::ui::{i18n::Lang, notice::reason};
+    let d = dir("why");
+    let files = pictures(&d, &["damaged.png", "locked.png", "far.png", "polyglot.png"]);
+    let whole = std::fs::read(&files[0]).unwrap();
+    std::fs::write(&files[0], &whole[..whole.len() / 2]).unwrap();
+    polyglot(files[3].clone());
+    let zip = d.join("damaged.zip");
+    std::fs::write(&zip, b"PK\x03\x04 and no more").unwrap();
+    let _locked = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(&files[1]).unwrap();
+    let mut j = jobs(&d);
+    let nowhere = Work::Op { op: Op::CopyTo, dest: Some(d.join("no such folder")), suffix: String::new() };
+    for (work, file, en, vi) in [
+        (op(Op::Convert(OutputFormat::Jpeg)), &files[0], "Damaged or unsupported image", "Ảnh hỏng hoặc không được hỗ trợ"),
+        (images(OutputFormat::WebP, &d.join("out"), false), &files[0], "Damaged or unsupported image", "Ảnh hỏng hoặc không được hỗ trợ"),
+        (op(Op::Convert(OutputFormat::Jpeg)), &files[1], "In use by another program", "Đang được chương trình khác dùng"),
+        (nowhere, &files[2], "File or folder not found", "Không tìm thấy tệp hoặc thư mục"),
+        (op(Op::Convert(OutputFormat::Jpeg)), &files[3], "Blocked: A hidden file or code follows the image data (polyglot)", "Đã chặn: Có tệp hoặc mã ẩn nằm sau dữ liệu ảnh (polyglot)"),
+        (op(Op::Extract), &zip, "Not a readable zip", "Không đọc được tệp zip"),
+    ] {
+        let id = run(&mut j, work, std::slice::from_ref(file));
+        let why = result(wait(&mut j, id), file).clone().unwrap_err();
+        assert_eq!([Lang::En, Lang::Vi].map(|l| reason(&why, l)), [en, vi], "{why}");
+        let past = j.history.items(&j.history.entries()[0]).unwrap();
+        assert_eq!(reason(past[0].output.as_ref().unwrap_err(), Lang::Vi), vi, "after a restart");
+    }
+    let mut p = preview();
+    p.show(request(&files[1], 50, (64, 64)));
+    until(&mut p, "the reason", |p| !p.is_busy());
+    assert_eq!(reason(p.error.as_ref().unwrap(), Lang::Vi), "Đang được chương trình khác dùng");
+}
+
 #[test]
 fn stale_files_fail_and_retry_runs_only_the_failed_ones() {
     let d = dir("retry");

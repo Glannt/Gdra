@@ -43,7 +43,7 @@ pub fn main() -> i32 {
         Task::Pick(p) => dialog::pick(&p).into_iter().for_each(|p| send(FromWorker::Picked(p))),
         Task::Clipboard(folder) => match clipboard::save(&folder) {
             Some(Ok(output)) => send(FromWorker::Done { item: 0, output }),
-            Some(Err(detail)) => send(FromWorker::Failed { item: 0, reason: Reason::Other, detail }),
+            Some(Err(detail)) => send(FromWorker::Failed { item: 0, reason: Reason::parse(&detail).0, detail }),
             None => {} // nothing on it that can be a file
         },
         Task::Preview(path, area) => {
@@ -54,7 +54,7 @@ pub fn main() -> i32 {
             let found = if install { install::install(&|s| send(FromWorker::Step(s)), &cancel).map(Some) } else { Ok(ffmpeg::find()) };
             match found {
                 Ok(tools) => if let Some(folder) = tools.as_ref().and_then(|t| t.ffmpeg.parent()) { send(FromWorker::Ffmpeg { own: tools.as_ref().is_some_and(|t| t.source == ffmpeg::Source::Gdra), folder: folder.into() }); },
-                Err(detail) => send(FromWorker::Failed { item: 0, reason: Reason::Other, detail }),
+                Err(detail) => send(FromWorker::Failed { item: 0, reason: Reason::Internal, detail }), // the text says it
             }
         }
         Task::Undo => for (i, u) in undo.iter().enumerate() {

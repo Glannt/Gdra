@@ -1,19 +1,22 @@
 //! Why an item failed. The history file stores the English key, optionally followed by ": detail"; v0.4.0 wrote the
-//! same texts, so its lines read back as reasons and it can read ours.
+//! same texts, so its lines read back as reasons and it can read ours. The detail may be the words of Windows or of a
+//! library: it is for the history file, windows show only what `ui::notice::reason` lets through.
 use super::registry::Text;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     NeedsFfmpeg, NotAudio, NoAudioStream, ConversionFailed, TookTooLong, BadOutput, Cancelled, Changed, Crashed, Internal,
     SameFolder, Blocked, NoMemory, NotScanned, WrongType, TooLarge, NotZip, UnsafeZip, ZipTooLarge, ZipTooManyEntries,
-    /// Anything else, such as a message from Windows: the detail is the whole text.
-    Other,
+    Damaged, InUse, NoAccess, NotFound, DiskFull, NoAnswer,
+    /// An error of Windows that has no words of its own here; the detail ends with its number.
+    Windows,
 }
 
 impl Reason {
-    const ALL: [Self; 21] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
+    const ALL: [Self; 27] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
         Self::Cancelled, Self::Changed, Self::Crashed, Self::Internal, Self::SameFolder, Self::Blocked, Self::NoMemory, Self::NotScanned, Self::WrongType, Self::TooLarge, Self::NotZip,
-        Self::UnsafeZip, Self::ZipTooLarge, Self::ZipTooManyEntries, Self::Other];
+        Self::UnsafeZip, Self::ZipTooLarge, Self::ZipTooManyEntries, Self::Damaged,
+        Self::InUse, Self::NoAccess, Self::NotFound, Self::DiskFull, Self::NoAnswer, Self::Windows];
 
     /// English and Vietnamese; the English text is also the stored key.
     pub const fn label(self) -> Text {
@@ -38,7 +41,13 @@ impl Reason {
             Self::UnsafeZip => ("Unsafe path in archive", "Tệp nén chứa đường dẫn không an toàn"),
             Self::ZipTooLarge => ("Archive expands beyond 8 GB", "Tệp nén bung ra hơn 8 GB"),
             Self::ZipTooManyEntries => ("Too many entries", "Tệp nén có quá nhiều mục"),
-            Self::Other => ("", ""),
+            Self::Damaged => ("Damaged or unsupported image", "Ảnh hỏng hoặc không được hỗ trợ"),
+            Self::InUse => ("In use by another program", "Đang được chương trình khác dùng"),
+            Self::NoAccess => ("No permission to read or write there", "Không có quyền đọc hoặc ghi ở đó"),
+            Self::NotFound => ("File or folder not found", "Không tìm thấy tệp hoặc thư mục"),
+            Self::DiskFull => ("Not enough disk space", "Không đủ dung lượng đĩa"),
+            Self::NoAnswer => ("The drive or network folder does not answer", "Ổ đĩa hoặc thư mục mạng không phản hồi"),
+            Self::Windows => ("Windows error", "Lỗi Windows"),
         }
     }
 
@@ -49,19 +58,30 @@ impl Reason {
 
     /// The text that is stored and that `parse` reads back.
     pub fn text(self, detail: &str) -> String {
-        match (self, detail) {
-            (Self::Other, d) => d.to_string(),
-            (r, "") => r.key().to_string(),
-            (r, d) => format!("{}: {d}", r.key()),
-        }
+        if detail.is_empty() { self.key().into() } else { format!("{}: {detail}", self.key()) }
     }
 
+    /// Reads any text of an error: one of `text`, or one in the words of `std`, as new errors and the history of v0.4 have
+    /// it. Then the detail is all of it.
     pub fn parse(text: &str) -> (Self, &str) {
-        Self::ALL.into_iter().filter(|r| *r != Self::Other)
+        Self::ALL.into_iter()
             .find_map(|r| match text.strip_prefix(r.key())? { "" => Some((r, "")), rest => Some((r, rest.strip_prefix(": ")?)) })
-            .unwrap_or((Self::Other, text))
+            .unwrap_or_else(|| (match os_code(text) {
+                Some(2 | 3) => Self::NotFound,
+                Some(5 | 19) => Self::NoAccess,
+                Some(32 | 33) => Self::InUse,
+                Some(39 | 112) => Self::DiskFull,
+                Some(8 | 14 | 1455) => Self::NoMemory,
+                Some(21 | 51 | 53 | 55 | 59 | 64 | 67 | 121 | 1167 | 1222 | 1231 | 1232) => Self::NoAnswer,
+                Some(_) => Self::Windows,
+                None if text.starts_with("Cannot decode ") || text.starts_with("Cannot read SVG ") => Self::Damaged, // v0.4
+                None => Self::Internal,
+            }, text))
     }
 }
+
+/// The number of Windows at the end of an `io::Error`: "Access is denied. (os error 5)".
+pub fn os_code(text: &str) -> Option<u32> { text.strip_suffix(')')?.rsplit_once("(os error ")?.1.parse().ok() }
 
 #[cfg(test)]
 mod tests {
@@ -75,8 +95,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_texts_stay_whole() {
-        assert_eq!(Reason::parse("Access is denied. (os error 5)"), (Reason::Other, "Access is denied. (os error 5)"));
-        assert_eq!(Reason::parse("Cancelled by policy"), (Reason::Other, "Cancelled by policy"), "a key is a whole word");
+    fn other_texts_stay_whole_and_get_a_reason() {
+        for (text, r) in [("Cannot read C:\\(os error 5)\\a.png: In use. (os error 32)", Reason::InUse), ("Access is denied. (os error 5)", Reason::NoAccess), ("i/o error: x (os error 112)", Reason::DiskFull),
+            ("The network path was not found. (os error 53)", Reason::NoAnswer), ("Odd (os error 1117)", Reason::Windows), (r"Cannot decode D:\a.png: unexpected end of file", Reason::Damaged),
+            ("Cancelled by policy", Reason::Internal), ("(os error x)", Reason::Internal)] {
+            assert_eq!(Reason::parse(text), (r, text), "a key is a whole word");
+            assert_eq!(Reason::parse(&r.text(text)), (r, text), "as it is stored");
+        }
     }
 }
