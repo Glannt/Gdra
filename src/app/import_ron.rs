@@ -1,4 +1,4 @@
-//! Reads the settings of v0.4.0 once: `app.ron`, a flat RON map of strings written by eframe.
+//! Reads the settings of v0.4 once: `app.ron`, a flat RON map of strings written by eframe.
 use crate::domain::settings::{Settings, Window};
 use std::collections::BTreeMap;
 
@@ -94,6 +94,16 @@ mod tests {
         for t in ["", "{", "{\"a\": \"b\"", "{\"a\": 1}", "{\"a\": \"b\" \"c\": \"d\"}", "{\"a\": \"\\x\"}", "{\"a\": \"\\u{110000}\"}", "{} x", "(a: \"b\")"] {
             assert!(strings(t).is_none(), "{t}");
         }
+    }
+
+    /// The fixture was written by v0.4.1 itself.
+    #[test]
+    fn every_key_of_v041_is_known() {
+        let old = strings(include_str!("../../tests/fixtures/app.ron")).unwrap();
+        let others: Vec<&str> = old.keys().map(String::as_str).filter(|k| !SAME.contains(k)).collect();
+        // `import` handles four of them by name; `egui` and `glass_tint` mean nothing in v0.5.
+        assert_eq!(others, ["acrylic", "egui", "glass_tint", "onboarded", "tab", "window"]);
+        assert!(SAME.iter().all(|k| old.contains_key(*k)));
     }
 
     #[test]
