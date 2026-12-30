@@ -23,23 +23,42 @@ pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
 /// "a.png", "a (1).png" for the second of that name, "a (2).png", ...; never a name that another item has.
 fn entry_names(items: &[Item]) -> Vec<String> {
     let chosen: HashSet<&str> = items.iter().map(|i| i.name.as_str()).collect();
-    // For each name the last number it was given; none yet for the first item.
-    let mut numbers: HashMap<&str, u32> = HashMap::new();
-    let mut given = HashSet::new();
+    let (mut seen, mut given, mut numbers) = (HashSet::new(), HashSet::new(), HashMap::new());
     items.iter().map(|i| {
-        let Some(n) = numbers.get_mut(i.name.as_str()) else { numbers.insert(&i.name, 0); return i.name.clone() };
+        if seen.insert(i.name.as_str()) { return i.name.clone(); }
+        let (stem, ext) = numbered_parts(i);
+        // The last number that a name of these parts was given.
+        let n: &mut u32 = numbers.entry(output::candidate(&stem, &ext, 1)).or_default();
         loop {
             *n += 1;
-            let name = numbered(i, *n);
+            let name = numbered(&stem, &ext, *n);
             if !chosen.contains(name.as_str()) && given.insert(name.clone()) { return name; }
         }
     }).collect()
 }
 
-fn numbered(item: &Item, n: u32) -> String {
+fn numbered(stem: &str, ext: &str, n: u32) -> String { output::candidate(&format!("{stem} ({n})"), ext, 1) }
+
+/// Stem and extension for `numbered`. A long stem is cut, for every number at the same place: names that become the same
+/// then share one count.
+fn numbered_parts(item: &Item) -> (String, String) {
+    // Windows takes 255 UTF-16 units; no job and no archive has more than 100,000 files.
+    const ROOM: usize = 255 - " (100000)".len();
+    let cut = |stem: &str, room: usize| {
+        let mut units = 0;
+        let end = stem.char_indices().find(|(_, c)| { units += c.len_utf16(); units > room }).map_or(stem.len(), |(at, _)| at);
+        let (mut kept, rest) = stem.split_at(end);
+        // Not between a letter and its accents ("e" and U+0301).
+        if rest.starts_with(is_accent) { kept = kept.trim_end_matches(is_accent); kept = &kept[..kept.char_indices().next_back().map_or(0, |(at, _)| at)]; }
+        kept.to_string()
+    };
     let (stem, ext) = split_name(item);
-    output::candidate(&format!("{stem} ({n})"), &ext, 1)
+    let short = cut(&stem, ROOM.saturating_sub(if ext.is_empty() { 0 } else { 1 + ext.encode_utf16().count() }));
+    // So long an "extension" is none.
+    if short.is_empty() { (cut(&item.name, ROOM), String::new()) } else { (short, ext) }
 }
+
+fn is_accent(c: char) -> bool { ('\u{300}'..='\u{36f}').contains(&c) }
 
 fn add_to_zip(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str, opts: zip::write::SimpleFileOptions) -> zip::result::ZipResult<()> {
     let m = std::fs::symlink_metadata(path)?;
@@ -120,11 +139,11 @@ fn create(dir: &Path, name: &str, numbers: &mut HashMap<String, u32>) -> io::Res
     let taken = |f: &io::Result<File>| f.as_ref().is_err_and(|e| e.kind() == ErrorKind::AlreadyExists);
     let mut file = new(name);
     if !taken(&file) { return file; }
-    let item = Item { path: dir.join(name), name: name.into(), kind: FileKind::Other };
-    let n = numbers.entry(item.path.to_string_lossy().to_uppercase()).or_default();
+    let (stem, ext) = numbered_parts(&Item { path: PathBuf::new(), name: name.into(), kind: FileKind::Other });
+    let n = numbers.entry(dir.join(output::candidate(&stem, &ext, 1)).to_string_lossy().to_uppercase()).or_default();
     while taken(&file) {
         *n += 1;
-        file = new(&numbered(&item, *n));
+        file = new(&numbered(&stem, &ext, *n));
     }
     file
 }
@@ -210,6 +229,40 @@ mod tests {
         assert!(!d.join("under").exists());
     }
 
+    /// Windows takes 255 UTF-16 units. The stem gives way, never by half a character.
+    #[test]
+    fn a_numbered_name_is_never_too_long() {
+        let a = |n: usize| "a".repeat(n);
+        let (emoji, long_ext) = ("\u{1f600}", format!(".{}", a(244)));
+        // Also characters of two units and of two code points, and an "extension" that leaves no room for a stem.
+        for (name, ext) in [(a(251), ".png"), (a(255), ""), (a(250), ".png"), ("ộ".repeat(251), ".txt"), (a(1), &*long_ext),
+            (emoji.repeat(125) + "a", ".txt"), (emoji.repeat(125), ".txt"), ("e\u{301}".repeat(125), ".txt"), ("ee\u{301}".repeat(83), ".txt"), (format!("a.{}", a(253)), "")] {
+            let name = name + ext;
+            let d = crate::common::dir("zip-long");
+            let made = zip(&choose(&d, &[&name, &name, &name])).unwrap();
+            let names: Vec<_> = entries(&made).into_iter().map(|e| e.0).collect();
+            let out = files(&extract(&FileContext::new([made]).items[0]).unwrap());
+            let mut texts: Vec<_> = out.values().map(String::as_str).collect();
+            texts.sort();
+            assert_eq!((texts, names[0].as_str()), (vec!["0", "1", "2"], name.as_str()));
+            for (n, numbered) in names[1..].iter().enumerate() {
+                assert!(numbered.encode_utf16().count() <= 255, "{numbered}");
+                let end = format!(" ({}){ext}", n + 1);
+                let stem = numbered.strip_suffix(&end).unwrap_or_else(|| panic!("{numbered} does not end in {end}"));
+                let next = name.strip_prefix(stem).unwrap().chars().next();
+                assert!(!stem.is_empty() && next != Some('\u{301}'), "{numbered}");
+            }
+        }
+        // Different names that are the same when they are shortened, chosen and in a foreign zip; also in one case only.
+        let d = crate::common::dir("zip-long-same");
+        let (x, y) = (a(250) + "x.txt", a(250) + "y.txt");
+        let made = zip(&choose(&d, &[&x, &y, &x, &y])).unwrap();
+        assert_eq!(files(&extract(&FileContext::new([made]).items[0]).unwrap()).len(), 4);
+        let upper = y.to_uppercase();
+        let zip = foreign(d.join("foreign.zip"), &[(&x, "1"), (&y, "2"), (&y, "3"), (&x, "4"), (&upper, "5")]);
+        assert_eq!(files(&extract(&zip).unwrap()).into_values().collect::<HashSet<_>>().len(), 5);
+    }
+
     /// A file cannot be the folder itself: its numbered name would be beside that folder.
     #[test]
     fn nothing_is_extracted_outside_the_folder() {
@@ -267,5 +320,15 @@ mod tests {
         let t = Instant::now();
         assert!(extract(&same).unwrap().join("same (2999).txt").exists());
         assert!(t.elapsed() < Duration::from_secs(20), "extract: {:?}", t.elapsed());
+        // Many names that are one when they are shortened.
+        let long: Vec<_> = (0..1500).map(|i| format!("{}{i:04}", "a".repeat(251))).flat_map(|n| [n.clone(), n]).collect();
+        let many = foreign(d.join("long.zip"), &long.iter().map(|n| (n.as_str(), "")).collect::<Vec<_>>());
+        let t = Instant::now();
+        assert_eq!(std::fs::read_dir(extract(&many).unwrap()).unwrap().count(), 3000);
+        assert!(t.elapsed() < Duration::from_secs(20), "long: {:?}", t.elapsed());
+        let chosen: Vec<_> = (0..50_000).map(|i| format!("{}{i:05}", "a".repeat(250))).flat_map(|name| { let i = Item { path: PathBuf::new(), name, kind: FileKind::Other }; [i.clone(), i] }).collect();
+        let t = Instant::now();
+        assert_eq!(entry_names(&chosen).into_iter().collect::<HashSet<_>>().len(), 100_000);
+        assert!(t.elapsed() < Duration::from_secs(20), "long, zip: {:?}", t.elapsed());
     }
 }
