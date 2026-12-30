@@ -148,6 +148,7 @@ impl Batch {
         while let Some(round) = rounds.pop_front() {
             if round.is_empty() { continue; }
             let mut state = vec![State::Waiting; round.len()];
+            let mut has_folder = vec![false; round.len()];
             let (mut results, known) = (Vec::new(), made.len());
             let feed = |w: &mut dyn Write| self.feed(&round, &made[..known], w);
             let exit = if line.cancelled { Exit::Crashed } else {
@@ -160,7 +161,8 @@ impl Batch {
                             return true;
                         }
                         FromWorker::Made(n) => {
-                            if state.get(n as usize) != Some(&State::Started) { return false; }
+                            // Once for each file.
+                            if state.get(n as usize) != Some(&State::Started) || std::mem::replace(&mut has_folder[n as usize], true) { return false; }
                             let item = &self.items[round[n as usize]];
                             if let Some(folder) = self.work.folder(&item.path) { report(item, Told::Made(folder)); }
                             return true;

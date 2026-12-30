@@ -42,7 +42,7 @@ pub struct Job {
     /// What can still be taken back.
     pub undo: Vec<Undo>,
     /// Folders that were made for the results. An undo removes those that are empty then.
-    pub made: Vec<PathBuf>,
+    pub made: HashSet<PathBuf>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
     /// Results that an undo took back or did not find any more.
@@ -67,7 +67,7 @@ pub enum News { /** It waited or was just added; now it runs. */ Began(u64), End
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), made: Vec::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), made: HashSet::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     fn can_undo(&self) -> bool { !self.status.active() && matches!(self.undone, Taken::No | Taken::NotAll) && !self.undo.is_empty() }
@@ -169,7 +169,7 @@ impl Jobs {
             let job = self.list.iter_mut().find(|j| Some(j.id) == running);
             match (event, job, running) {
                 (Event::Started(file), Some(j), _) => (j.current, j.started) = (Some(file), j.started + 1),
-                (Event::Made(folder), Some(j), _) => j.made.push(folder),
+                (Event::Made(folder), Some(j), _) => { j.made.insert(folder); }
                 (Event::Item(result, undo), Some(j), _) => { j.items.push(result); j.undo.extend(undo); }
                 (Event::Ended, _, Some(id)) => { self.running = None; self.finish(id); news.push(News::Ended(id)); self.start_next(); }
                 (Event::Tell(n), ..) => news.push(n),
