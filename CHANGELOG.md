@@ -6,16 +6,43 @@ Gdra uses semantic versioning while it is 0.x:
 
 ## Unreleased
 
+### Added
+- Explorer menu: right-click files and choose "Gdra" to convert, compress, edit, zip or extract. It is off until you turn it on. On Windows 11 it is under "Show more options". Windows hides it when more than 100 files are selected.
+- Pages for Images, Audio, Files and clipboard, Image scan, Wheel, Explorer menu, Activity and General. Each feature has a switch; one that is off is also gone from the wheel and the Explorer menu.
+- Images from the Images page run as jobs: they are listed in Activity and can be undone and retried.
+- Long jobs show a notice with progress and Cancel. Exit asks before it stops a running job.
+- A file in quarantine can be deleted for good.
+- The whole window works with the keyboard and with screen readers, and follows Windows high contrast.
+- Files given to a second Gdra on the command line are added to the one that runs.
+
+### Changed
+- New window and tray menu, drawn by Gdra itself without a graphics driver. Gdra in the tray needs a few MB of memory instead of about 15. Images are decoded in a separate process that ends after the job; it needs as much memory as the images do.
+- Compress and Convert are one page. "Keep format" is the first format in the list.
+- Settings are now in `settings.txt`. The settings, presets, history and quarantine of 0.4 are taken over. The old settings file stays as it is, so 0.4 still starts with it.
+- Turning the wheel off, also from the tray, lasts after a restart.
+- Cancel stops in the middle of an image, not only between two images.
+- An image that needs more memory than is free is refused before it is opened. A file that crashes the decoder fails alone; the others go on.
+- "Save clipboard as a file" needs an Explorer folder or the desktop in front. With another program in front it says so and saves nothing; before, the file went to the desktop.
+
+### Removed
+- The "Background opacity" slider: Windows sets the tint itself. The switch for transparency stays.
+- The fade between light and dark.
+
+### Fixed
+- An image that is too large for the 2 GB scan sandbox was called dangerous and quarantined. It is now "Could not be scanned" and stays where it is.
+- Move to another drive: if Gdra or the PC stopped on the way, half a file could be left under the final name. A file that is locked is now left in place instead of ending up in both folders.
+- Copy to, with a destination inside the copied folder, copied the copy into itself without end.
+- Zip read every file into memory at once and failed on files over 4 GB.
+- File info did not show the dimensions of WebP, AVIF and SVG images.
+
+## v0.4.1
+
 ### Fixed
 - An image could be overwritten by its own result: with "Overwrite existing files" on, the output folder set to the image's folder and the format kept. No input of a job is ever replaced now, whatever the settings and however its path is written.
 - Two dangerous files with the same content, quarantined in the same second, got the same name and one was lost. Every file now has its own name, and restore never replaces a file.
 - Two images that differ only in extension (`a.png`, `a.jpg`), or in the part after a dot (`b.v1.png`, `b.v2.png`), no longer end up in one output file.
 - SVG to PNG could save the SVG text under a `.png` name when it was smaller.
 - Convert to TGA from the wheel failed with "Output failed validation".
-- An image that is too large for the 2 GB scan sandbox was called dangerous and quarantined. It is now "Could not be scanned" and stays where it is.
-- Move to another drive: if Gdra or the PC stopped on the way, half a file could be left under the final name. A file that is locked is now left in place instead of ending up in both folders.
-- Copy to, with a destination inside the copied folder, copied the copy into itself without end.
-- Zip read every file into memory at once and failed on files over 4 GB.
 - Cancelling an audio conversion could leave a `.gdra-*.tmp` file behind when ffmpeg on `PATH` is a Chocolatey or Scoop shim.
 
 ### Changed
