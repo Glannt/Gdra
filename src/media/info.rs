@@ -22,7 +22,7 @@ pub fn read(path: &Path) -> Vec<Field> {
         out.push(("File system", "Read-only", if m.permissions().readonly() { "Yes" } else { "No" }.into()));
     }
     if crate::domain::conversion::is_supported_image(path) {
-        if let Ok((w, h)) = image::image_dimensions(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
+        if let Ok((w, h, _)) = crate::engine::decoder::header(path) { out.push(("Image", "Dimensions", format!("{w} × {h} px"))); }
         match exif(path) {
             Some(raw) => {
                 let e = parse_exif(&raw);
@@ -213,6 +213,22 @@ mod tests {
         // Truncated / garbage input never panics.
         for cut in 0..b.len() { let _ = parse_exif(&b[..cut]); }
         assert_eq!(parse_exif(b"garbage"), Exif::default());
+    }
+
+    /// The old dialog of the queue showed them for every format that Gdra opens.
+    #[test]
+    fn every_image_format_has_dimensions() {
+        let d = std::env::temp_dir().join(format!("gdra-info-size-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let img = image::DynamicImage::new_rgb8(40, 30);
+        img.save(d.join("a.png")).unwrap();
+        img.save(d.join("a.avif")).unwrap();
+        std::fs::write(d.join("a.webp"), &*webp::Encoder::from_image(&img).unwrap().encode(80.0)).unwrap();
+        std::fs::write(d.join("a.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='2000' height='1500'/>").unwrap();
+        let of = |name: &str| read(&d.join(name)).into_iter().find(|f| f.1 == "Dimensions").map(|f| f.2);
+        for name in ["a.png", "a.avif", "a.webp"] { assert_eq!(of(name).as_deref(), Some("40 × 30 px"), "{name}"); }
+        assert_eq!(of("a.svg").as_deref(), Some("2000 × 1500 px"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
