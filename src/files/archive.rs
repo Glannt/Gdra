@@ -2,7 +2,7 @@
 use super::transfer::split_name;
 use crate::domain::{context::{FileKind, Item}, output::{self, Temp}, reason::Reason};
 use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, path::{Path, PathBuf}};
-use zip::{ZipReadOptions, read::Config, result::ZipError, unstable::read::ZipIterable};
+use zip::{ZipReadOptions, read::{Config, ZipFileEntry}, result::ZipError, unstable::read::ZipIterable};
 
 /// All items into one .zip next to the first item (Aggregate, ordered as selected).
 pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
@@ -71,29 +71,38 @@ pub fn extract(item: &Item) -> Result<PathBuf, String> {
     temp.publish(dir, &split_name(item).0, "").map_err(|e| e.to_string())
 }
 
+/// Where the entry goes in the folder. Zip-slip: a name with ".." out of the folder or one that Windows would change is
+/// refused, not cleaned up; so is a file that would be the folder itself (".", "x/..").
+fn place(entry: &ZipFileEntry) -> Result<PathBuf, String> {
+    entry.enclosed_name().filter(|p| entry.is_dir() || p.file_name().is_some())
+        .ok_or_else(|| Reason::UnsafeZip.text(&entry.name().unwrap_or_default()))
+}
+
 fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     let open = || File::open(archive).map_err(|e| e.to_string());
     // `ZipArchive` knows only the last of several entries with the same name.
     let mut zip = ZipIterable::try_new(open()?, Config::default()).map_err(|e| e.to_string())?;
     if zip.len() > EXTRACT_MAX_ENTRIES { return Err(Reason::ZipTooManyEntries.key().into()); }
+    // All names first: a refused archive has written nothing.
+    for entry in zip.files().map_err(|e| e.to_string())? { place(&entry.map_err(|e| e.to_string())?)?; }
     let (mut content, mut written, mut numbers) = (open()?, 0u64, HashMap::new());
     for entry in zip.files().map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.name().unwrap_or_default().into_owned();
-        // Zip-slip: names with "..", drive letters or absolute paths are refused, not cleaned up.
-        let Some(rel) = entry.enclosed_name() else { return Err(Reason::UnsafeZip.text(&name)); };
+        let rel = place(&entry)?;
         if entry.is_symlink() { continue; } // a link could point outside the folder
-        let out = to.join(rel);
+        let out = to.join(&rel);
         // `to` was empty: what is in the way came from this archive.
         let why = |e: io::Error| if e.kind() == ErrorKind::AlreadyExists { Reason::ZipSameName.text(&name) } else { e.to_string() };
         if entry.is_dir() { std::fs::create_dir_all(&out).map_err(why)?; continue; }
-        if let Some(p) = out.parent() { std::fs::create_dir_all(p).map_err(why)?; }
+        let (Some(dir), Some(file)) = (out.parent(), rel.file_name()) else { return Err(Reason::UnsafeZip.text(&name)); };
+        std::fs::create_dir_all(dir).map_err(why)?;
         let packed = entry.compressed_size();
         let mut entry = entry.with_reader(&mut content, ZipReadOptions::new()).map_err(|e| match e {
             ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => Reason::ZipPassword.key().into(),
             e => e.to_string(),
         })?;
-        let mut f = create(out, &mut numbers).map_err(why)?;
+        let mut f = create(dir, &file.to_string_lossy(), &mut numbers).map_err(why)?;
         // Count real bytes, not the header's claim, and stop at the limit.
         let left = EXTRACT_MAX_BYTES - written;
         let n = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut f).map_err(|e| e.to_string())?;
@@ -104,18 +113,18 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A new file. To Windows "a.png" and "A.PNG" are one name, and some zips have the same name twice: the later file gets
-/// the next free number. `numbers` has the last one of each name, so 100,000 files of one name do not all start at 1.
-fn create(out: PathBuf, numbers: &mut HashMap<String, u32>) -> io::Result<File> {
-    let new = |p: &Path| File::create_new(p).map_err(|e| output::explain(e, p));
+/// A new file in `dir`, never beside it. To Windows "a.png" and "A.PNG" are one name, and some zips have the same name twice: the
+/// later file gets the next free number. `numbers` has the last one of each name, so 100,000 files of one name do not all start at 1.
+fn create(dir: &Path, name: &str, numbers: &mut HashMap<String, u32>) -> io::Result<File> {
+    let new = |name: &str| { let p = dir.join(name); File::create_new(&p).map_err(|e| output::explain(e, &p)) };
     let taken = |f: &io::Result<File>| f.as_ref().is_err_and(|e| e.kind() == ErrorKind::AlreadyExists);
-    let mut file = new(&out);
+    let mut file = new(name);
     if !taken(&file) { return file; }
-    let n = numbers.entry(out.to_string_lossy().to_uppercase()).or_default();
-    let item = Item { name: out.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: out, kind: FileKind::Other };
+    let item = Item { path: dir.join(name), name: name.into(), kind: FileKind::Other };
+    let n = numbers.entry(item.path.to_string_lossy().to_uppercase()).or_default();
     while taken(&file) {
         *n += 1;
-        file = new(&item.path.with_file_name(numbered(&item, *n)));
+        file = new(&numbered(&item, *n));
     }
     file
 }
@@ -170,7 +179,7 @@ mod tests {
     /// A zip with these entries, also when two have the same name, which no library writes. The names are equally long.
     fn foreign(path: PathBuf, all: &[(&str, &str)]) -> Item {
         let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-        let other = |i: usize, name: &str| format!("{i:0>w$}", w = name.len());
+        let other = |i: usize, name: &str| if name.is_empty() { String::new() } else { format!("{i:0>w$}", w = name.len()) };
         for (i, (name, text)) in all.iter().enumerate() { z.start_file(other(i, name), zip::write::SimpleFileOptions::default()).unwrap(); io::Write::write_all(&mut z, text.as_bytes()).unwrap(); }
         z.finish().unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
@@ -199,6 +208,40 @@ mod tests {
         let e = extract(&foreign(d.join("under.zip"), &[("a", "1"), ("A/b.txt", "2")])).unwrap_err();
         assert_eq!(e, "The same name twice in the zip: A/b.txt");
         assert!(!d.join("under").exists());
+    }
+
+    /// A file cannot be the folder itself: its numbered name would be beside that folder.
+    #[test]
+    fn nothing_is_extracted_outside_the_folder() {
+        let is_folder = [".", "x/..", "/c:", "", "./.", "..", ". ", "...", "x/...", ".. "];
+        let mut zips: Vec<Vec<&str>> = is_folder.iter().map(|n| vec!["a.txt", n, "b.txt"]).collect();
+        zips.extend([vec!["."], vec!["."; 3], vec!["a.txt", ".", "x/..", "/c:", ""]]);
+        for names in zips {
+            for bad_crc in [false, true] {
+                let d = crate::common::dir("zip-outside");
+                let zip = foreign(d.join("z.zip"), &names.iter().map(|n| (*n, "evil")).chain([("last.txt", "last")]).collect::<Vec<_>>());
+                if bad_crc {
+                    let mut bytes = std::fs::read(&zip.path).unwrap();
+                    let last = bytes.windows(4).rposition(|b| b == b"PK\x01\x02").unwrap();
+                    bytes[last + 16] ^= 1;
+                    std::fs::write(&zip.path, bytes).unwrap();
+                }
+                let e = extract(&zip);
+                let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|f| f.unwrap().file_name()).collect();
+                assert_eq!(left, ["z.zip"], "{names:?}, wrong CRC: {bad_crc}, {e:?}");
+                assert_eq!(Reason::parse(&e.unwrap_err()).0, Reason::UnsafeZip, "{names:?}");
+            }
+        }
+        // Also when nobody looked at the name before.
+        let d = crate::common::dir("zip-create");
+        let to = d.join("to");
+        std::fs::create_dir(&to).unwrap();
+        for name in [".", ".", ". ", "..."] { create(&to, name, &mut HashMap::new()).unwrap(); }
+        assert_eq!((std::fs::read_dir(&d).unwrap().count(), std::fs::read_dir(&to).unwrap().count()), (1, 4));
+        // As a folder it does nothing; many archives begin with "./".
+        let d = crate::common::dir("zip-inside");
+        let out = extract(&foreign(d.join("z.zip"), &[("./", ""), ("x/../", ""), ("/", ""), ("./a.txt", "1")])).unwrap();
+        assert_eq!((files(&out), std::fs::read_dir(&d).unwrap().count()), (is(&[("a.txt", "1")]), 2));
     }
 
     /// The bytes that are read count, also when the files stay small.
