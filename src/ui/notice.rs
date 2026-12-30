@@ -1,5 +1,5 @@
 //! The small window at the bottom right that says what became of a job or shortcut. There is one; the newest replaces it.
-use super::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, pages::images::SHIELD, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
+use super::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, pages::images::SHIELD, text::{Align, Overflow, Style, TextEngine}, widgets::*, window::{Kind, Spec, View}};
 use crate::{app::{Act, App, Command, jobs::{Job, Status, Undone}}, domain::{reason::{Reason, os_code}, registry::{self, Op, Text}}, ipc::Work, security};
 use std::{path::{Path, PathBuf}, time::Duration};
 
@@ -59,11 +59,12 @@ fn say(icon: char, title: &str, detail: String) -> Content { Content { icon, tit
 
 fn of_undone(u: &Undone, l: Lang) -> Content {
     let Some((path, why)) = &u.refused else { return say(UNDO, l.tr("Undone", "Đã hoàn tác"), count(u.count, l)) };
-    let mut title = [l.tr("Not undone: ", "Chưa hoàn tác: "), &name(path)].concat();
+    let name = name(path);
+    let mut title = [l.tr("Not undone: ", "Chưa hoàn tác: "), &name].concat();
     let mut detail = Vec::new();
     if Reason::parse(why).0 == Reason::Changed { title += l.tr(" was changed.", " đã bị sửa."); } else { detail.push(reason(why, l)); }
     if u.count > 0 { detail.push([l.tr("Undone: ", "Đã hoàn tác: "), &count(u.count, l)].concat()); }
-    Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::WARNING, &title, detail.join(". ")) }
+    Content { name, buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::WARNING, &title, detail.join(". ")) }
 }
 
 const UNDO: char = '\u{E7A7}';
@@ -79,7 +80,7 @@ const CANCEL: Text = ("Cancel", "Hủy");
 const DETAILS: Text = ("Details", "Chi tiết");
 
 #[derive(Default, Debug, PartialEq)]
-struct Content { icon: char, title: String, detail: String, done: Option<f32>, buttons: Vec<(Text, Act)> }
+struct Content { icon: char, title: String, detail: String, /** Of a file, in the title or the detail: it gives way where they are too long. */ name: String, done: Option<f32>, buttons: Vec<(Text, Act)> }
 
 pub fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into() }
 pub fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
@@ -128,35 +129,45 @@ pub fn op_title(op: Op, l: Lang) -> String {
 fn of_job(j: &Job, l: Lang) -> Content {
     let title = job_title(&j.work, l);
     let good: Vec<&PathBuf> = j.items.iter().filter_map(|i| i.output.as_ref().ok()).collect();
-    let bad = j.items.iter().find_map(|i| i.output.as_ref().err().map(|e| format!("{}: {}", name(&i.input), reason(e, l)))).unwrap_or_default();
+    let (bad, name_of_bad) = j.items.iter().find_map(|i| i.output.as_ref().err().map(|e| (format!("{}: {}", name(&i.input), reason(e, l)), name(&i.input)))).unwrap_or_default();
     let image = match &j.work { Work::Op { op: Op::Convert(f), .. } => Some(f), _ => None };
     let results = good.first().map(|p| and_more(name(p), good.len(), l)).unwrap_or_default();
     let mut buttons = Vec::new();
     if !j.status.active() && j.undo_open(Duration::MAX) { buttons.push((("Undo", "Hoàn tác"), Act::Undo(j.id))); }
     if let Some(first) = good.first().filter(|_| !j.status.active()) { buttons.push((SHOW, Act::Reveal((*first).clone()))); }
     match j.status {
-        Status::Queued => Content { icon: WAITS, title, detail: waits(j, l), done: None, buttons: vec![(CANCEL, Act::Cancel(j.id))] },
+        Status::Queued => Content { icon: WAITS, title, detail: waits(j, l), buttons: vec![(CANCEL, Act::Cancel(j.id))], ..Content::default() },
         Status::Running => Content {
             icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: j.current.as_deref().map(name).unwrap_or_default(), done: Some(j.progress()),
-            buttons: vec![(CANCEL, Act::Cancel(j.id))],
+            buttons: vec![(CANCEL, Act::Cancel(j.id))], ..Content::default()
         },
         Status::Succeeded => {
             let title = match image {
                 Some(f) => format!("{} {} {} {}", l.tr("Converted", "Đã chuyển"), good.len(), l.tr(if good.len() == 1 { "image to" } else { "images to" }, "ảnh sang"), f.label()),
                 None => format!("{title}, {}", l.tr("done", "xong")),
             };
-            Content { icon: icon::CHECK, title, detail: results, done: None, buttons }
+            Content { icon: icon::CHECK, title, detail: results, buttons, ..Content::default() }
         }
         Status::Partial => {
             buttons.push((DETAILS, Act::Details));
-            Content { icon: icon::WARNING, title: format!("{}, {}", l.tr("Partly done", "Xong một phần"), part(good.len(), j.total, l)), detail: bad, done: None, buttons }
+            Content { icon: icon::WARNING, title: format!("{}, {}", l.tr("Partly done", "Xong một phần"), part(good.len(), j.total, l)), detail: bad, name: name_of_bad, done: None, buttons }
         }
         Status::Failed => {
             let title = if image.is_some() { l.tr("Not converted", "Không chuyển đổi được").into() } else { format!("{title}, {}", l.tr("failed", "lỗi")) };
-            Content { icon: icon::FAILED, title, detail: bad, done: None, buttons: vec![(DETAILS, Act::Details)] }
+            Content { icon: icon::FAILED, title, detail: bad, name: name_of_bad, done: None, buttons: vec![(DETAILS, Act::Details)] }
         }
-        Status::Cancelled => Content { icon: INFO, title: format!("{title}, {}", l.tr("cancelled", "đã hủy")), detail: results, done: None, buttons },
+        Status::Cancelled => Content { icon: INFO, title: format!("{title}, {}", l.tr("cancelled", "đã hủy")), detail: results, buttons, ..Content::default() },
     }
+}
+
+/// `text` for a line of `width`: what is too much is taken out of the middle of `name`, but its extension stays.
+fn fit(engine: &TextEngine, text: &str, name: &str, style: Style, width: f32) -> String {
+    /// Room for ".jpeg" behind the dots and as much before them.
+    const LEAST: f32 = 80.0;
+    let wide = |s: &str| engine.measure(s, style, f32::INFINITY).0;
+    let over = wide(text) - width;
+    // Kerning beside the name can add a part of a pixel.
+    if name.is_empty() || over <= 0.0 { text.into() } else { text.replacen(name, &engine.shortened(name, style, (wide(name) - over - 1.0).max(LEAST)), 1) }
 }
 
 const ID: Id = Id::new("notice");
@@ -173,15 +184,20 @@ impl View for Notice {
         ui.space(4.0);
         let head = ui.row(32.0).cut_left(16.0).cut_right(4.0);
         ui.draw_text(c.icon.encode_utf8(&mut [0; 4]), Style::Icon, head.at_left(16.0, 16.0), Align::Center, Overflow::End, color);
-        label(ui, head.cut_left(28.0).cut_right(36.0), &c.title, Style::Strong, Align::Left, Overflow::End, t.text);
+        let r = head.cut_left(28.0).cut_right(36.0);
+        ui.text_node(r, Role::Text, &c.title, t.text);
+        ui.draw_text(&fit(ui.text, &c.title, &c.name, Style::Strong, r.w), Style::Strong, r, Align::Left, Overflow::End, t.text);
         if icon_button(ui, ID.at(0), head.at_right(32.0, 32.0), icon::CLOSE, l.tr("Close", "Đóng")) { ui.close(); }
 
         let inside = |r: Rect| r.cut_left(44.0).cut_right(16.0);
         if !c.detail.is_empty() {
-            // Beside buttons the detail has one line, alone it has two.
-            let (h, overflow) = if c.buttons.is_empty() { (ui.text.measure(&c.detail, Style::Caption, WIDTH - 60.0).1.min(32.0), Overflow::Wrap) } else { (16.0, Overflow::End) };
+            let shown = fit(ui.text, &c.detail, &c.name, Style::Caption, WIDTH - 60.0);
+            // Beside buttons the detail has one line, alone it has two, and so has a reason that is long by itself.
+            let h = if c.buttons.is_empty() || !c.name.is_empty() { ui.text.measure(&shown, Style::Caption, WIDTH - 60.0).1 } else { 16.0 };
+            let (h, overflow) = if h > 16.0 && h <= 32.0 { (h, Overflow::Wrap) } else { (16.0, Overflow::End) };
             let r = inside(ui.row(h));
-            label(ui, r, &c.detail, Style::Caption, Align::Left, overflow, t.text2);
+            ui.text_node(r, Role::Text, &c.detail, t.text2);
+            ui.draw_text(&shown, Style::Caption, r, Align::Left, overflow, t.text2);
         }
         if let Some(done) = c.done {
             ui.space(12.0);
@@ -266,6 +282,19 @@ mod tests {
         assert_eq!(both(0, Reason::InUse, "x (os error 32)"), [["Not undone: a.png", "In use by another program"], ["Chưa hoàn tác: a.png", "Đang được chương trình khác dùng"]]);
         assert_eq!(both(11, Reason::Windows, "x (os error 23)")[0], ["Not undone: a.png", "Windows error 23. Undone: 11 files"]);
         assert_eq!(both(11, Reason::Changed, ""), [["Not undone: a.png was changed.", "Undone: 11 files"], ["Chưa hoàn tác: a.png đã bị sửa.", "Đã hoàn tác: 11 tệp"]]);
+    }
+
+    #[test]
+    fn a_long_name_gives_way_to_the_reason() {
+        let e = TextEngine::new().unwrap();
+        let fit = |text: &str, name| fit(&e, text, name, Style::Caption, 300.0);
+        let name = "ảnh bìa mùa hè 2026 – bản cuối cùng gửi in.jpeg";
+        for reason in ["Ảnh hỏng hoặc không được hỗ trợ", "A folder cannot be moved to another drive. Use Copy to."] {
+            let shown = fit(&format!("{name}: {reason}"), name);
+            let (start, end) = shown.split_once('…').unwrap();
+            assert!(name.starts_with(start) && !start.is_empty() && end.ends_with(&format!(".jpeg: {reason}")), "{shown}");
+        }
+        assert_eq!(fit("a.png: Blocked", "a.png"), "a.png: Blocked");
     }
 
     #[test]

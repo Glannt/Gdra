@@ -168,15 +168,28 @@ impl TextEngine {
             _ => {
                 #[cfg(test)]
                 self.cut.borrow_mut().push(s.to_string());
-                let (mut room, full) = (max, self.layout(&utf16(s), style, f32::INFINITY, Align::Left)?);
-                loop {
-                    let l = self.create(&self.shorten(&utf16(s), &full, natural.w, style, room, overflow)?, style, f32::INFINITY, Align::Left)?;
-                    // Kerning beside the dots can add a part of a pixel.
-                    if l.w <= max + 0.01 || room <= 0.0 { break Ok(l); }
-                    room -= l.w - max + 0.1;
-                }
+                Ok(self.fitting(s, natural.w, style, max, overflow)?.1)
             }
         })
+    }
+
+    /// `s` with "…" in its middle where it is wider than `max`, for a part of a longer text.
+    pub fn shortened(&self, s: &str, style: Style, max: f32) -> String {
+        let w = self.measure(s, style, f32::INFINITY).0;
+        if w <= max { return s.into(); }
+        self.fitting(s, w, style, max, Overflow::Middle).map_or_else(|_| s.into(), |(short, _)| String::from_utf16_lossy(&short))
+    }
+
+    /// `s`, which is `w` wide, cut to `max`.
+    fn fitting(&self, s: &str, w: f32, style: Style, max: f32, overflow: Overflow) -> Result<(Vec<u16>, Laid)> {
+        let (mut room, full) = (max, self.layout(&utf16(s), style, f32::INFINITY, Align::Left)?);
+        loop {
+            let short = self.shorten(&utf16(s), &full, w, style, room, overflow)?;
+            let l = self.create(&short, style, f32::INFINITY, Align::Left)?;
+            // Kerning beside the dots can add a part of a pixel.
+            if l.w <= max + 0.01 || room <= 0.0 { break Ok((short, l)); }
+            room -= l.w - max + 0.1;
+        }
     }
 
     fn cached(&self, key: Key, make: impl FnOnce() -> Result<Laid>) -> Result<Laid> {

@@ -171,6 +171,8 @@ fn jobs(app: &mut App) {
     if let Some(j) = app.jobs.list.iter_mut().find(|j| j.id == 4) { j.undone = Taken::All; }
 }
 
+const LONG: &str = r"D:\Ảnh\ảnh bìa mùa hè 2026 – bản cuối cùng gửi in.jpeg";
+
 /// A notice or a dialog, and the size of its inside.
 fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
     let convert = Work::Op { op: Op::Convert(OutputFormat::WebP), dest: None, suffix: String::new() };
@@ -188,6 +190,8 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
         "notice-done" => { ended(Status::Succeeded, 12, None); Notice::Job(1) }
         "notice-partly" => { ended(Status::Partial, 20, Some((2, "Not enough memory for this image"))); Notice::Job(1) }
         "notice-failed" => { ended(Status::Failed, 1, Some((1, "The content does not match the file type"))); Notice::Job(1) }
+        "notice-long" => { ended(Status::Failed, 1, Some((1, Reason::FolderToOtherDrive.key()))); job.items[0].input = LONG.into(); Notice::Job(1) }
+        "notice-long-changed" => Notice::Undone(Undone { job: 1, count: 0, refused: Some((LONG.into(), Reason::Changed.key().into())) }),
         "notice-folder" => Notice::NoFolder("Ctrl+Alt+V".into()),
         "notice-undone" => Notice::Undone(Undone { job: 1, count: 12, refused: None }),
         "notice-changed" => Notice::Undone(Undone { job: 1, count: 11, refused: Some((r"D:\Ảnh\DSC_0417.webp".into(), Reason::Changed.key().into())) }),
@@ -346,7 +350,7 @@ mod tests {
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (crate::common::dir("small"), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
-            "notice-changed", "notice-refused", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
+            "notice-changed", "notice-refused", "notice-long", "notice-long-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
             "dialog-ffmpeg", "dialog-ffmpeg-down", "dialog-ffmpeg-failed", "dialog-guide", "info-photo", "info-reading", "info-ffmpeg", "info-song", "info-list", "editor-one", "editor-many"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
             let (mut view, size) = scene(name, &dir);
@@ -355,6 +359,23 @@ mod tests {
             text.cut.take();
             image((size.0 as i32, 700), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
             assert_eq!(text.cut.take(), [""; 0], "{name} in {}", lang.tr("English", "Vietnamese"));
+        }
+    }
+
+    #[test]
+    fn a_long_file_name_leaves_room_for_the_reason() {
+        let (dir, text) = (crate::common::dir("long"), TextEngine::new().unwrap());
+        let reasons: Vec<Reason> = (0..).map_while(Reason::from_code).collect();
+        for (why, lang) in reasons.iter().flat_map(|r| [(r, Lang::En), (r, Lang::Vi)]) {
+            let mut app = App::open(&dir, Default::default(), Arc::new(|| {}));
+            let Some((mut notice, size)) = small("notice-long", &mut app) else { unreachable!() };
+            app.jobs.list[0].items[0].output = Err(why.key().into());
+            let (env, mut state) = (Env { text: &text, theme: &theme::DARK, lang, scale: 1.0 }, UiState::default());
+            let mut view = |ui: &mut Ui| notice.ui(ui, &mut app);
+            state.handle(env, size, Event::None, &mut view);
+            text.cut.take();
+            image((size.0 as i32, 200), 1.0, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut view));
+            assert_eq!(text.cut.take(), [""; 0], "{why:?}");
         }
     }
 
