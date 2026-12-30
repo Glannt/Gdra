@@ -23,7 +23,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 name = "gdra"
 path = "src/main.rs"
 
-[[example]] # window_tests.rs packs it where it needs an FFmpeg
+[[example]] # window_tests packs it where it needs an FFmpeg
 name = "fake_ffmpeg"
 path = "tests/fake/ffmpeg.rs"
 

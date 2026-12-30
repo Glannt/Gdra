@@ -150,7 +150,7 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::{history::History, jobs::Status}, domain::registry::Op, media::audio::AudioFormat};
+    use crate::{app::{history::History, jobs::Status}, domain::{conversion::AudioFormat, registry::Op}};
 
     #[test]
     fn only_audio_jobs_wait() {

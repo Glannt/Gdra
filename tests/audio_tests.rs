@@ -1,5 +1,5 @@
 //! Integration tests for `media::audio`. Need ffmpeg on PATH or in Gdra's folder; otherwise each test prints "skip: no ffmpeg".
-use image_converter::media::{audio::{self, AudioFormat}, ffmpeg::{self, Tools}};
+use image_converter::{domain::conversion::AudioFormat, media::{audio, ffmpeg::{self, Tools}}};
 use std::{ffi::OsString, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
 fn tmp(name: &str) -> PathBuf {

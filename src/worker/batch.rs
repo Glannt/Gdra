@@ -1,6 +1,6 @@
 //! Runs one operation over many files: as many at once as fit in memory, and one failure never stops the others.
-use crate::{domain::{context::Item, conversion::{ConversionSettings, OutputFormat}, output::Replace, reason::Reason, registry::{EditParams, Op}},
-    engine::{decoder, edit, pipeline::{self, Plan}}, files::{archive, transfer}, ipc::{FromWorker, Work}, media::{audio, ffmpeg}, security::sandbox::job::ram};
+use crate::{domain::{context::Item, conversion::{ConversionSettings, OutputFormat}, output::Replace, pixels::size, reason::Reason, registry::{EditParams, Op}},
+    engine::{decoder, pipeline::{self, Plan}}, files::{archive, transfer}, ipc::{FromWorker, Work}, media::{audio, ffmpeg}, security::sandbox::job::ram};
 use std::{path::{Path, PathBuf}, sync::{Condvar, Mutex, atomic::{AtomicBool, Ordering}}};
 
 const MB: u64 = 1 << 20;
@@ -101,7 +101,7 @@ fn need(work: &Work, item: &Item) -> u64 {
 /// From measured peaks (02-architecture, 2.3) with P = the pixels at 4 bytes, or 8 for 16-bit colour.
 fn estimate((w, h, pixel): (u32, u32, u32), file: u64, svg: bool, format: OutputFormat, p: &EditParams) -> u64 {
     let area = |w: u32, h: u32| w as u64 * h as u64;
-    let (new_w, new_h) = edit::size(w, h, &EditParams { rotate: 0, ..*p });
+    let (new_w, new_h) = size(w, h, &EditParams { rotate: 0, ..*p });
     let mut pixels = area(w, h).saturating_mul(pixel as u64).max(area(new_w, new_h).saturating_mul(4));
     // Lanczos works in f32: 16 bytes for each pixel of the half-scaled picture.
     if (new_w, new_h) != (w, h) { pixels = pixels.saturating_add(area(w, new_h).saturating_mul(16)); }

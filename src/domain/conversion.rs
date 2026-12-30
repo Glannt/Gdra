@@ -1,4 +1,4 @@
-//! Image formats and the settings of one conversion.
+//! Image and audio formats, and the settings of one image conversion.
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,16 @@ impl OutputFormat {
     pub fn of_path(path: &std::path::Path) -> Self {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         match ext.as_str() { "jpg" | "jpeg" => Self::Jpeg, "tif" => Self::Tiff, e => Self::ALL.into_iter().find(|f| f.extension() == e).unwrap_or(Self::Png) }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioFormat { Mp3, Wav }
+
+impl AudioFormat {
+    pub fn ext(self) -> &'static str { match self { Self::Mp3 => "mp3", Self::Wav => "wav" } }
+    pub fn of_path(p: &Path) -> Option<Self> {
+        match p.extension()?.to_str()?.to_ascii_lowercase().as_str() { "mp3" => Some(Self::Mp3), "wav" => Some(Self::Wav), _ => None }
     }
 }
 

@@ -1,4 +1,4 @@
-//! A picture ready to be drawn, on its way from a worker to a window.
+//! A picture ready to be drawn, on its way from a worker to a window, and what the settings of the editor make of it.
 use super::registry::EditParams;
 
 /// Premultiplied BGRA rows without padding.
@@ -39,6 +39,19 @@ impl Pixels {
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }
     pub fn data(&self) -> &[u8] { &self.data }
+}
+
+/// Size `engine::edit::apply` gives a `w`×`h` image, without decoding it (the editor shows it next to the preview).
+pub fn size(w: u32, h: u32, p: &EditParams) -> (u32, u32) {
+    let (w, h) = if p.max_side > 0 && w.max(h) > p.max_side {
+        // Same rounding as `DynamicImage::resize` (fit inside the box, keep the aspect ratio).
+        let r = p.max_side as f64 / w.max(h) as f64;
+        (((w as f64 * r).round() as u32).max(1), ((h as f64 * r).round() as u32).max(1))
+    } else if p.max_side == 0 && p.scale_pct != 100 {
+        let s = |v: u32| ((v as u64 * p.scale_pct as u64 / 100) as u32).max(1);
+        (s(w), s(h))
+    } else { (w, h) };
+    if p.rotate % 180 == 90 { (h, w) } else { (w, h) }
 }
 
 #[cfg(test)]

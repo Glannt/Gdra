@@ -1,4 +1,4 @@
-//! The image editor's changes to the pixels, and the size they give.
+//! The image editor's changes to the pixels.
 use crate::domain::registry::EditParams;
 use image::{imageops::FilterType, DynamicImage};
 
@@ -18,23 +18,10 @@ pub fn apply(img: DynamicImage, p: &EditParams) -> DynamicImage {
     img
 }
 
-/// Size `apply` gives a `w`×`h` image, without decoding it (the editor shows it next to the preview).
-pub fn size(w: u32, h: u32, p: &EditParams) -> (u32, u32) {
-    let (w, h) = if p.max_side > 0 && w.max(h) > p.max_side {
-        // Same rounding as `DynamicImage::resize` (fit inside the box, keep the aspect ratio).
-        let r = p.max_side as f64 / w.max(h) as f64;
-        (((w as f64 * r).round() as u32).max(1), ((h as f64 * r).round() as u32).max(1))
-    } else if p.max_side == 0 && p.scale_pct != 100 {
-        let s = |v: u32| ((v as u64 * p.scale_pct as u64 / 100) as u32).max(1);
-        (s(w), s(h))
-    } else { (w, h) };
-    if p.rotate % 180 == 90 { (h, w) } else { (w, h) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::pixels::Pixels;
+    use crate::domain::pixels::{Pixels, size};
 
     #[test]
     fn size_matches_apply() {

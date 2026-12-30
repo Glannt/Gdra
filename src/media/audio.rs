@@ -1,19 +1,12 @@
 //! Audio to MP3/WAV via FFmpeg (`convert.audio.mp3`, `convert.audio.wav`). Output goes to a temp file, is probed, then published.
 use super::ffmpeg::{self, Tools};
-use crate::domain::{output::Temp, reason::Reason};
+use crate::domain::{conversion::AudioFormat, output::Temp, reason::Reason};
 use std::{ffi::OsString, path::{Path, PathBuf}, sync::atomic::AtomicBool, time::Duration};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioFormat { Mp3, Wav }
-
 impl AudioFormat {
-    pub fn ext(self) -> &'static str { match self { Self::Mp3 => "mp3", Self::Wav => "wav" } }
     pub fn muxer(self) -> &'static str { self.ext() }
     /// The codec a valid output must carry.
     fn codec(self) -> &'static str { match self { Self::Mp3 => "mp3", Self::Wav => "pcm_s16le" } }
-    pub fn of_path(p: &Path) -> Option<Self> {
-        match p.extension()?.to_str()?.to_ascii_lowercase().as_str() { "mp3" => Some(Self::Mp3), "wav" => Some(Self::Wav), _ => None }
-    }
 }
 
 /// `file:` + absolute path: a name like `- song.mp3` or `pipe:x` is never read as an option or protocol (SPEC §7).

@@ -1,6 +1,5 @@
 //! Operation registry (SPEC §6.2, §9): the only place that decides what the wheel may offer.
-use super::{context::{FileContext, FileKind}, conversion::OutputFormat};
-use crate::media::audio::AudioFormat;
+use super::{context::{FileContext, FileKind}, conversion::{AudioFormat, OutputFormat}};
 
 /// A text for the user: English, Vietnamese.
 pub type Text = (&'static str, &'static str);

@@ -15,6 +15,7 @@ pub mod info;
 pub mod main_window;
 pub mod notice;
 mod pages;
+mod place;
 pub mod season;
 #[cfg(debug_assertions)]
 pub mod shot;

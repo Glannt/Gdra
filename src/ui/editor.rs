@@ -1,7 +1,7 @@
 //! The image editor: size, rotation, mirroring, colour and format for one or more images, with a preview of the first.
 //! The worker sends that picture once; what is turned or made grey after that is done here.
 use super::{canvas::Rect, core::{Id, Key, Ui}, i18n::Lang, notice::{name, reason}, pages::images::slide, text::{Align, Overflow, Style}, widgets::*, window::{Kind, Spec, View}};
-use crate::{app::{Act, App, Command, watch::Watch}, domain::{context::FileContext, conversion::OutputFormat, pixels::Pixels, registry::{self, EditParams, Op, Text}}, engine::edit::size, ipc::{FromWorker, Picture}};
+use crate::{app::{Act, App, Command, watch::Watch}, domain::{context::FileContext, conversion::OutputFormat, pixels::{Pixels, size}, registry::{self, EditParams, Op, Text}}, ipc::{FromWorker, Picture}};
 use std::ops::RangeInclusive;
 
 const ID: Id = Id::new("editor");
