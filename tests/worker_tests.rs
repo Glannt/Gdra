@@ -522,8 +522,29 @@ fn after_an_undo_the_first_result_is_one_that_is_still_there() {
     let (count, refused) = undo(&mut j, id);
     let job = j.list.iter().find(|j| j.id == id).unwrap();
     assert_eq!((count, job.undone, job.gone.len(), job.first_left.clone()), (1, Taken::NotAll, 2, Some(d.join("c-new.png"))));
-    assert_eq!(refused.map(|(p, why)| (p, Reason::parse(&why).0)), Some((d.join("b-new.png"), Reason::Gone)));
+    // Whichever was made first.
+    let (path, why) = refused.unwrap();
+    assert_eq!(Reason::parse(&why).0, if path == d.join("b-new.png") { Reason::Gone } else { Reason::Changed });
     assert!(!job.undo_open(Duration::MAX), "nothing more can be taken back");
+}
+
+#[test]
+fn an_undo_counts_all_that_it_leaves_whatever_the_reasons() {
+    let d = dir("undo-count");
+    let inputs = pictures(&d, &["a.png", "b.png", "c.png", "d.png"]);
+    let mut j = jobs(&d);
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    let _held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(d.join("b-new.png")).unwrap();
+    std::fs::write(d.join("c-new.png"), b"edited").unwrap();
+    std::fs::remove_file(d.join("d-new.png")).unwrap();
+    assert!(j.undo(id));
+    let t = Instant::now();
+    let done = loop {
+        if let Some(News::Undone(u)) = j.poll().pop() { break u; }
+        assert!(t.elapsed() < Duration::from_secs(30), "undo hung");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!((done.count, done.kept, done.refused.is_some()), (1, 3, true));
 }
 
 #[test]

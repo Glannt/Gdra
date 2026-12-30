@@ -60,9 +60,16 @@ fn say(icon: char, title: &str, detail: String) -> Content { Content { icon, tit
 fn of_undone(u: &Undone, l: Lang) -> Content {
     let Some((path, why)) = &u.refused else { return say(UNDO, l.tr("Undone", "Đã hoàn tác"), count(u.count, l)) };
     let name = name(path);
-    let mut title = [l.tr("Not undone: ", "Chưa hoàn tác: "), &name].concat();
+    let mut title = [l.tr("Not undone: ", "Chưa hoàn tác: "), &and_more(name.clone(), u.kept, l)].concat();
     let mut detail = Vec::new();
-    if Reason::parse(why).0 == Reason::Changed { title += l.tr(" was changed.", " đã bị sửa."); } else { detail.push(reason(why, l)); }
+    let changed = l.tr(" was changed", " đã bị sửa");
+    // The reason is that of the first file; the others may have another.
+    match (Reason::parse(why).0 == Reason::Changed, u.kept > 1) {
+        (true, false) => title = [&title, changed, "."].concat(),
+        (true, true) => detail.push([&name, changed].concat()),
+        (false, false) => detail.push(reason(why, l)),
+        (false, true) => detail.push(format!("{name}: {}", reason(why, l))),
+    }
     if u.count > 0 { detail.push([l.tr("Undone: ", "Đã hoàn tác: "), &count(u.count, l)].concat()); }
     let buttons = if Reason::parse(why).0 == Reason::Gone { Vec::new() } else { vec![(SHOW, Act::Reveal(path.clone()))] };
     Content { name, buttons, ..say(icon::WARNING, &title, detail.join(". ")) }
@@ -276,13 +283,17 @@ mod tests {
 
     #[test]
     fn a_refused_undo_names_the_file_and_the_reason() {
-        let both = |count, why: Reason, detail: &str| {
-            let u = Undone { job: 1, count, refused: Some((r"D:\a.png".into(), why.text(detail))) };
+        let of = |count, kept, why: Reason, detail: &str| {
+            let u = Undone { job: 1, count, kept, refused: Some((r"D:\a.png".into(), why.text(detail))) };
             [Lang::En, Lang::Vi].map(|l| { let c = of_undone(&u, l); [c.title, c.detail] })
         };
+        let both = |count, why, detail| of(count, 1, why, detail);
         assert_eq!(both(0, Reason::InUse, "x (os error 32)"), [["Not undone: a.png", "In use by another program"], ["Chưa hoàn tác: a.png", "Đang được chương trình khác dùng"]]);
         assert_eq!(both(11, Reason::Windows, "x (os error 23)")[0], ["Not undone: a.png", "Windows error 23. Undone: 11 files"]);
         assert_eq!(both(11, Reason::Changed, ""), [["Not undone: a.png was changed.", "Undone: 11 files"], ["Chưa hoàn tác: a.png đã bị sửa.", "Đã hoàn tác: 11 tệp"]]);
+        // The others may have other reasons.
+        assert_eq!(of(0, 2, Reason::InUse, ""), [["Not undone: a.png and 1 more", "a.png: In use by another program"], ["Chưa hoàn tác: a.png và 1 tệp khác", "a.png: Đang được chương trình khác dùng"]]);
+        assert_eq!(of(1, 3, Reason::Changed, ""), [["Not undone: a.png and 2 more", "a.png was changed. Undone: 1 file"], ["Chưa hoàn tác: a.png và 2 tệp khác", "a.png đã bị sửa. Đã hoàn tác: 1 tệp"]]);
     }
 
     #[test]

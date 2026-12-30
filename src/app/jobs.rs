@@ -58,7 +58,7 @@ pub fn is_audio(work: &Work) -> bool { matches!(work, Work::Op { op: Op::Audio(_
 
 /// What undo did to the results of a job.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** The first that was not, and the text of a `Reason`. */ pub refused: Option<(PathBuf, String)> }
+pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** Not taken back. */ pub kept: usize, /** The first of these, and the text of a `Reason`. */ pub refused: Option<(PathBuf, String)> }
 
 /// What `Jobs::poll` found.
 #[derive(Debug, Clone, PartialEq)]
@@ -236,7 +236,7 @@ impl Jobs {
         let list = job.undo.iter().cloned().map(ToWorker::Undo).chain(job.made.iter().cloned().map(ToWorker::Made)).collect();
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
-        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone });
+        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, kept: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone });
         job.undone = Taken::Running;
         true
     }
@@ -256,6 +256,7 @@ impl Jobs {
             Some(_) => {}
             None => {
                 let mut u = self.undoing.swap_remove(at);
+                u.result.kept = u.left.len() - u.result.count;
                 // The worker did not start or broke down.
                 let missing = u.left.into_iter().flatten().next();
                 u.again |= missing.is_some();
