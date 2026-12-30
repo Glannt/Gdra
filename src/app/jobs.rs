@@ -41,7 +41,8 @@ pub struct Job {
     pub started: usize,
     /// What can still be taken back.
     pub undo: Vec<Undo>,
-    /// Folders that were made for the results. An undo removes those that are empty then.
+    /// Folders that were made for the results. An undo, also of another job with results there, removes those that are empty then.
+    /// shortcut: known by path, so an empty folder that the user made in place of a deleted one goes, too; keep the file id if that matters.
     pub made: HashSet<PathBuf>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
@@ -81,7 +82,7 @@ enum Event { Tell(News), Started(PathBuf), Made(PathBuf), Item(ItemResult, Optio
 
 /// An undo that runs. `left`: results without an answer yet. `gone`: those that are not there any more.
 /// `again`: another try may help. `before`: the state of the job.
-struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, gone: Vec<bool>, again: bool, before: Taken }
+struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, gone: Vec<bool>, again: bool, before: Taken, /** The folders to remove. */ made: HashSet<PathBuf> }
 
 pub struct Jobs {
     pub list: Vec<Job>,
@@ -225,19 +226,22 @@ impl Jobs {
         (!files.is_empty()).then(|| (j.work.clone(), files))
     }
 
-    /// Takes back every result of the job that is still as it was made, and the folders made for them; `poll` tells how it went. False when there is no
+    /// Takes back every result of the job that is still as it was made, and the folders Gdra made for them, whichever job did; `poll` tells how it went. False when there is no
     /// such job or nothing is left to take back. A worker does it: the code of the Recycle Bin keeps 2 MB in the process that
     /// used it.
     pub fn undo(&mut self, id: u64) -> bool {
-        let Some(job) = self.list.iter_mut().find(|j| j.id == id && j.can_undo()) else { return false };
+        let Some(job) = self.list.iter().find(|j| j.id == id && j.can_undo()) else { return false };
+        let folders: HashSet<_> = job.undo.iter().filter_map(|u| u.output().parent()).collect();
+        let others = self.list.iter().filter(|j| !j.status.active()).flat_map(|j| &j.made).filter(|f| folders.contains(f.as_path()));
+        let made: HashSet<PathBuf> = job.made.iter().chain(others).cloned().collect();
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
         let tell = Arc::new(move |answer| { let _ = tx.send(Event::Undo(id, answer)); notify(); });
         let end = tell.clone();
-        let list = job.undo.iter().cloned().map(ToWorker::Undo).chain(job.made.iter().cloned().map(ToWorker::Made)).collect();
+        let list = job.undo.iter().cloned().map(ToWorker::Undo).chain(made.iter().cloned().map(ToWorker::Made)).collect();
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
-        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, kept: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone });
-        job.undone = Taken::Running;
+        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, kept: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone, made });
+        if let Some(job) = self.list.iter_mut().find(|j| j.id == id) { job.undone = Taken::Running; }
         true
     }
 
@@ -268,10 +272,21 @@ impl Jobs {
                     j.first_left = j.items.iter().filter_map(|i| i.output.as_ref().ok()).find(|o| !j.gone.contains(*o)).cloned();
                     j.undone = if u.result.refused.is_none() { Taken::All } else if u.result.count > 0 { Taken::NotAll } else { u.before };
                 }
+                self.forget_folders(u.made);
                 return Some(u.result);
             }
         }
         None
+    }
+
+    /// Of these, a folder without a result that can be taken back is removed or no longer only Gdra's: if one of that name is there
+    /// later, it is the user's.
+    fn forget_folders(&mut self, mut made: HashSet<PathBuf>) {
+        for u in self.list.iter().flat_map(|j| &j.undo) {
+            if made.is_empty() { return; }
+            if let Some(folder) = u.output().parent() { made.remove(folder); }
+        }
+        for j in self.list.iter_mut().filter(|j| !j.status.active()) { j.made.retain(|f| !made.contains(f)); }
     }
 
     /// Forgets finished jobs here and in the history file. Running jobs stay.

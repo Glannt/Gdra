@@ -528,6 +528,43 @@ fn after_an_undo_the_first_result_is_one_that_is_still_there() {
     assert!(!job.undo_open(Duration::MAX), "nothing more can be taken back");
 }
 
+/// The folder of the results goes with the last of them, whichever job made it.
+#[test]
+fn undone_in_any_order_the_jobs_leave_no_folder_that_gdra_made() {
+    let d = dir("undo-folder");
+    let (inputs, out) = (pictures(&d, &["a.png", "b.png"]), d.join("out"));
+    let mut j = jobs(&d);
+    let job = |j: &mut Jobs| run(j, images(OutputFormat::WebP, &out, false), &inputs);
+    for older_first in [true, false] {
+        let (one, two, three) = (job(&mut j), job(&mut j), job(&mut j));
+        for id in if older_first { [one, two, three] } else { [three, two, one] } {
+            assert!(out.exists());
+            assert_eq!(undo(&mut j, id), (2, None));
+        }
+        assert!(!out.exists(), "older first: {older_first}");
+    }
+
+    // The user has the folder now, though Gdra made one of that name before.
+    std::fs::create_dir(&out).unwrap();
+    let (one, two) = (job(&mut j), job(&mut j));
+    for id in [one, two] { undo(&mut j, id); }
+    assert!(names(&out).is_empty());
+
+    // It is not removed with something in it, and not by a job that has no result there.
+    std::fs::remove_dir(&out).unwrap();
+    let (one, two) = (job(&mut j), job(&mut j));
+    std::fs::create_dir(out.join("mine")).unwrap();
+    for id in [one, two] { undo(&mut j, id); }
+    assert_eq!(names(&out), HashSet::from(["mine".to_string()]));
+    std::fs::remove_dir_all(&out).unwrap();
+    let (one, other) = (job(&mut j), run(&mut j, op(Op::Grayscale), &inputs));
+    for made in std::fs::read_dir(&out).unwrap() { std::fs::remove_file(made.unwrap().path()).unwrap(); }
+    undo(&mut j, other);
+    assert!(out.exists());
+    undo(&mut j, one);
+    assert!(!out.exists());
+}
+
 #[test]
 fn an_undo_counts_all_that_it_leaves_whatever_the_reasons() {
     let d = dir("undo-count");
