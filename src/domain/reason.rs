@@ -7,16 +7,16 @@ use super::registry::Text;
 pub enum Reason {
     NeedsFfmpeg, NotAudio, NoAudioStream, ConversionFailed, TookTooLong, BadOutput, Cancelled, Changed, Crashed, Internal,
     SameFolder, Blocked, NoMemory, NotScanned, WrongType, TooLarge, NotZip, UnsafeZip, ZipTooLarge, ZipTooManyEntries,
-    Damaged, InUse, NoAccess, NotFound, DiskFull, NoAnswer,
+    Damaged, InUse, NoAccess, NotFound, DiskFull, NoAnswer, FolderToOtherDrive,
     /// An error of Windows that has no words of its own here; the detail ends with its number.
     Windows,
 }
 
 impl Reason {
-    const ALL: [Self; 27] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
+    const ALL: [Self; 28] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
         Self::Cancelled, Self::Changed, Self::Crashed, Self::Internal, Self::SameFolder, Self::Blocked, Self::NoMemory, Self::NotScanned, Self::WrongType, Self::TooLarge, Self::NotZip,
         Self::UnsafeZip, Self::ZipTooLarge, Self::ZipTooManyEntries, Self::Damaged,
-        Self::InUse, Self::NoAccess, Self::NotFound, Self::DiskFull, Self::NoAnswer, Self::Windows];
+        Self::InUse, Self::NoAccess, Self::NotFound, Self::DiskFull, Self::NoAnswer, Self::FolderToOtherDrive, Self::Windows];
 
     /// English and Vietnamese; the English text is also the stored key.
     pub const fn label(self) -> Text {
@@ -47,6 +47,7 @@ impl Reason {
             Self::NotFound => ("File or folder not found", "Không tìm thấy tệp hoặc thư mục"),
             Self::DiskFull => ("Not enough disk space", "Không đủ dung lượng đĩa"),
             Self::NoAnswer => ("The drive or network folder does not answer", "Ổ đĩa hoặc thư mục mạng không phản hồi"),
+            Self::FolderToOtherDrive => ("A folder cannot be moved to another drive. Use Copy to.", "Không thể di chuyển thư mục sang ổ đĩa khác. Hãy dùng Sao chép tới."),
             Self::Windows => ("Windows error", "Lỗi Windows"),
         }
     }
@@ -73,6 +74,7 @@ impl Reason {
                 Some(39 | 112) => Self::DiskFull,
                 Some(8 | 14 | 1455) => Self::NoMemory,
                 Some(21 | 51 | 53 | 55 | 59 | 64 | 67 | 121 | 1167 | 1222 | 1231 | 1232) => Self::NoAnswer,
+                Some(17) => Self::FolderToOtherDrive, // a file is copied there instead, see `output::rename_no_replace`
                 Some(_) => Self::Windows,
                 None if text.starts_with("Cannot decode ") || text.starts_with("Cannot read SVG ") => Self::Damaged, // v0.4
                 None => Self::Internal,

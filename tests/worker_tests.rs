@@ -443,6 +443,26 @@ fn undo_leaves_a_changed_result_alone_and_says_which() {
     assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "a-new.png"].map(String::from)));
 }
 
+/// It would have to be copied and deleted, which can lose links and streams. Tests this where TEMP and `target` are on
+/// different drives.
+#[test]
+fn a_folder_is_not_moved_to_another_drive_and_the_reason_names_the_way_out() {
+    use image_converter::ui::{i18n::Lang, notice::reason};
+    let d = dir("far");
+    std::fs::create_dir_all(d.join("f/sub")).unwrap();
+    std::fs::write(d.join("f/sub/x.txt"), "x").unwrap();
+    let dest = std::path::absolute(format!("target/gdra-far-{}", std::process::id())).unwrap();
+    if dest.components().next() == d.components().next() { return; }
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut j = jobs(&d);
+    let id = run(&mut j, Work::Op { op: Op::MoveTo, dest: Some(dest.clone()), suffix: String::new() }, &[d.join("f")]);
+    let why = result(wait(&mut j, id), &d.join("f")).clone().unwrap_err();
+    let left = names(&dest);
+    std::fs::remove_dir_all(&dest).unwrap();
+    assert_eq!([Lang::En, Lang::Vi].map(|l| reason(&why, l)), ["A folder cannot be moved to another drive. Use Copy to.", "Không thể di chuyển thư mục sang ổ đĩa khác. Hãy dùng Sao chép tới."], "{why}");
+    assert_eq!((left, std::fs::read(d.join("f/sub/x.txt")).unwrap()), (HashSet::new(), b"x".to_vec()));
+}
+
 /// The destination is inside the copied folder: the copy must not copy itself.
 #[test]
 fn a_folder_can_be_copied_into_itself() {
