@@ -164,11 +164,13 @@ pub fn copy_text(owner: HWND, text: &str) -> bool {
 /// Shows the file selected in its folder.
 pub fn reveal(path: &Path) { let _ = Command::new("explorer").arg("/select,").arg(path).spawn(); }
 
-/// Windows Terminal, or the old console where it is missing.
-pub fn terminal(folder: &Path) {
+/// Windows Terminal, or the old console where it is missing. On a thread, because Windows looks for the folder before it
+/// starts a program in it.
+pub fn terminal(folder: PathBuf) {
     const NEW_CONSOLE: u32 = 0x10;
     // The folder is not an argument: Terminal takes what follows a ";" in its name for another command.
-    if Command::new("wt").args(["-d", "."]).current_dir(folder).spawn().is_err() { let _ = Command::new("cmd").current_dir(folder).creation_flags(NEW_CONSOLE).spawn(); }
+    let start = move || if Command::new("wt").args(["-d", "."]).current_dir(&folder).spawn().is_err() { let _ = Command::new("cmd").current_dir(&folder).creation_flags(NEW_CONSOLE).spawn(); };
+    let _ = std::thread::Builder::new().name("terminal".into()).spawn(start);
 }
 
 #[cfg(test)]

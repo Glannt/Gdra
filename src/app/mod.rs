@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod preview;
 pub mod scan;
 pub mod store;
+mod there;
 pub mod watch;
 
 use crate::{domain::{context::FileContext, registry::{self, Descriptor, Op}}, ipc::Work, win::keys::{Combo, Shortcut}};

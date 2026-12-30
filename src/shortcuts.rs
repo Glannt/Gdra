@@ -1,10 +1,10 @@
 //! What happens after a shortcut, a drag to the wheel or a button of a notice: ask Explorer, open the wheel, start the
 //! job, say what became of it. Runs on the thread of the resident; slow questions go to a thread or worker of their own,
 //! whose answers come back through `later`.
-use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, Item}, menu, modules, reason::Reason, registry::{self, Descriptor, Op}},
+use crate::{app::{Act, App, Choose, host, jobs::News}, domain::{context::{FileContext, FileKind, Item}, menu, modules, reason::Reason, registry::{self, Descriptor, Op}},
     ipc::{FromWorker, Pick, PickKind, Task}, resident, ui::{dialog::{Confirm, Quarantined, SetShortcut}, editor::Editor, ffmpeg::Prompt, i18n::Lang, info::FileInfo, notice::{self, Notice}, season::Season, wheel::Config, wheel_window as wheel, window},
     win::{WM_WORK, hooks::{Hooks, Record, Signal, Want}, keys::{self, Combo, Shortcut}, shell::{self, Found, Query}, system, verb::Call}};
-use std::{cell::{Cell, RefCell}, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
+use std::{cell::{Cell, RefCell}, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed}, mpsc}};
 use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}};
 
 /// Explorer gets this long to say what is selected; after that nothing is.
@@ -228,7 +228,7 @@ fn run(d: &Descriptor, files: FileContext) {
         // The rest reaches the desktop or the clipboard of the user.
         Op::Reveal | Op::Terminal | Op::CopyPath | Op::CopyName | Op::CopyTo | Op::MoveTo if resident::is_isolated() => {}
         Op::Reveal => shell::reveal(&first),
-        Op::Terminal => if let Some(folder) = if first.is_dir() { Some(&*first) } else { first.parent() } { shell::terminal(folder); },
+        Op::Terminal => if let Some(folder) = if files.items[0].kind == FileKind::Folder { Some(&*first) } else { first.parent() } { shell::terminal(folder.into()); },
         Op::CopyPath => if shell::copy_text(main_window(), &lines(|i| i.path.display().to_string())) { say(Notice::Copied(("Path copied", "Đã sao chép đường dẫn"))); },
         Op::CopyName => if shell::copy_text(main_window(), &lines(|i| i.name.clone())) { say(Notice::Copied(("Name copied", "Đã sao chép tên"))); },
         Op::CopyTo | Op::MoveTo => {
@@ -284,7 +284,7 @@ pub fn choose(what: Choose) {
             Choose::Images | Choose::Folder => a.add_images(paths.clone()),
             Choose::Report => {}
         });
-        if let (Choose::Report, Some(to)) = (what, paths.first()) { save_report(to); }
+        if let (Choose::Report, Some(to)) = (what, paths.into_iter().next()) { save_report(to); }
     };
     if resident::is_isolated() { return take(PICK.with_borrow(Vec::clone)); }
     let l = window::lang();
@@ -305,9 +305,11 @@ pub fn choose(what: Choose) {
     if !in_worker(Task::Pick(Pick { kind, title: title.into(), owner }), each, done) { CHOOSING.set(false); }
 }
 
-fn save_report(to: &Path) {
+/// On a thread, because it may be a network drive that is chosen.
+fn save_report(to: PathBuf) {
     let Some(text) = window::app(|a| a.scan_report()) else { return };
-    say(Notice::Report(std::fs::write(to, text).map(|()| to.into()).map_err(|e| e.to_string())));
+    let write = move || { let done = std::fs::write(&to, text); later(move || say(Notice::Report(done.map(|()| to).map_err(|e| e.to_string())))); };
+    if let Err(e) = std::thread::Builder::new().name("report".into()).spawn(write) { say(Notice::Report(Err(e.to_string()))); }
 }
 
 pub fn convert(only_selected: bool) {

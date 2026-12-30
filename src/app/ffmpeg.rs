@@ -1,8 +1,11 @@
 //! FFmpeg as the pages see it: whether it is there, its download when the user asks for one, and its removal. Workers do
 //! all of it. Audio jobs wait in the queue until it works.
-use super::{App, host::{self, Handle}, jobs::{Jobs, is_audio}};
+use super::{App, host::{self, Handle}, jobs::{Jobs, is_audio}, there::There};
 use crate::{domain::{context::FileContext, reason::Reason}, ipc::{FromWorker, Task, Work}, media::install::{self, Step}};
-use std::{path::PathBuf, sync::{Arc, mpsc}};
+use std::{path::{Path, PathBuf}, sync::{Arc, mpsc}, time::{Duration, Instant}};
+
+/// A page that shows it looks again after this time whether it is still there.
+const AGAIN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
@@ -28,17 +31,23 @@ pub struct Ffmpeg {
     /// Only one worker at a time, and none while a copy is removed.
     run: Option<Handle>,
     removing: bool,
+    /// Whether it is still in its folder, which may be on a network drive. Every look is a round of its own.
+    there: There,
+    round: u64,
+    looked: Option<Instant>,
     exe: PathBuf,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
 
+fn is_whole(folder: &Path) -> bool { ["ffmpeg.exe", "ffprobe.exe"].iter().all(|n| folder.join(n).is_file()) }
+
 impl Ffmpeg {
     /// `exe`, `notify`: see `App::open`.
     pub fn new(exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { state: State::Unknown, error: None, not_removed: None, run: None, removing: false, exe, tx, rx, notify }
+        Self { state: State::Unknown, error: None, not_removed: None, run: None, removing: false, there: There::new(is_whole, notify.clone()), round: 0, looked: None, exe, tx, rx, notify }
     }
 
     fn start(&mut self, install: bool) {
@@ -70,14 +79,25 @@ impl Ffmpeg {
     /// For the exit of the program: waits until the worker is gone and its files are deleted.
     pub fn stop(&mut self) { if let Some(h) = self.run.take() { h.stop(); } }
 
-    /// Where it is, when it still is there.
-    pub fn folder(&self) -> Option<&PathBuf> {
-        let (State::Own(f) | State::OnPath(f)) = &self.state else { return None };
-        ["ffmpeg.exe", "ffprobe.exe"].iter().all(|n| f.join(n).is_file()).then_some(f)
+    /// Where it was found.
+    pub fn folder(&self) -> Option<&PathBuf> { if let State::Own(f) | State::OnPath(f) = &self.state { Some(f) } else { None } }
+
+    /// Finds out whether it is still there; when not, it is looked for again.
+    fn check(&mut self) {
+        let (State::Own(folder) | State::OnPath(folder)) = &self.state else { return };
+        if self.there.is_waiting() { return; }
+        (self.round, self.looked) = (self.round + 1, Some(Instant::now()));
+        self.there.ask(folder, self.round);
     }
+    /// The page is shown: finds out how it is, now and then.
+    pub fn show(&mut self) {
+        if self.state == State::Unknown { self.look(); } else if self.looked.is_none_or(|t| t.elapsed() > AGAIN) { self.check(); }
+    }
+    /// It is there, as far as anyone knows and nobody is just looking.
+    fn is_ready(&self) -> bool { self.folder().is_some() && !self.there.is_waiting() }
 
     /// The next one who needs to know looks again, for it may come or go while nobody watches.
-    pub fn forget(&mut self) { if self.run.is_none() && !self.removing { (self.state, self.error, self.not_removed) = (State::Unknown, None, None); } }
+    pub fn forget(&mut self) { if self.run.is_none() && !self.removing && !self.there.is_waiting() { (self.state, self.error, self.not_removed) = (State::Unknown, None, None); } }
 
     fn remove(&mut self) {
         if self.run.is_some() || self.removing { return; }
@@ -87,6 +107,11 @@ impl Ffmpeg {
     }
 
     fn poll(&mut self) {
+        self.there.poll();
+        if self.there.answer() == Some(false) {
+            self.there.forget();
+            if self.folder().is_some() { self.state = State::Unknown; self.look(); }
+        }
         while let Ok(e) = self.rx.try_recv() {
             match e {
                 Event::Answer(FromWorker::Step(s)) => self.state = State::Getting(s),
@@ -106,6 +131,7 @@ impl Ffmpeg {
                 }
                 Event::Removed(why) => {
                     (self.removing, self.not_removed, self.state) = (false, why, State::Unknown);
+                    self.there.forget();
                     self.look();
                 }
             }
@@ -116,16 +142,16 @@ impl Ffmpeg {
 impl App {
     /// Adds a job. One that needs FFmpeg waits until it is there; see `needs_ffmpeg`.
     pub fn submit(&mut self, work: Work, files: FileContext) -> Option<u64> {
-        if is_audio(&work) && self.ffmpeg.folder().is_none() {
+        if is_audio(&work) {
             self.jobs.hold(true);
-            if !self.ffmpeg.is_getting() { self.ffmpeg.look(); }
+            if self.ffmpeg.folder().is_some() { self.ffmpeg.check(); } else if !self.ffmpeg.is_getting() { self.ffmpeg.look(); }
         }
         self.jobs.submit(work, files)
     }
 
     pub(super) fn poll_ffmpeg(&mut self) {
         self.ffmpeg.poll();
-        if self.ffmpeg.folder().is_some() { self.jobs.hold(false); }
+        if self.ffmpeg.is_ready() { self.jobs.hold(false); }
     }
 
     /// Jobs wait for FFmpeg, and only the user can help.
@@ -151,6 +177,27 @@ impl Jobs {
 mod tests {
     use super::*;
     use crate::{app::{history::History, jobs::Status}, domain::{conversion::AudioFormat, registry::Op}};
+
+    #[test]
+    fn an_ffmpeg_on_a_drive_that_does_not_answer_holds_only_audio_jobs() {
+        static HANGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let dir = crate::common::dir("far-ffmpeg");
+        std::fs::write(dir.join("a.wav"), b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+        let mut app = App::open(&dir, PathBuf::new(), Arc::new(|| {}));
+        app.ffmpeg.state = State::OnPath(dir.to_path_buf());
+        app.ffmpeg.there.check = |_| { let _wait = HANGS.lock(); true };
+        let (hang, t) = (HANGS.lock().unwrap(), Instant::now());
+        let id = app.submit(Work::Op { op: Op::Audio(AudioFormat::Mp3), dest: None, suffix: String::new() }, FileContext::new([dir.join("a.wav")])).unwrap();
+        for _ in 0..3 { app.poll(); app.ffmpeg.show(); app.ffmpeg.forget(); }
+        assert!(t.elapsed() < Duration::from_millis(500));
+        assert_eq!((app.jobs.held().collect::<Vec<_>>(), app.needs_ffmpeg()), (vec![id], false), "it waits, and nothing asks for a download");
+        drop(hang);
+        while app.jobs.held().next().is_some() { app.poll(); assert!(t.elapsed() < Duration::from_secs(10)); std::thread::yield_now(); }
+        // Gone since: it is looked for again.
+        app.ffmpeg.there.check = |_| false;
+        app.ffmpeg.check();
+        while app.ffmpeg.folder().is_some() { app.poll(); assert!(t.elapsed() < Duration::from_secs(10)); std::thread::yield_now(); }
+    }
 
     #[test]
     fn only_audio_jobs_wait() {

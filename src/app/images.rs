@@ -1,6 +1,6 @@
 //! The Images page without its looks: the list of files, the options, the job that works on the list and what became of
 //! every file.
-use super::{App, jobs::Job, preview::Preview};
+use super::{App, jobs::Job, preview::Preview, there::There};
 use crate::{domain::{context::{FileContext, FileKind}, conversion::{Compression, ConversionSettings, OutputFormat, is_supported_image}, preset::{self, Preset}, settings::Settings, reason::Reason, undo::Undo}, ipc::{Found, MAX_ITEMS, Verdict, Work, item}};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, mpsc}};
 
@@ -42,6 +42,8 @@ pub struct Images {
     pub limit: Option<(u32, u32)>,
     /// Where the results go instead of `converted` beside each file.
     pub folder: Option<PathBuf>,
+    /// Whether the folder of the results is there.
+    output: There,
     pub preview: Preview,
     pub refused: Refused,
     pub ended: Option<Ended>,
@@ -94,7 +96,7 @@ impl Images {
     /// `exe`, `notify`: see `App::open`.
     pub fn new(exe: PathBuf, notify: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { rows: Vec::new(), selected: None, found: HashMap::new(), limit: None, folder: None, preview: Preview::new(exe, notify.clone()), refused: Refused::default(), ended: None, dragged: false, run: None, adding: 0, tx, rx, notify }
+        Self { rows: Vec::new(), selected: None, found: HashMap::new(), limit: None, folder: None, output: There::new(Path::is_dir, notify.clone()), preview: Preview::new(exe, notify.clone()), refused: Refused::default(), ended: None, dragged: false, run: None, adding: 0, tx, rx, notify }
     }
 
     /// Looks for images in these files and folders on another thread; `poll` puts them on the list. `scan`: they wait for
@@ -112,6 +114,7 @@ impl Images {
         while let Ok(a) = self.rx.try_recv() { self.adding -= 1; self.merge(a); }
         self.follow(jobs);
         self.preview.poll();
+        self.output.poll();
     }
 
     fn merge(&mut self, a: Added) {
@@ -247,6 +250,16 @@ impl App {
     pub fn set_image(&mut self, name: &str, value: &str) {
         self.store.set(name, value);
         self.images.ended = None; // the bar shows the estimate again
+    }
+
+    /// Where the results of the selected image go, else of the first, and whether that folder is there as far as is known.
+    /// Asked anew only for another folder and after a job.
+    pub fn output(&mut self) -> Option<(PathBuf, bool)> {
+        let i = &self.images;
+        let input = i.rows.get(i.selected.unwrap_or(0)).map(|r| &*r.path);
+        let folder = i.folder.clone().or_else(|| Some(self.image_settings().folder(input?)))?;
+        let there = self.images.output.ask(&folder, self.images.ended.is_some() as u64) == Some(true);
+        Some((folder, there))
     }
 
     /// `None`: a folder beside each image.
@@ -446,6 +459,23 @@ mod tests {
         i.began(2, 0, 3);
         i.follow(&[]);
         assert!(!i.is_running(), "a job that is gone does not hold the list");
+    }
+
+    #[test]
+    fn the_page_does_not_wait_for_the_disk_of_the_results() {
+        static HANGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let d = dir("output");
+        let mut a = App::open(&d, PathBuf::new(), Arc::new(|| {}));
+        a.images.output.check = |p| { let _wait = HANGS.lock(); p.is_dir() };
+        assert_eq!(a.output(), None, "no image and no folder");
+        a.images.merge(found(&[d.join("a.png").to_str().unwrap()], false));
+        let (hang, t) = (HANGS.lock().unwrap(), std::time::Instant::now());
+        assert_eq!(a.output(), Some((d.join("converted"), false)));
+        a.set_output(Some(d.to_path_buf()));
+        assert_eq!(a.output(), Some((d.to_path_buf(), false)));
+        assert!(t.elapsed().as_millis() < 500);
+        drop(hang);
+        while a.output() != Some((d.to_path_buf(), true)) { a.poll(); assert!(t.elapsed().as_secs() < 10); std::thread::yield_now(); }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 use crate::{app::{App, Choose, Command, images::{Ended, Images, Row, State as RowState}, preview::Request}, domain::{conversion::{Compression, OutputFormat}, preset::Preset},
     ui::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, notice::{INFO, RUNS, WAITS, name, part, reason}, text::{Align, Overflow, Style}, widgets::*}};
 use crate::ipc::{Picture, Verdict};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const ICON: char = '\u{EB9F}';
 const ADD: char = '\u{E710}';
@@ -24,8 +24,8 @@ const ROW: f32 = 48.0;
 const STRIP: f32 = 32.0;
 
 /// What the page remembers while the window is open.
-pub struct State { split: f32, compare: bool, /** The options are shown when there is one column. */ pub options: bool, pub advanced: bool, /** Where results go or went, whether a job had ended then, and whether the folder is there. */ target: Option<(PathBuf, bool, bool)>, /** Values of the sliders while they are dragged. */ quality: Option<f32>, speed: Option<f32> }
-impl Default for State { fn default() -> Self { Self { split: 0.5, compare: true, options: false, advanced: false, target: None, quality: None, speed: None } } }
+pub struct State { split: f32, compare: bool, /** The options are shown when there is one column. */ pub options: bool, pub advanced: bool, /** Values of the sliders while they are dragged. */ quality: Option<f32>, speed: Option<f32> }
+impl Default for State { fn default() -> Self { Self { split: 0.5, compare: true, options: false, advanced: false, quality: None, speed: None } } }
 
 /// "12 images"
 fn images(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "image" } else { "images" }, "ảnh")) }
@@ -374,7 +374,7 @@ fn what(s: &mut State, ui: &mut Ui, app: &mut App) {
         ui.enabled(lossy, &mut |ui| if let Some(q) = slide(ui, ID.at(56), l.tr("Quality", "Chất lượng"), help, Range { min: 1.0, max: 100.0, step: 1.0 }, now.quality as u32, &mut s.quality) { app.set_image("quality", &q.to_string()); });
     }
     limit(ui, app);
-    output(s, ui, app);
+    output(ui, app);
 }
 
 fn preset(ui: &mut Ui, app: &mut App) {
@@ -421,19 +421,9 @@ fn limit(ui: &mut Ui, app: &mut App) {
     ui.space(8.0);
 }
 
-/// Where the results of the selected image go, else of the first, and whether that folder is there. Asked anew only for
-/// another folder and after a job, because a network drive may take its time.
-fn target(s: &mut State, app: &App) -> Option<(PathBuf, bool)> {
-    let input = app.images.rows.get(app.images.selected.unwrap_or(0)).map(|r| &*r.path);
-    let folder = app.images.folder.clone().or_else(|| Some(app.image_settings().folder(input?)))?;
-    let ended = app.images.ended.is_some();
-    if s.target.as_ref().is_none_or(|t| (&t.0, t.1) != (&folder, ended)) { let there = folder.is_dir(); s.target = Some((folder, ended, there)); }
-    s.target.as_ref().map(|t| (t.0.clone(), t.2))
-}
-
-fn output(s: &mut State, ui: &mut Ui, app: &mut App) {
+fn output(ui: &mut Ui, app: &mut App) {
     let l = ui.lang;
-    let target = target(s, app);
+    let target = app.output();
     let open = |ui: &mut Ui, app: &mut App, r: Rect| {
         let text = l.tr("Open folder", "Mở thư mục");
         ui.enabled(target.as_ref().is_some_and(|t| t.1), &mut |ui| if icon_button(ui, ID.at(66), r, FOLDER, text) && let Some((f, _)) = &target { app.later(Command::Open(f.clone())); });

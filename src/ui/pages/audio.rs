@@ -13,9 +13,7 @@ enum Do { Download, Cancel, Remove }
 
 pub fn ui(ui: &mut Ui, app: &mut App) {
     let l = ui.lang;
-    let there = app.ffmpeg.folder().is_some();
-    // Also when a copy that was there is gone.
-    if ui.canvas().is_none() && ui.is_enabled() && (app.ffmpeg.state == State::Unknown || !there && matches!(app.ffmpeg.state, State::Own(_) | State::OnPath(_))) { app.ffmpeg.look(); }
+    if ui.canvas().is_none() && ui.is_enabled() { app.ffmpeg.show(); }
     let missing = l.tr("FFmpeg is not installed", "Chưa cài FFmpeg");
     let ready = l.tr("is ready", "đã sẵn sàng");
     let normal = |text, what| (text, Look::Normal, true, what);
