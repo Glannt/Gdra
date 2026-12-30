@@ -17,9 +17,9 @@ impl Temp {
     /// The same as an empty folder.
     pub fn folder(dir: &Path) -> io::Result<Self> { Self::make(dir, |p| std::fs::create_dir(p)) }
 
-    fn make(dir: &Path, create: impl Fn(&Path) -> io::Result<()>) -> io::Result<Self> {
+    fn make(dir: &Path, mut create: impl FnMut(&Path) -> io::Result<()>) -> io::Result<Self> {
         static N: AtomicU64 = AtomicU64::new(0);
-        loop {
+        for _ in 1..10_000 {
             let path = dir.join(format!("{}{}.tmp", temp_prefix(std::process::id()), N.fetch_add(1, Ordering::Relaxed)));
             match create(&path) {
                 Ok(()) => return Ok(Self { path, keep: false }),
@@ -27,6 +27,8 @@ impl Temp {
                 Err(e) => return Err(e),
             }
         }
+        // Not `AlreadyExists`: `publish_free` would try all this again for its next name.
+        Err(io::Error::other(Reason::NoFreeName.key()))
     }
     pub fn path(&self) -> &Path { &self.path }
 
@@ -194,6 +196,11 @@ mod tests {
         let e = Temp::new(&dir).unwrap().publish(&dir, "a", r"\..\taken").unwrap_err();
         assert_eq!(Reason::parse(&e.to_string()), (Reason::NoFreeName, ""));
         assert_eq!(std::fs::read(dir.join("taken")).unwrap(), b"theirs");
+        // Windows can say this of every name in a folder behind a junction.
+        let mut tries = 0;
+        let e = Temp::make(&dir, |_| { tries += 1; if tries > 100_000 { Err(io::ErrorKind::Other.into()) } else { Err(io::ErrorKind::AlreadyExists.into()) } }).err().unwrap();
+        assert_eq!(Reason::parse(&e.to_string()), (Reason::NoFreeName, ""));
+        assert!(!taken(&e), "a move to another drive would begin again with each of its names");
     }
 
     /// The last name appears only when the file is whole. Tests two drives where TEMP and `target` are on different ones.
