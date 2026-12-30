@@ -214,7 +214,7 @@ impl Batch {
 }
 
 /// Scans files for hidden code. `silence`: see `SILENCE`.
-pub struct Scan { pub exe: PathBuf, pub task: ipc::Scan, pub files: Arc<[PathBuf]>, pub silence: Duration }
+pub struct Scan { pub exe: PathBuf, pub task: ipc::Scan, pub files: Arc<[Arc<Path>]>, pub silence: Duration }
 
 impl Scan {
     /// `report` gets the number of a file and what was found, once for each file unless the scan is cancelled, in any order; `done` runs last.
@@ -229,7 +229,7 @@ impl Scan {
             let mut state = vec![State::Waiting; round.len()];
             let feed = |w: &mut dyn Write| {
                 ToWorker::Task(Task::Scan(self.task.clone())).write(w)?;
-                round.iter().try_for_each(|i| ToWorker::Item(self.files[*i].clone(), FileKind::Image).write(w))?;
+                round.iter().try_for_each(|i| ToWorker::Item(self.files[*i].to_path_buf(), FileKind::Image).write(w))?;
                 ToWorker::Go.write(w)
             };
             let (exit, _) = line.session(&self.exe, Some(self.silence), feed, |m| {

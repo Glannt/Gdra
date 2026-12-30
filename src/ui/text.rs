@@ -1,7 +1,7 @@
 //! Text with DirectWrite: it chooses fonts, breaks lines and makes the glyph masks; the blending is ours, because
 //! only that works on a transparent (Mica) background without Direct2D.
 use super::canvas::Rect;
-use std::{cell::RefCell, collections::HashMap, ffi::c_void, hash::{DefaultHasher, Hash, Hasher}};
+use std::{cell::RefCell, collections::HashMap, ffi::c_void, hash::{DefaultHasher, Hash, Hasher}, mem::ManuallyDrop, rc::Rc};
 use windows::{
     Win32::{Foundation::E_POINTER, Graphics::DirectWrite::*, System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}},
     core::{BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement, s, w},
@@ -63,20 +63,26 @@ pub(super) fn weights([r, g, b]: [u8; 3]) -> Weights {
     })
 }
 
-/// Laid-out text. `w` and `h` are the size of the ink's lines.
+/// Glyphs of one font in one line. `x` and `y`: the start of its baseline in the text, in DIPs.
+struct Run { face: IDWriteFontFace, size: f32, x: f32, y: f32, glyphs: Vec<u16>, widths: Vec<f32>, offsets: Vec<DWRITE_GLYPH_OFFSET>, bidi: u32 }
+
+/// Laid-out text. `w` and `h` are the size of the ink's lines. It keeps the glyphs and not the layout of DirectWrite,
+/// which takes 16 KB even for one word.
 #[derive(Clone)]
-struct Laid { layout: IDWriteTextLayout, w: f32, h: f32 }
+struct Laid { runs: Rc<[Run]>, w: f32, h: f32 }
 
 #[derive(PartialEq, Eq, Hash)]
 struct Key { text: u64, style: Style, /** Bits of the box width; infinity for one line that fits. */ width: u32, align: Align, overflow: Overflow }
 
-/// About twice what a page needs. One takes up to 9 KB. When there are more, the map starts again.
+/// About twice what a page needs. One takes less than 1 KB. When there are more, the map starts again.
 const MOST_LAYOUTS: usize = 256;
 
 pub struct TextEngine {
     factory: IDWriteFactory2,
     formats: [IDWriteTextFormat; Style::ALL.len()],
-    renderer: IDWriteTextRenderer,
+    recorder: IDWriteTextRenderer,
+    /// Kept between runs so that painting does not allocate.
+    mask: RefCell<Vec<u8>>,
     layouts: RefCell<HashMap<Key, Laid>>,
     /// Texts that did not fit and lost their end or middle.
     #[cfg(test)]
@@ -108,7 +114,8 @@ impl TextEngine {
         let [a, b, c, d, e, f, g] = Style::ALL.map(format);
         Ok(Self {
             formats: [a?, b?, c?, d?, e?, f?, g?],
-            renderer: Renderer { factory: factory.clone(), mask: RefCell::default() }.into(),
+            recorder: Recorder.into(),
+            mask: RefCell::default(),
             factory,
             layouts: RefCell::default(),
             #[cfg(test)]
@@ -127,8 +134,27 @@ impl TextEngine {
         // Lines of a wrapped text are aligned in their layout, which is as wide as the box.
         let x = match align { _ if l.h > style.line() => 0.0, Align::Left => 0.0, Align::Center => (r.w - l.w) / 2.0, Align::Right => r.w - l.w };
         let y = r.y + (r.h - l.h) / 2.0;
-        // SAFETY: the renderer uses the context as the `Target` it is, and only during this call.
-        unsafe { let _ = l.layout.Draw(Some((t as *mut Target).cast_const().cast()), &self.renderer, r.x + x, y); }
+        for run in &*l.runs { let _ = self.draw_run(t, run, r.x + x + run.x, y + run.y); }
+    }
+
+    fn draw_run(&self, t: &mut Target, r: &Run, x: f32, y: f32) -> Result<()> {
+        let run = DWRITE_GLYPH_RUN { fontFace: ManuallyDrop::new(Some(r.face.clone())), fontEmSize: r.size, glyphCount: r.glyphs.len() as u32, glyphIndices: r.glyphs.as_ptr(), glyphAdvances: r.widths.as_ptr(),
+            glyphOffsets: r.offsets.as_ptr(), isSideways: false.into(), bidiLevel: r.bidi };
+        let to_pixels = DWRITE_MATRIX { m11: t.scale, m22: t.scale, dx: x * t.scale, dy: (y * t.scale).round(), ..Default::default() };
+        // SAFETY: the lists of `run` are as long as it says and outlive the call; `mask` is as large as the bounds.
+        unsafe {
+            let glyphs = self.factory.CreateGlyphRunAnalysis(&run, Some(&to_pixels), DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, 0.0, 0.0);
+            drop(ManuallyDrop::into_inner(run.fontFace));
+            let glyphs = glyphs?;
+            let r = glyphs.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)?;
+            let (w, h) = ((r.right - r.left).max(0) as usize, (r.bottom - r.top).max(0) as usize);
+            if w * h == 0 { return Ok(()); }
+            let mut mask = self.mask.borrow_mut();
+            mask.resize(w * h, 0);
+            glyphs.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &r, &mut mask)?;
+            blend(t, &mask, w, (r.left - t.origin.0, r.top - t.origin.1));
+        }
+        Ok(())
     }
 
     fn lay_out(&self, s: &str, style: Style, max: f32, align: Align, overflow: Overflow) -> Result<Laid> {
@@ -142,9 +168,9 @@ impl TextEngine {
             _ => {
                 #[cfg(test)]
                 self.cut.borrow_mut().push(s.to_string());
-                let mut room = max;
+                let (mut room, full) = (max, self.layout(&utf16(s), style, f32::INFINITY, Align::Left)?);
                 loop {
-                    let l = self.create(&self.shorten(&utf16(s), &natural, style, room, overflow)?, style, f32::INFINITY, Align::Left)?;
+                    let l = self.create(&self.shorten(&utf16(s), &full, natural.w, style, room, overflow)?, style, f32::INFINITY, Align::Left)?;
                     // Kerning beside the dots can add a part of a pixel.
                     if l.w <= max + 0.01 || room <= 0.0 { break Ok(l); }
                     room -= l.w - max + 0.1;
@@ -162,27 +188,36 @@ impl TextEngine {
         Ok(l)
     }
 
-    fn create(&self, s: &[u16], style: Style, max: f32, align: Align) -> Result<Laid> {
-        // SAFETY: plain COM calls; `m` is valid for the call that fills it.
+    fn layout(&self, s: &[u16], style: Style, max: f32, align: Align) -> Result<IDWriteTextLayout> {
+        // SAFETY: plain COM calls.
         unsafe {
             let layout = self.factory.CreateTextLayout(s, &self.formats[style as usize], max.clamp(0.0, 1e6), 1e6)?;
             layout.SetTextAlignment(match align { Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING, Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER, Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING })?;
-            let mut m = DWRITE_TEXT_METRICS::default();
-            layout.GetMetrics(&mut m)?;
-            Ok(Laid { layout, w: m.width, h: m.height })
+            Ok(layout)
         }
     }
 
-    /// The part of `s` that fits into `max` together with "…". `full` is the layout of all of `s` in one line. Cuts only
-    /// between clusters, so an accent never loses its letter.
-    fn shorten(&self, s: &[u16], full: &Laid, style: Style, max: f32, overflow: Overflow) -> Result<Vec<u16>> {
+    fn create(&self, s: &[u16], style: Style, max: f32, align: Align) -> Result<Laid> {
+        let (layout, mut m, mut runs) = (self.layout(s, style, max, align)?, DWRITE_TEXT_METRICS::default(), Vec::<Run>::new());
+        // SAFETY: `m` is valid for the call that fills it; the recorder uses the context as the list it is, and only
+        // during its call.
+        unsafe {
+            layout.GetMetrics(&mut m)?;
+            layout.Draw(Some((&raw mut runs).cast_const().cast()), &self.recorder, 0.0, 0.0)?;
+        }
+        Ok(Laid { runs: runs.into(), w: m.width, h: m.height })
+    }
+
+    /// The part of `s` that fits into `max` together with "…". `full` is the layout of all of `s` in one line, which is
+    /// `full_w` wide. Cuts only between clusters, so an accent never loses its letter.
+    fn shorten(&self, s: &[u16], full: &IDWriteTextLayout, full_w: f32, style: Style, max: f32, overflow: Overflow) -> Result<Vec<u16>> {
         const DOTS: u16 = '…' as u16;
         let room = max - self.measure("…", style, f32::INFINITY).0;
         // First and last code unit of the cluster at `x`, and where it starts.
         let cluster = |x: f32| -> Result<(usize, usize, f32)> {
             let (mut a, mut b, mut m) = (BOOL::default(), BOOL::default(), DWRITE_HIT_TEST_METRICS::default());
             // SAFETY: plain COM call; all three out values live on this stack.
-            unsafe { full.layout.HitTestPoint(x, 0.0, &mut a, &mut b, &mut m)?; }
+            unsafe { full.HitTestPoint(x, 0.0, &mut a, &mut b, &mut m)?; }
             Ok((m.textPosition as usize, (m.textPosition + m.length) as usize, m.left))
         };
         if room <= 0.0 { return Ok(vec![DOTS]); }
@@ -190,17 +225,17 @@ impl TextEngine {
             let name = s.iter().rposition(|c| *c == u16::from(b'\\') || *c == u16::from(b'/')).unwrap_or(0);
             let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
             // SAFETY: as above.
-            unsafe { full.layout.HitTestTextPosition(name as u32, false, &mut x, &mut y, &mut m)?; }
-            let width = if name > 0 { full.w - x } else { room / 2.0 };
-            let (start, next, left) = cluster(full.w - width.clamp(room / 2.0, room))?;
+            unsafe { full.HitTestTextPosition(name as u32, false, &mut x, &mut y, &mut m)?; }
+            let width = if name > 0 { full_w - x } else { room / 2.0 };
+            let (start, next, left) = cluster(full_w - width.clamp(room / 2.0, room))?;
             // The cluster that is only partly in would be too wide.
-            if left + 0.01 < full.w - width.clamp(room / 2.0, room) { next } else { start }
+            if left + 0.01 < full_w - width.clamp(room / 2.0, room) { next } else { start }
         } else { s.len() };
         let tail_width = if tail < s.len() {
             let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
             // SAFETY: as above.
-            unsafe { full.layout.HitTestTextPosition(tail as u32, false, &mut x, &mut y, &mut m)?; }
-            full.w - x
+            unsafe { full.HitTestTextPosition(tail as u32, false, &mut x, &mut y, &mut m)?; }
+            full_w - x
         } else { 0.0 };
         let head = if room > tail_width { cluster(room - tail_width)?.0 } else { 0 };
         Ok([&s[..head], &[DOTS], &s[tail..]].concat())
@@ -221,12 +256,12 @@ fn factory() -> Result<IDWriteFactory2> {
     }
 }
 
-/// Gets each run of glyphs from a layout and blends its mask into the `Target`.
+/// Copies each run of glyphs of a layout into a list.
 #[implement(IDWriteTextRenderer)]
-struct Renderer { factory: IDWriteFactory2, /** Kept between runs so that painting does not allocate. */ mask: RefCell<Vec<u8>> }
+struct Recorder;
 
-impl IDWritePixelSnapping_Impl for Renderer_Impl {
-    // `DrawGlyphRun` rounds the baseline itself.
+impl IDWritePixelSnapping_Impl for Recorder_Impl {
+    // `draw_run` rounds the baseline itself.
     fn IsPixelSnappingDisabled(&self, _: *const c_void) -> Result<BOOL> { Ok(true.into()) }
     fn GetCurrentTransform(&self, _: *const c_void, m: *mut DWRITE_MATRIX) -> Result<()> {
         // SAFETY: DirectWrite passes a valid matrix to fill.
@@ -236,20 +271,16 @@ impl IDWritePixelSnapping_Impl for Renderer_Impl {
     fn GetPixelsPerDip(&self, _: *const c_void) -> Result<f32> { Ok(1.0) }
 }
 
-impl IDWriteTextRenderer_Impl for Renderer_Impl {
+impl IDWriteTextRenderer_Impl for Recorder_Impl {
     fn DrawGlyphRun(&self, context: *const c_void, x: f32, y: f32, _: DWRITE_MEASURING_MODE, run: *const DWRITE_GLYPH_RUN, _: *const DWRITE_GLYPH_RUN_DESCRIPTION, _: Ref<'_, IUnknown>) -> Result<()> {
-        // SAFETY: `context` is the `&mut Target` given to `Draw`, which nobody else touches meanwhile; `run` is valid.
+        /// DirectWrite may leave a list out; then every entry is 0.
+        unsafe fn copy<T: Copy + Default>(from: *const T, n: usize) -> Vec<T> { if from.is_null() { vec![T::default(); n] } else { unsafe { std::slice::from_raw_parts(from, n) }.to_vec() } }
+        // SAFETY: `context` is the list given to `Draw`, which nobody else touches meanwhile; `run` and its lists are valid.
         unsafe {
-            let t = &mut *context.cast_mut().cast::<Target>();
-            let to_pixels = DWRITE_MATRIX { m11: t.scale, m22: t.scale, dx: x * t.scale, dy: (y * t.scale).round(), ..Default::default() };
-            let glyphs = self.factory.CreateGlyphRunAnalysis(run, Some(&to_pixels), DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, 0.0, 0.0)?;
-            let r = glyphs.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)?;
-            let (w, h) = ((r.right - r.left).max(0) as usize, (r.bottom - r.top).max(0) as usize);
-            if w * h == 0 { return Ok(()); }
-            let mut mask = self.mask.borrow_mut();
-            mask.resize(w * h, 0);
-            glyphs.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &r, &mut mask)?;
-            blend(t, &mask, w, (r.left - t.origin.0, r.top - t.origin.1));
+            let (runs, r) = (&mut *context.cast_mut().cast::<Vec<Run>>(), &*run);
+            let n = r.glyphCount as usize;
+            let face = (*r.fontFace).clone().ok_or(E_POINTER)?;
+            runs.push(Run { face, size: r.fontEmSize, x, y, glyphs: copy(r.glyphIndices, n), widths: copy(r.glyphAdvances, n), offsets: copy(r.glyphOffsets, n), bidi: r.bidiLevel });
         }
         Ok(())
     }
@@ -299,8 +330,8 @@ mod tests {
     fn a_cut_path_keeps_its_file_name_and_uses_the_room() {
         let e = TextEngine::new().unwrap();
         let short = |s: &str, max: f32, o| {
-            let full = e.lay_out(s, Style::Body, f32::INFINITY, Align::Left, o).unwrap();
-            String::from_utf16(&e.shorten(&utf16(s), &full, Style::Body, max, o).unwrap()).unwrap()
+            let full = e.layout(&utf16(s), Style::Body, f32::INFINITY, Align::Left).unwrap();
+            String::from_utf16(&e.shorten(&utf16(s), &full, e.measure(s, Style::Body, f32::INFINITY).0, Style::Body, max, o).unwrap()).unwrap()
         };
         let path = r"C:\Users\Thanh\Pictures\Đà Lạt\DSC_0417.png";
         let cut = short(path, 200.0, Overflow::Middle);

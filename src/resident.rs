@@ -2,7 +2,7 @@
 //! changes of Windows itself; it does what pages asked for (`app::Command`). Its thread owns all windows and sleeps in
 //! `GetMessageW`.
 use crate::{app::{App, Command}, domain::{context::{FileKind, Item as FileItem}, menu as explorer, menu::Place}, security, shortcuts, ui::{dialog::SavePreset, guide::Guide, i18n::Lang, main_window::MainWindow, window}, win::{WM_INPUT, WM_SHOW, WM_TRAY, WM_WORK, hooks::Signal, menu::{self, Item, Spot}, process::{self, Sent}, system, tray::{self, Tray}, verb::{self, Call}}};
-use std::{cell::{Cell, RefCell}, ffi::OsString, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::{Cell, RefCell}, ffi::OsString, path::PathBuf, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering::SeqCst}}};
 use windows::{Win32::{Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM}, System::LibraryLoader::GetModuleHandleW,
     UI::{Shell::{NIN_SELECT, NINF_KEY}, WindowsAndMessaging::*}}, core::{HSTRING, PCWSTR, w}};
 
@@ -75,6 +75,9 @@ thread_local! {
     static SERVER: RefCell<Option<verb::Server>> = const { RefCell::new(None) };
 }
 
+/// `WM_WORK` is on its way.
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
 /// Runs until the user exits; the result is the exit code.
 pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
     let options = match Options::parse(args) { Ok(o) => o, Err(e) => { eprintln!("{e}"); return 2 } };
@@ -94,9 +97,10 @@ fn run(o: Options) -> windows::core::Result<()> {
     if let Some(dir) = &o.isolated { unsafe { std::env::set_var("LOCALAPPDATA", dir.join("local")); } }
     let hidden = hidden_window(if isolated { ISOLATED } else { CLASS })?;
     let target = hidden.0 as isize;
-    let notify = Arc::new(move || {
+    // Thousands of answers at once need one look, or the windows would fall behind and the answers pile up.
+    let notify = Arc::new(move || if !WOKEN.swap(true, SeqCst) {
         // SAFETY: only posts; when the window is gone nothing happens.
-        unsafe { let _ = PostMessageW(Some(HWND(target as _)), WM_WORK, WPARAM(0), LPARAM(0)); }
+        if unsafe { PostMessageW(Some(HWND(target as _)), WM_WORK, WPARAM(0), LPARAM(0)) }.is_err() { WOKEN.store(false, SeqCst); }
     });
     MENU.set(match &o.isolated {
         None => Some((explorer::PLACE, String::new())),
@@ -346,7 +350,8 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 
 unsafe extern "system" fn procedure(hwnd: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
-        WM_WORK => work(),
+        // Taken back before the look, not after: what comes meanwhile gets a message of its own.
+        WM_WORK => { WOKEN.swap(false, SeqCst); work() }
         WM_SHOW => show_main(None),
         WM_COPYDATA => {
             // SAFETY: this is that message.

@@ -4,7 +4,7 @@ use crate::{ipc::{self, Found, Verdict}, security::{self, external, quarantine::
 use std::{collections::HashSet, io, path::{Path, PathBuf}, sync::{Arc, mpsc}};
 
 /// `rows`: where the files were in the list when it began.
-struct Run { handle: Handle, files: Arc<[PathBuf]>, rows: Vec<usize>, cancelled: bool }
+struct Run { handle: Handle, files: Arc<[Arc<Path>]>, rows: Vec<usize>, cancelled: bool }
 
 enum Event {
     Found(usize, Found),
@@ -124,7 +124,7 @@ impl App {
         }
         let rows: Vec<usize> = (0..self.images.rows.len()).filter(|i| self.images.rows[*i].state == State::Scanning).take(ipc::MAX_ITEMS).collect();
         if rows.is_empty() { self.scan.done = 0; return; }
-        let files: Arc<[PathBuf]> = rows.iter().map(|i| self.images.rows[*i].path.to_path_buf()).collect();
+        let files: Arc<[Arc<Path>]> = rows.iter().map(|i| self.images.rows[*i].path.clone()).collect();
         let s = self.store.settings();
         let task = ipc::Scan { dir: self.scan.dir.clone(), defender: s.flag("defender"), clamav: s.flag("clamav"), deep: s.flag("deep_scan") };
         let (tx, notify) = (self.scan.tx.clone(), self.scan.notify.clone());
@@ -164,7 +164,7 @@ impl App {
     /// The images and the quarantine as a table for Excel.
     pub fn scan_report(&self) -> String {
         let row = |r: &super::images::Row| {
-            let found = self.images.found.get(&r.path);
+            let found = self.images.found.get(&*r.path);
             let status = match r.scan { None | Some(Verdict::NotScanned) => "not scanned", Some(Verdict::Clean) => "clean", Some(Verdict::Suspicious) => "suspicious", Some(Verdict::Dangerous) => "malicious" };
             let score = match (found, r.scan) { (Some(f), _) => f.score.to_string(), (None, Some(_)) => "0".into(), _ => String::new() };
             [r.path.display().to_string(), status.into(), score, found.map(|f| f.sha256.clone()).unwrap_or_default(), found.map(|f| security::said(f.reasons.iter().map(|(en, _, d)| (en.as_str(), d.as_str())))).unwrap_or_default()]

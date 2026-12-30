@@ -16,8 +16,8 @@ pub enum State {
     Skipped,
 }
 
-/// Small, because there may be many.
-pub struct Row { pub path: Box<Path>, pub bytes: u64, pub state: State, /** What the last scan said; a suspicious file is converted all the same. */ pub scan: Option<Verdict> }
+/// Small, because there may be many. A scan holds the same paths, not copies.
+pub struct Row { pub path: Arc<Path>, pub bytes: u64, pub state: State, /** What the last scan said; a suspicious file is converted all the same. */ pub scan: Option<Verdict> }
 
 /// What was not put on the list since the user last looked.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -31,7 +31,7 @@ struct Run { job: u64, first: usize, total: usize, /** Results taken in. */ seen
 pub struct Ended { pub good: usize, pub total: usize, /** Bytes; negative when the results are larger. */ pub saved: i64, /** Of the first result. */ pub folder: Option<PathBuf> }
 
 /// Files that were found in what the user gave.
-struct Added { files: Vec<(Box<Path>, u64)>, refused: Refused, folders: bool, /** They are to be scanned. */ scan: bool }
+struct Added { files: Vec<(Arc<Path>, u64)>, refused: Refused, folders: bool, /** They are to be scanned. */ scan: bool }
 
 pub struct Images {
     pub rows: Vec<Row>,
@@ -118,13 +118,14 @@ impl Images {
         self.refused.not_images += a.refused.not_images;
         self.refused.too_many += a.refused.too_many;
         let before = self.rows.len();
-        let mut known: HashSet<Box<Path>> = HashSet::with_capacity(before + a.files.len());
-        known.extend(self.rows.iter().map(|r| r.path.clone()));
+        let mut known: HashSet<&Path> = HashSet::with_capacity(before + a.files.len());
+        known.extend(self.rows.iter().map(|r| &*r.path));
+        let new: Vec<bool> = a.files.iter().map(|f| known.insert(&f.0)).collect();
+        drop(known);
         self.rows.reserve_exact(a.files.len().min(MAX_ITEMS - before));
-        for (path, bytes) in a.files {
-            if known.contains(&path) { self.refused.known += 1; continue; }
+        for ((path, bytes), new) in a.files.into_iter().zip(new) {
+            if !new { self.refused.known += 1; continue; }
             if self.rows.len() == MAX_ITEMS { self.refused.too_many += 1; continue; }
-            known.insert(path.clone());
             self.rows.push(Row { path, bytes, state: if a.scan { State::Scanning } else { State::Waiting }, scan: None });
         }
         let added = self.rows.len() - before;
@@ -161,7 +162,7 @@ impl Images {
     /// Also while a job runs: a row that is scanned then was added later, so it is below those of the job.
     fn drop_row(&mut self, i: usize) {
         let row = self.rows.remove(i);
-        self.found.remove(&row.path);
+        self.found.remove(&*row.path);
         self.ended = None;
         self.selected = match self.selected {
             Some(s) if s == i => (!self.rows.is_empty()).then(|| i.min(self.rows.len() - 1)),
