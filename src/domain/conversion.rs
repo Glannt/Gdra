@@ -14,6 +14,9 @@ impl OutputFormat {
         match self { Self::Same => "=", Self::Jpeg => "JPG", Self::Png => "PNG", Self::WebP => "WebP", Self::Avif => "AVIF", Self::Bmp => "BMP",
             Self::Tiff => "TIFF", Self::Gif => "GIF", Self::Ico => "ICO", Self::Tga => "TGA", Self::Qoi => "QOI" }
     }
+    /// The longest side that a file of this format can have. The others hold more than the scanner lets through; an ICO is
+    /// made smaller anyway.
+    pub fn max_side(self) -> u32 { match self { Self::WebP => 16_383, Self::Jpeg | Self::Avif | Self::Gif | Self::Tga => 65_535, _ => u32::MAX } }
     /// Formats where the quality setting changes the output.
     pub fn lossy(self) -> bool { matches!(self, Self::Jpeg | Self::WebP | Self::Avif) }
     /// Format of an input file by extension (what `Same` resolves to); unknown falls back to PNG.

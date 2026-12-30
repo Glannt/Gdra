@@ -92,8 +92,8 @@ pub fn reason(text: &str, l: Lang) -> String {
     let label = l.pick(r.label());
     match r {
         Reason::Windows => os_code(detail).map_or(label.into(), |n| format!("{label} {n}")),
-        // The name of the entry.
-        Reason::UnsafeZip if !detail.is_empty() => format!("{label}: {detail}"),
+        // The name of the entry, or the limit of the format.
+        Reason::UnsafeZip | Reason::ZipSameName | Reason::TooLargeForFormat if !detail.is_empty() => format!("{label}: {detail}"),
         Reason::Blocked => {
             let why: Vec<String> = detail.split("; ").filter_map(|en| security::TEXTS.iter().find(|t| t.0 == en)).map(|t| l.tr(t.0, &tep(t.1)).into()).collect();
             if why.is_empty() { label.into() } else { format!("{label}: {}", why.join("; ")) }
@@ -260,7 +260,8 @@ mod tests {
         assert_eq!(both(r"Cannot read D:\a.png: Data error (os error 23)"), ["Windows error 23", "Lỗi Windows 23"]);
         assert_eq!(both("Unsafe path in archive: ../a.exe"), ["Unsafe path in archive: ../a.exe", "Tệp nén chứa đường dẫn không an toàn: ../a.exe"]);
         assert_eq!(both("Blocked: from another version"), ["Blocked", "Đã chặn"]);
-        assert_eq!(both("no free output name"), ["Internal error", "Lỗi nội bộ"]);
+        assert_eq!(both("no free output name"), ["All names for the result are taken", "Mọi tên cho tệp kết quả đều đã được dùng"], "a history of v0.4");
+        assert_eq!(both("Recycle Bin refused a.png"), ["Internal error", "Lỗi nội bộ"]);
     }
 
     #[test]

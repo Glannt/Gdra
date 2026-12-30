@@ -66,3 +66,18 @@ fn dimensions(p:&std::path::Path)->anyhow::Result<(u32,u32)>{decoder::header(p).
         assert!(len(&again)<=len(&out),"{f:?} grew when compressed in place");
     }
 }
+/// The limit is that of the encoder: one pixel more and it, too, refuses.
+#[test] fn an_image_too_large_for_its_format_is_told_so(){
+    use image_converter::engine::encoder;
+    let dir=common::dir("img-conv-side");
+    let picture=|side:u32|{let p=dir.join(format!("{side}.png"));image::RgbImage::new(side,16).save(&p).unwrap();p};
+    for f in OutputFormat::ALL{
+        let s=ConversionSettings{format:f,..Default::default()};
+        let max=match f{OutputFormat::WebP=>16_383,OutputFormat::Jpeg|OutputFormat::Avif|OutputFormat::Gif|OutputFormat::Tga=>65_535,_=>0};
+        let encode=|side|pipeline::encode(pipeline::load(&picture(side)).unwrap(),&s,None,false).map(|(f,bytes)|(f,bytes.into_owned()));
+        if max==0{assert!(encode(65_536).is_ok(),"{f:?}");continue;}
+        assert!(encode(max).is_ok(),"{f:?}");
+        assert!(encoder::encode(&image::DynamicImage::new_rgb8(max+1,16),&s).is_err(),"{f:?}");
+        assert_eq!(encode(max+1).unwrap_err().to_string(),format!("Image too large for the format: {} ≤ {max} px",f.label()));
+    }
+}

@@ -392,6 +392,43 @@ fn a_file_that_fails_says_why_in_the_language_of_the_user() {
     assert_eq!(reason(p.error.as_ref().unwrap(), Lang::Vi), "Đang được chương trình khác dùng");
 }
 
+/// The same number of Windows has another cause in another place, and the text is about that place.
+#[test]
+fn a_cause_that_the_user_can_remove_is_named() {
+    use image_converter::ui::{i18n::Lang, notice::reason};
+    let d = dir("cause");
+    let long = format!("{}.png", "x".repeat(250));
+    let files = pictures(&d, &["a.png", &long]);
+    let wide = d.join("wide.png");
+    image::RgbImage::new(16_384, 1).save(&wide).unwrap();
+    std::fs::write(d.join("converted"), "a file").unwrap();
+    let zip = |name: &str, entries: &[&str]| {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(d.join(name)).unwrap());
+        for e in entries { z.start_file(*e, zip::write::SimpleFileOptions::default()).unwrap(); }
+        z.finish().unwrap();
+        d.join(name)
+    };
+    let (twice, under) = (zip("twice.zip", &["A.txt", "a.txt"]), zip("under.zip", &["a", "a/b.txt"]));
+    std::fs::create_dir(d.join("other")).unwrap();
+    let other = picture(&d.join("other/a.png"), 0);
+    let mut j = jobs(&d);
+    let beside = Work::Images { settings: ConversionSettings { format: OutputFormat::Jpeg, ..Default::default() }, replace: false };
+    for (work, files, en, vi) in [
+        (beside, &files[..1], "A file has the name of the output folder", "Có tệp trùng tên với thư mục kết quả"),
+        (op(Op::Grayscale), &files[1..], "The name or path of the result is too long", "Tên hoặc đường dẫn kết quả quá dài"),
+        (op(Op::Convert(OutputFormat::WebP)), &[wide], "Image too large for the format: WebP ≤ 16383 px", "Ảnh quá lớn so với định dạng: WebP ≤ 16383 px"),
+        (op(Op::Extract), &[twice], "The same name twice in the zip: a.txt", "Tệp zip có hai mục trùng tên: a.txt"),
+        (op(Op::Extract), &[under], "The same name twice in the zip: a/b.txt", "Tệp zip có hai mục trùng tên: a/b.txt"),
+        (op(Op::Zip), &[files[0].clone(), other], "The same name twice in the zip: a.png", "Tệp zip có hai mục trùng tên: a.png"),
+    ] {
+        let before = names(&d);
+        let id = run(&mut j, work, files);
+        let why = result(wait(&mut j, id), &files[0]).clone().unwrap_err();
+        assert_eq!([Lang::En, Lang::Vi].map(|l| reason(&why, l)), [en, vi], "{why}");
+        assert_eq!(names(&d), before, "nothing is left");
+    }
+}
+
 #[test]
 fn stale_files_fail_and_retry_runs_only_the_failed_ones() {
     let d = dir("retry");

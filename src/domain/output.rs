@@ -1,8 +1,9 @@
 //! Safe output (SPEC §6.4 BR-OUT-001..010): write to a temp file in the destination folder, validate,
 //! then publish under a name that does not exist yet. Only `Replace` takes the place of an existing file, which goes
 //! to the Recycle Bin.
-use std::{collections::HashSet, io, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
-use windows::{Win32::{Foundation::{ERROR_NOT_SAME_DEVICE, HANDLE}, Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW}}, core::HSTRING};
+use super::reason::Reason;
+use std::{collections::HashSet, ffi::OsStr, io, os::windows::ffi::OsStrExt, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Mutex}};
+use windows::{Win32::{Foundation::{ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME, ERROR_NOT_SAME_DEVICE, ERROR_PATH_NOT_FOUND, HANDLE, MAX_PATH, WIN32_ERROR}, Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW}}, core::HSTRING};
 
 /// What the names of the temp files of process `pid` start with. A killed worker cannot delete them, so `host` does.
 pub fn temp_prefix(pid: u32) -> String { format!(".gdra-{pid}-") }
@@ -51,13 +52,13 @@ impl Temp {
             }
             match moved {
                 Err(e) if taken(&e) => continue,
-                done => done?,
+                done => done.map_err(|e| explain(e, &target))?,
             }
             self.keep = true;
             keep.insert(id);
             return Ok(target);
         }
-        Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free output name"))
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, Reason::NoFreeName.key()))
     }
 }
 
@@ -114,10 +115,17 @@ pub fn publish_free(from: &Path, dir: &Path, stem: &str, ext: &str) -> io::Resul
         match rename_no_replace(from, &target) {
             Ok(()) => return Ok(target),
             Err(e) if taken(&e) => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(explain(e, &target)),
         }
     }
-    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free output name"))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, Reason::NoFreeName.key()))
+}
+
+/// For a new name Windows has several errors, which mean other things elsewhere, when it or its path is too long.
+fn explain(e: io::Error, target: &Path) -> io::Error {
+    let units = |s: &OsStr| s.encode_wide().count();
+    let long = target.file_name().is_some_and(|n| units(n) > 255) || units(target.as_os_str()) >= MAX_PATH as usize;
+    if long && matches!(e.raw_os_error().map(|n| WIN32_ERROR(n as u32)), Some(ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_FILENAME_EXCED_RANGE)) { io::Error::new(e.kind(), Reason::NameTooLong.text(&e.to_string())) } else { e }
 }
 
 /// Fails with `AlreadyExists` when `to` is taken. A file (not a folder) may also go to another drive.
@@ -176,6 +184,16 @@ mod tests {
         let p = dropped.path().to_path_buf();
         drop(dropped);
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn when_every_name_is_taken_the_error_says_so() {
+        let dir = crate::common::dir("full");
+        std::fs::write(dir.join("taken"), b"theirs").unwrap();
+        // With this for an extension every name is another way to write "taken", which spares 9,999 files.
+        let e = Temp::new(&dir).unwrap().publish(&dir, "a", r"\..\taken").unwrap_err();
+        assert_eq!(Reason::parse(&e.to_string()), (Reason::NoFreeName, ""));
+        assert_eq!(std::fs::read(dir.join("taken")).unwrap(), b"theirs");
     }
 
     /// The last name appears only when the file is whole. Tests two drives where TEMP and `target` are on different ones.

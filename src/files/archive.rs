@@ -1,7 +1,7 @@
 //! Zip and unzip.
 use super::transfer::split_name;
 use crate::domain::{context::Item, output::Temp, reason::Reason};
-use std::path::{Path, PathBuf};
+use std::{collections::HashSet, io::{self, ErrorKind}, path::{Path, PathBuf}};
 
 /// All items into one .zip next to the first item (Aggregate, ordered as selected).
 pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
@@ -13,7 +13,11 @@ pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
         let file = std::fs::File::create(temp.path()).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for item in items { add_to_zip(&mut zip, &item.path, &item.name, opts).map_err(|e| e.to_string())?; }
+        let mut names = HashSet::new();
+        for item in items {
+            if !names.insert(&item.name) { return Err(Reason::ZipSameName.text(&item.name)); }
+            add_to_zip(&mut zip, &item.path, &item.name, opts).map_err(|e| e.to_string())?;
+        }
         zip.finish().map_err(|e| e.to_string())?;
     }
     temp.publish(dir, &stem, "zip").map_err(|e| e.to_string())
@@ -56,13 +60,16 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     let mut written = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let name = entry.name().unwrap_or_default().into_owned();
         // Zip-slip: names with "..", drive letters or absolute paths are refused, not cleaned up.
-        let Some(rel) = entry.enclosed_name() else { return Err(Reason::UnsafeZip.text(&entry.name().unwrap_or_default())); };
+        let Some(rel) = entry.enclosed_name() else { return Err(Reason::UnsafeZip.text(&name)); };
         if entry.is_symlink() { continue; } // a link could point outside the folder
         let out = to.join(rel);
-        if entry.is_dir() { std::fs::create_dir_all(&out).map_err(|e| e.to_string())?; continue; }
-        if let Some(p) = out.parent() { std::fs::create_dir_all(p).map_err(|e| e.to_string())?; }
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(|e| e.to_string())?;
+        // `to` was empty: what is in the way came from this archive.
+        let why = |e: io::Error| if e.kind() == ErrorKind::AlreadyExists { Reason::ZipSameName.text(&name) } else { e.to_string() };
+        if entry.is_dir() { std::fs::create_dir_all(&out).map_err(why)?; continue; }
+        if let Some(p) = out.parent() { std::fs::create_dir_all(p).map_err(why)?; }
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&out).map_err(why)?;
         // Count real bytes, not the header's claim, and stop at the limit.
         let left = EXTRACT_MAX_BYTES - written;
         let n = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut f).map_err(|e| e.to_string())?;

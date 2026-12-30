@@ -4,7 +4,7 @@ use super::{decoder, edit, encoder};
 use crate::{domain::{conversion::{Compression, ConversionSettings, OutputFormat}, output::{Replace, Temp}, reason::Reason, registry::EditParams}, security::{self, Verdict}};
 use anyhow::{anyhow, bail, ensure, Context, Error, Result};
 use image::{DynamicImage, ImageError, ImageFormat};
-use std::{borrow::Cow, path::{Path, PathBuf}};
+use std::{borrow::Cow, io::ErrorKind, path::{Path, PathBuf}};
 
 pub struct Plan<'a> {
     pub settings: &'a ConversionSettings,
@@ -23,7 +23,11 @@ pub fn run(input: &Path, plan: &Plan) -> Result<PathBuf> {
     let source = load(input)?;
     let (format, bytes) = encode(source, plan.settings, plan.edit, plan.keep_smaller)?;
     check(&bytes, format)?;
-    std::fs::create_dir_all(plan.dir).with_context(|| format!("Cannot create {}", plan.dir.display()))?;
+    std::fs::create_dir_all(plan.dir).map_err(|e| {
+        let text = format!("Cannot create {}: {e}", plan.dir.display());
+        // A folder that is there is no error.
+        anyhow!(if e.kind() == ErrorKind::AlreadyExists { Reason::FolderIsFile.text(&text) } else { text })
+    })?;
     let temp = Temp::new(plan.dir)?;
     std::fs::write(temp.path(), &bytes)?;
     Ok(match plan.replace {
@@ -95,6 +99,8 @@ pub fn encode<'a>(source: Source<'a>, settings: &ConversionSettings, edit: Optio
     if let Some(p) = edit { image = Cow::Owned(edit::apply(image.into_owned(), p)); }
     let (max_w, max_h) = (settings.max_width.unwrap_or(u32::MAX), settings.max_height.unwrap_or(u32::MAX));
     if image.width() > max_w || image.height() > max_h { image = Cow::Owned(image.thumbnail(max_w, max_h)); }
+    let max = settings.format.max_side();
+    ensure!(image.width().max(image.height()) <= max, Reason::TooLargeForFormat.text(&format!("{} ≤ {max} px", settings.format.label())));
     let bytes = encoder::encode(&image, &settings).map_err(|e| because(Reason::ConversionFailed, e))?;
     let keep = may_keep && bytes.len() > original.len() && size == (image.width(), image.height());
     Ok((settings.format, if keep { original } else { bytes.into() }))
