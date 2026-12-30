@@ -539,7 +539,7 @@ pub fn info_bar(ui: &mut Ui, id: Id, text: &str, button_label: &str, error: bool
 /// moved it. Each has a badge in its lower corner. Without a second picture the first fills the box.
 pub fn compare(ui: &mut Ui, id: Id, r: Rect, before: (&Pixels, &str), after: Option<(&Pixels, &str)>, split: f32) -> f32 {
     let size = |p: &Pixels| (p.width() as f32, p.height() as f32);
-    let (role, said) = match after { Some(a) => (Role::Slider, format!("{}; {}", before.1, a.1)), None => (Role::Image, before.1.to_string()) };
+    let (role, said) = match after { Some(a) => (Role::Slider, format!("{:.0}%; {}; {}", split * 100.0, before.1, a.1)), None => (Role::Image, before.1.to_string()) };
     let u = ui.node(id, r, role, ui.lang.tr("Compare", "So sánh"), &said);
     ui.tag(split.to_bits());
     let t = ui.theme;
@@ -676,6 +676,8 @@ mod tests {
             if seen.last() != Some(&split) { seen.push(split); }
         });
         assert_eq!(seen, [0.5, 0.75, 0.2, 0.0, 0.02], "neither the release nor a pointer without a button moves it");
+        let (s, _) = play(&[Event::Key(Key::Tab), Event::Key(Key::Right)], &mut |ui| split = compare(ui, Id::new("c"), Rect::new(0.0, 0.0, 200.0, 100.0), (&pixels, "Original"), Some((&pixels, "Result")), split));
+        assert_eq!(s.nodes()[0].value, "4%; Original; Result", "a screen reader hears where it is");
     }
 
     #[test]
