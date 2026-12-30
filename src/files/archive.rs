@@ -14,7 +14,11 @@ pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
         let file = std::fs::File::create(temp.path()).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        for (item, name) in items.iter().zip(entry_names(items)) { add_to_zip(&mut zip, &item.path, &name, opts).map_err(|e| e.to_string())?; }
+        let names = entry_names(items);
+        // All folders before all files: to Windows a file "x" and a folder "X" are one name, and `extract` can number only the file.
+        for folders in [true, false] {
+            for (item, name) in items.iter().zip(&names) { add_to_zip(&mut zip, &item.path, name, opts, folders).map_err(|e| e.to_string())?; }
+        }
         zip.finish().map_err(|e| e.to_string())?;
     }
     temp.publish(dir, &stem, "zip").map_err(|e| e.to_string())
@@ -60,16 +64,17 @@ fn numbered_parts(item: &Item) -> (String, String) {
 
 fn is_accent(c: char) -> bool { ('\u{300}'..='\u{36f}').contains(&c) }
 
-fn add_to_zip(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str, opts: zip::write::SimpleFileOptions) -> zip::result::ZipResult<()> {
+/// Only the folders, or only the files.
+fn add_to_zip(zip: &mut zip::ZipWriter<std::fs::File>, path: &Path, name: &str, opts: zip::write::SimpleFileOptions, folders: bool) -> zip::result::ZipResult<()> {
     let m = std::fs::symlink_metadata(path)?;
     let t = m.file_type();
     if t.is_dir() {
-        zip.add_directory(format!("{name}/"), opts)?;
+        if folders { zip.add_directory(format!("{name}/"), opts)?; }
         for e in std::fs::read_dir(path)? {
             let e = e?;
-            add_to_zip(zip, &e.path(), &format!("{name}/{}", e.file_name().to_string_lossy()), opts)?;
+            add_to_zip(zip, &e.path(), &format!("{name}/{}", e.file_name().to_string_lossy()), opts, folders)?;
         }
-    } else if t.is_file() {
+    } else if t.is_file() && !folders {
         zip.start_file(name, opts.large_file(m.len() > u32::MAX as u64))?;
         std::io::copy(&mut std::fs::File::open(path)?, zip)?;
     }
@@ -227,6 +232,32 @@ mod tests {
         let e = extract(&foreign(d.join("under.zip"), &[("a", "1"), ("A/b.txt", "2")])).unwrap_err();
         assert_eq!(e, "The same name twice in the zip: A/b.txt");
         assert!(!d.join("under").exists());
+    }
+
+    /// To Windows a file "x" and a folder "X" are one name.
+    #[test]
+    fn a_zip_made_here_is_extracted_whatever_was_chosen_first() {
+        for (chosen, made) in [
+            (&["x", "X/"][..], &[("x (1)", "0"), ("X/in.txt", "1")][..]),
+            (&["X/", "x"], &[("X/in.txt", "0"), ("x (1)", "1")]),
+            (&["x", "x/"], &[("x", "0"), ("x (1)/in.txt", "1")]),
+            (&["x/", "x"], &[("x/in.txt", "0"), ("x (1)", "1")]),
+            (&["x", "X/", "x", "X/"], &[("x (2)", "0"), ("X/in.txt", "1"), ("x (1) (1)", "2"), ("X (1)/in.txt", "3")]),
+        ] {
+            let d = crate::common::dir("zip-order");
+            let made_zip = zip(&choose(&d, chosen)).unwrap();
+            assert_eq!(files(&extract(&FileContext::new([made_zip]).items[0]).unwrap()), is(made), "{chosen:?}");
+        }
+        // The same inside two chosen folders.
+        let d = crate::common::dir("zip-order-in");
+        for at in ["1/x", "2/X/in"] { std::fs::create_dir_all(d.join(at)).unwrap(); }
+        std::fs::write(d.join("1/x/in"), "file").unwrap();
+        std::fs::write(d.join("2/X/in/a.txt"), "folder").unwrap();
+        for chosen in [["1/x", "2/X"], ["2/X", "1/x"]] {
+            let made = zip(&FileContext::new(chosen.map(|n| d.join(n))).items).unwrap();
+            let out = files(&extract(&FileContext::new([made]).items[0]).unwrap());
+            assert_eq!(out.into_values().collect::<Vec<_>>(), ["file", "folder"], "{chosen:?}");
+        }
     }
 
     /// Windows takes 255 UTF-16 units. The stem gives way, never by half a character.
