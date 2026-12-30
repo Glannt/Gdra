@@ -27,6 +27,8 @@ Gdra uses semantic versioning while it is 0.x:
 ### Removed
 - The "Background opacity" slider: Windows sets the tint itself. The switch for transparency stays.
 - The fade between light and dark.
+- Typing the output folder into the page. The folder dialog of Windows takes a typed path.
+- Win, Tab, Enter, Space and the arrow keys cannot be chosen as the wheel key any more: they control the dialog. One that is already set still works.
 
 ### Fixed
 - An image that is too large for the 2 GB scan sandbox was called dangerous and quarantined. It is now "Could not be scanned" and stays where it is.

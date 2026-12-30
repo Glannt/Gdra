@@ -57,7 +57,7 @@ impl FileInfo {
         ], l) }];
         if self.fields.is_empty() {
             let state = match end { None => l.pick(READING).into(), Some(r) => reason(r.err().unwrap_or(Reason::Internal).key(), l) };
-            out[0].lines = vec![Line::new(("Path", "Đường dẫn"), self.file.path.display().to_string()), Line::dim(("Status", "Trạng thái"), &state)];
+            out[0].lines = vec![self.path(), Line::dim(("Status", "Trạng thái"), &state)];
             return out;
         }
         let mut image = self.lines(&[("Image", "Dimensions", ("Dimensions", "Kích thước"))], l);
@@ -91,7 +91,8 @@ impl FileInfo {
         lines
     }
 
-    fn lines(&self, wanted: &[(&str, &str, Text)], l: Lang) -> Vec<Line> { wanted.iter().filter_map(|(s, n, label)| Some(Line::new(*label, shown(n, self.get(s, n)?, l)))).collect() }
+    fn lines(&self, wanted: &[(&str, &str, Text)], l: Lang) -> Vec<Line> { wanted.iter().filter_map(|(s, n, label)| self.get(s, n).map(|v| if *n == "Path" { self.path() } else { Line::new(*label, shown(n, v, l)) })).collect() }
+    fn path(&self) -> Line { Line { show: Some(self.file.path.clone()), ..Line::new(("Path", "Đường dẫn"), self.file.path.display().to_string()) } }
 }
 
 /// A value of `media::info` for the user.
@@ -133,8 +134,12 @@ fn of_list(path: &Path, app: &App, l: Lang) -> Vec<Line> {
         Some(Verdict::Suspicious) => l.tr("Suspicious", "Đáng ngờ"),
         Some(Verdict::Dangerous) => l.tr("Dangerous", "Nguy hiểm"),
     };
-    let reasons = app.images.found.get(path).into_iter().flat_map(|f| f.reasons.iter().map(|r| scan::why(r, l)));
-    lines.push(Line::new(("Scan", "Kết quả quét"), std::iter::once(verdict.to_string()).chain(reasons).collect::<Vec<_>>().join("\n")));
+    let found = app.images.found.get(path);
+    // The scan keeps what it found only where there was something.
+    let points = found.map_or(0, |f| f.score);
+    let verdict = if matches!(row.scan, None | Some(Verdict::NotScanned)) { verdict.into() } else { format!("{verdict}, {points} {}", l.tr(if points == 1 { "point" } else { "points" }, "điểm")) };
+    let reasons = found.into_iter().flat_map(|f| f.reasons.iter().map(|r| scan::why(r, l)));
+    lines.push(Line::new(("Scan", "Kết quả quét"), std::iter::once(verdict).chain(reasons).collect::<Vec<_>>().join("\n")));
     let output = app.jobs.list.iter().rev().filter(|j| matches!(j.work, Work::Images { .. })).find_map(|j| j.items.iter().find(|i| i.input == path)?.output.as_ref().ok());
     if let (Some(output), crate::app::images::State::Done { bytes }) = (output, &row.state) {
         lines.push(Line { show: Some(output.clone()), ..Line::new(("Output", "Tệp kết quả"), output.display().to_string()) });
@@ -190,7 +195,7 @@ fn draw(ui: &mut Ui, app: &mut App, id: Id, line: &Line) {
     ui.tip(copy);
     right = right.cut_right(36.0);
     if let Some(path) = &line.show {
-        if icon_button(ui, id.at(1), right.at_right(32.0, 32.0), OPEN, l.pick(SHOW)) { app.later(Command::Do(Act::Reveal(path.clone()))); }
+        if icon_button(ui, id.at(1), right.at_right(32.0, 32.0), OPEN, &format!("{}: {}", l.pick(SHOW), l.pick(line.label))) { app.later(Command::Do(Act::Reveal(path.clone()))); }
         ui.tip(l.pick(SHOW));
         right = right.cut_right(36.0);
     }

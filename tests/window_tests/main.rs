@@ -573,7 +573,9 @@ fn images_are_added_previewed_and_converted() {
     // The first image is selected by a key; its preview comes from a worker.
     unsafe { r.get(w, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
     post(w, WM_KEYDOWN, 0x24, 0); // Home
-    with_part(&r, w, UIA_TextControlTypeId, "640 × 240");
+    with_part(&r, w, UIA_TextControlTypeId, "640 × 240 → 640 × 240");
+    let opens = || unsafe { r.get(w, UIA_ButtonControlTypeId, "Open folder").CurrentIsEnabled() }.unwrap().as_bool();
+    assert!(!opens(), "there is no output folder yet");
     r.get(w, UIA_SliderControlTypeId, "Compare");
     let first = with_part(&r, w, UIA_TextControlTypeId, "About ");
     r.get(w, UIA_TextControlTypeId, "Estimate based on the previewed image");
@@ -623,6 +625,7 @@ fn images_are_added_previewed_and_converted() {
     };
     assert_eq!((send(7), send(0x4764_7261)), (0, 1));
     r.get(w, UIA_TextControlTypeId, "4 images");
+    assert!(opens(), "also when the bar no longer offers it");
     let row = with_part(&r, w, UIA_ListItemControlTypeId, "d.jpg");
     assert!(row.contains("Waiting"), "{row}");
 
@@ -782,7 +785,8 @@ fn file_info_is_read_copied_and_cleaned() {
     unsafe { r.get(main, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
     for k in [0x24, 0x0D] { post(main, WM_KEYDOWN, k, 0); } // Home, Enter
     let info = window_with(&r, "Path");
-    for value in ["32 × 24 px", "Present", "Clean", "Waiting", photo.to_str().unwrap()] { r.get(info, UIA_TextControlTypeId, value); }
+    for value in ["32 × 24 px", "Present", "Clean, 0 points", "Waiting", photo.to_str().unwrap()] { r.get(info, UIA_TextControlTypeId, value); }
+    r.get(info, UIA_ButtonControlTypeId, "Show: Path");
     press(&r, info, "Copy: Dimensions");
     r.get(info, UIA_TextControlTypeId, "Copied");
     press(&r, info, "Remove metadata");

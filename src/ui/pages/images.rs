@@ -1,8 +1,8 @@
 //! Images: the list of files with a preview above it, the options beside it, and the bar that starts the job.
 use crate::{app::{App, Choose, Command, images::{Ended, Images, Row, State as RowState}, preview::Request}, domain::{conversion::{Compression, OutputFormat}, preset::Preset},
     ui::{canvas::{Color, Rect}, core::{Id, Ui}, i18n::Lang, notice::{INFO, RUNS, WAITS, name, part, reason}, text::{Align, Overflow, Style}, widgets::*}};
-use crate::ipc::Verdict;
-use std::path::Path;
+use crate::ipc::{Picture, Verdict};
+use std::path::{Path, PathBuf};
 
 pub const ICON: char = '\u{EB9F}';
 const ADD: char = '\u{E710}';
@@ -24,8 +24,8 @@ const ROW: f32 = 48.0;
 const STRIP: f32 = 32.0;
 
 /// What the page remembers while the window is open.
-pub struct State { split: f32, compare: bool, /** The options are shown when there is one column. */ pub options: bool, pub advanced: bool, /** Values of the sliders while they are dragged. */ quality: Option<f32>, speed: Option<f32> }
-impl Default for State { fn default() -> Self { Self { split: 0.5, compare: true, options: false, advanced: false, quality: None, speed: None } } }
+pub struct State { split: f32, compare: bool, /** The options are shown when there is one column. */ pub options: bool, pub advanced: bool, /** Where results go or went, whether a job had ended then, and whether the folder is there. */ target: Option<(PathBuf, bool, bool)>, /** Values of the sliders while they are dragged. */ quality: Option<f32>, speed: Option<f32> }
+impl Default for State { fn default() -> Self { Self { split: 0.5, compare: true, options: false, advanced: false, target: None, quality: None, speed: None } } }
 
 /// "12 images"
 fn images(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "image" } else { "images" }, "ảnh")) }
@@ -195,7 +195,10 @@ fn preview(s: &mut State, ui: &mut Ui, app: &mut App, r: Rect) {
         let more = match (p.is_busy(), &p.error, shown) {
             (true, ..) => l.tr("Updating…", "Đang cập nhật…").into(),
             (_, Some(e), Some(_)) => format!("{}: {}", l.tr("Preview unavailable", "Không xem trước được"), reason(e, l)),
-            (.., Some(s)) => format!("{} × {}", s.original.size.0, s.original.size.1),
+            (.., Some(s)) => {
+                let size = |p: &Picture| format!("{} × {}", p.size.0, p.size.1);
+                s.result.as_ref().map_or(size(&s.original), |r| format!("{} → {}", size(&s.original), size(&r.1)))
+            }
             _ => String::new(),
         };
         let more = if more.is_empty() { more } else { format!(", {more}") };
@@ -371,7 +374,7 @@ fn what(s: &mut State, ui: &mut Ui, app: &mut App) {
         ui.enabled(lossy, &mut |ui| if let Some(q) = slide(ui, ID.at(56), l.tr("Quality", "Chất lượng"), help, Range { min: 1.0, max: 100.0, step: 1.0 }, now.quality as u32, &mut s.quality) { app.set_image("quality", &q.to_string()); });
     }
     limit(ui, app);
-    output(ui, app);
+    output(s, ui, app);
 }
 
 fn preset(ui: &mut Ui, app: &mut App) {
@@ -418,23 +421,44 @@ fn limit(ui: &mut Ui, app: &mut App) {
     ui.space(8.0);
 }
 
-fn output(ui: &mut Ui, app: &mut App) {
+/// Where the results of the selected image go, else of the first, and whether that folder is there. Asked anew only for
+/// another folder and after a job, because a network drive may take its time.
+fn target(s: &mut State, app: &App) -> Option<(PathBuf, bool)> {
+    let input = app.images.rows.get(app.images.selected.unwrap_or(0)).map(|r| &*r.path);
+    let folder = app.images.folder.clone().or_else(|| Some(app.image_settings().folder(input?)))?;
+    let ended = app.images.ended.is_some();
+    if s.target.as_ref().is_none_or(|t| (&t.0, t.1) != (&folder, ended)) { let there = folder.is_dir(); s.target = Some((folder, ended, there)); }
+    s.target.as_ref().map(|t| (t.0.clone(), t.2))
+}
+
+fn output(s: &mut State, ui: &mut Ui, app: &mut App) {
     let l = ui.lang;
+    let target = target(s, app);
+    let open = |ui: &mut Ui, app: &mut App, r: Rect| {
+        let text = l.tr("Open folder", "Mở thư mục");
+        ui.enabled(target.as_ref().is_some_and(|t| t.1), &mut |ui| if icon_button(ui, ID.at(66), r, FOLDER, text) && let Some((f, _)) = &target { app.later(Command::Open(f.clone())); });
+        ui.tip(text);
+    };
     let folder = app.images.folder.as_ref().map(|f| f.display().to_string());
     let help = folder.as_deref().unwrap_or(l.tr("“converted”, next to each image", "“converted”, cạnh mỗi ảnh"));
     let (change, reset) = (l.tr("Change…", "Đổi…"), l.tr("Reset", "Đặt lại"));
     let widths = [button_width(ui, change, None), button_width(ui, reset, None)];
     let title = l.tr("Output folder", "Thư mục kết quả");
     // With two buttons the path needs a line of its own.
-    let (above, w) = if folder.is_some() { ("", widths[0] + 8.0 + widths[1]) } else { (help, widths[0]) };
+    let (above, w) = if folder.is_some() { ("", widths[0] + 8.0 + widths[1]) } else { (help, 32.0 + 8.0 + widths[0]) };
     option(ui, title, above, w, &mut |ui, r| {
-        if button(ui, ID.at(59), r.at_left(widths[0], 32.0), change, None, Look::Normal) { app.later(Command::Choose(Choose::Output)); }
+        if folder.is_none() { open(ui, app, r.at_left(32.0, 32.0)); }
+        let change_at = if folder.is_some() { r.at_left(widths[0], 32.0) } else { r.at_right(widths[0], 32.0) };
+        if button(ui, ID.at(59), change_at, change, None, Look::Normal) { app.later(Command::Choose(Choose::Output)); }
         if folder.is_some() && button(ui, ID.at(61), r.at_right(widths[1], 32.0), reset, None, Look::Normal) { app.set_output(None); }
     });
     if folder.is_some() {
-        let r = ui.row(16.0);
-        label(ui, r, help, Style::Caption, Align::Left, Overflow::Middle, ui.theme.text2);
-        ui.space(8.0);
+        let w = ui.area.w - 40.0;
+        let h = ui.text.measure(help, Style::Caption, w).1;
+        let r = ui.row(h.max(32.0));
+        label(ui, r.at_left(w, h), help, Style::Caption, Align::Left, Overflow::Wrap, ui.theme.text2);
+        open(ui, app, r.at_right(32.0, 32.0));
+        ui.space(4.0);
     }
 }
 

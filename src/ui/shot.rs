@@ -68,7 +68,7 @@ fn images(app: &mut App, main: &mut MainWindow, what: &str) {
         app.images.refused = images::Refused { not_images: 3, known: 12, too_many: 0 };
         app.images.preview.error = Some("The content does not match the file type".into());
     } else {
-        let picture = |result, bytes, coarse| Picture { result, size: (4032, 3024), bytes, pixels: gallery::hills(coarse) };
+        let picture = |result, bytes, coarse| Picture { result, size: if result { (1920, 1440) } else { (4032, 3024) }, bytes, pixels: gallery::hills(coarse) };
         let settings = crate::domain::conversion::ConversionSettings { output_dir: None, ..app.image_settings() };
         app.images.preview.shown = Some(Shown { path: app.images.rows[0].path.to_path_buf(), original: picture(false, mb(4.1), 1), result: Some((settings, picture(true, kb(612.0), 8))) });
     }

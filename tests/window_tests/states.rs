@@ -104,8 +104,9 @@ fn a_suspicious_image_is_marked_explained_and_still_converted() {
     unsafe { r.get(main, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
     let info = || { for k in [0x24, 0x0D] { post(main, WM_KEYDOWN, k, 0); } window_with(&r, "Path") }; // Home, Enter
     let first = info();
-    let why = wait("the reasons", || names(&r, first, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("Suspicious\n")));
-    assert!(why.len() > "Suspicious\n".len() + 5, "{why}");
+    let why = wait("the reasons", || names(&r, first, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("Suspicious, ")));
+    let (points, reasons) = why["Suspicious, ".len()..].split_once(" points\n").unwrap();
+    assert!(points.parse::<u32>().unwrap() > 0 && reasons.len() > 5, "{why}");
     post(first, WM_KEYDOWN, 0x1B, 0);
     gone(first);
     press(&r, main, "Convert 1 image");
@@ -115,7 +116,7 @@ fn a_suspicious_image_is_marked_explained_and_still_converted() {
     unsafe { r.get(main, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
     let second = info();
     for text in ["Done", "Output", made.to_str().unwrap(), "Output size"] { r.get(second, UIA_TextControlTypeId, text); }
-    r.get(second, UIA_ButtonControlTypeId, "Show");
+    r.get(second, UIA_ButtonControlTypeId, "Show: Output");
 }
 
 #[test]
