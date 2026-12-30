@@ -346,6 +346,22 @@ mod tests {
         }
     }
 
+    /// As in a maximized window: only Images has parts beside each other that can use the width.
+    #[test]
+    fn images_takes_the_whole_width_and_the_other_pages_stay_readable() {
+        use crate::ui::core::Role;
+        let (dir, text) = (crate::common::dir("width"), TextEngine::new().unwrap());
+        let env = Env { text: &text, theme: &theme::DARK, lang: Lang::En, scale: 1.0 };
+        for (page, width, left, right) in [("images-files", 1920.0, 264.0, 1896.0), ("images-files", MAIN.0, 264.0, 1080.0), ("files", 1920.0, 580.0, 1580.0)] {
+            let (mut view, mut state) = (scene(page, &dir).0, UiState::default());
+            state.handle(env, (width, 1000.0), Event::None, &mut view);
+            let title = state.nodes().iter().find(|n| n.role == Role::Heading).unwrap().rect;
+            let edge = state.nodes().iter().filter(|n| n.rect.x >= left).map(|n| n.rect.right()).fold(0.0, f32::max);
+            // With the focus ring of the switch.
+            assert_eq!((title.x, edge), (left, right + 4.0), "{page} at {width}");
+        }
+    }
+
     #[test]
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (crate::common::dir("small"), TextEngine::new().unwrap());

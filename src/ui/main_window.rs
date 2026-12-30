@@ -88,15 +88,16 @@ fn nav_entry(ui: &mut Ui, app: &mut App, i: usize, p: &Page, selected: bool, nar
     if narrow { ui.tip(&if off { format!("{name} ({})", ui.lang.tr("Off", "Tắt")) } else { name.to_string() }); }
 }
 
-/// A column of at most 1000 in the middle of the area.
-fn column(ui: &Ui, pad: f32) -> Rect {
-    let w = (ui.area.w - 2.0 * pad).min(1000.0);
+/// A column in the middle of the area, no wider than text and settings are easy to read. A page that fills the window has
+/// parts beside each other and takes all of it.
+fn column(ui: &Ui, pad: f32, page: &Page) -> Rect {
+    let w = (ui.area.w - 2.0 * pad).min(if page.id == FILLS { f32::INFINITY } else { 1000.0 });
     Rect { x: ui.area.x + (ui.area.w - w) / 2.0, w, ..ui.area }
 }
 
 fn show(main: &mut MainWindow, ui: &mut Ui, app: &mut App, page: &Page, pad: f32) {
     let on = !page.is_module() || app.module_on(page.id);
-    let head = column(ui, pad);
+    let head = column(ui, pad, page);
     let used = ui.within(head, &mut |ui| {
         ui.space(12.0);
         notice(ui, app);
@@ -110,11 +111,11 @@ fn show(main: &mut MainWindow, ui: &mut Ui, app: &mut App, page: &Page, pad: f32
         paragraph(ui, l.pick(page.purpose), Style::Body, t.text2);
     });
     let body = Rect { y: ui.area.y + used, h: ui.area.h - used, ..ui.area };
-    if page.id == FILLS { ui.within(column(ui, pad).intersect(body), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(main, ui, app))); return; }
+    if page.id == FILLS { ui.within(column(ui, pad, page).intersect(body), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(main, ui, app))); return; }
     // Every page has its own scroll position.
     let id = ID.at(PAGES.iter().position(|p| p.id == page.id).unwrap_or(0));
     ui.scroll(id, body, &mut |ui| {
-        let used = ui.within(column(ui, pad), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(main, ui, app)));
+        let used = ui.within(column(ui, pad, page), &mut |ui| ui.enabled(on, &mut |ui| (page.draw)(main, ui, app)));
         ui.space(used + 24.0);
     });
 }
