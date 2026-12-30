@@ -386,6 +386,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn a_wheel_without_motion_stands_still_from_the_first_moment() {
+        let text = TextEngine::new().unwrap();
+        for season in ["spring", "summer", "autumn", "winter"] {
+            let mut wheel = pose(season).0;
+            let mut at = |motion, ms| {
+                wheel.config.motion = motion;
+                let now = wheel.opened + Duration::from_millis(ms);
+                assert!(motion || wheel_paint::zoom(&wheel, now) == 1.0);
+                image((400, 400), 1.0, Color::CLEAR, &text, &mut |mut c| wheel_paint::paint(&mut c, &wheel, &theme::DARK, Lang::En, now))
+            };
+            assert!(at(false, 0) == at(false, 100) && at(false, 0) == at(false, 8000), "{season}");
+            assert!(at(true, 7000) != at(true, 8000), "{season} moves otherwise");
+        }
+    }
+
     /// Draws the gallery whole, and in bands put together.
     fn draw_both(lang: Lang, theme: &Theme, scale: f32) -> (TextEngine, Vec<u8>, Vec<u8>) {
         let text = TextEngine::new().unwrap();

@@ -551,10 +551,26 @@ fn images_are_added_previewed_and_converted() {
     with_part(&r, w, UIA_TextControlTypeId, "640 × 240");
     r.get(w, UIA_SliderControlTypeId, "Compare");
     let first = with_part(&r, w, UIA_TextControlTypeId, "About ");
+    r.get(w, UIA_TextControlTypeId, "Estimate based on the previewed image");
+    // Without Compare there is only the result.
+    let compare = || unsafe { toggle(&r.get(w, UIA_ButtonControlTypeId, "Compare")).Toggle().unwrap() };
+    compare();
+    let only = r.get(w, UIA_ImageControlTypeId, "Compare");
+    assert!(unsafe { pattern::<IUIAutomationValuePattern>(&only, UIA_ValuePatternId).CurrentValue() }.unwrap().to_string().starts_with("Result, "));
+    compare();
+    r.get(w, UIA_SliderControlTypeId, "Compare");
     let quality = r.get(w, UIA_SliderControlTypeId, "Quality");
+    // While it is dragged nothing is saved, so nothing is encoded.
+    let (x, y) = middle(w, &quality);
+    for (m, x) in [(WM_LBUTTONDOWN, x), (WM_MOUSEMOVE, x + 20), (WM_MOUSEMOVE, x - 20)] { post(w, m, 0, at((x, y))); }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(names(&r, w, UIA_TextControlTypeId).contains(&first) && g.saved().contains("quality=80"), "{}", g.saved());
+    post(w, WM_LBUTTONUP, 0, at((x - 20, y)));
+    wait("the new quality", || (!g.saved().contains("quality=80")).then_some(()));
+    let first = wait("its estimate", || names(&r, w, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("About ") && *n != first));
     unsafe { quality.SetFocus().unwrap(); }
-    for _ in 0..30 { post(w, WM_KEYDOWN, 0x25, 0); }
-    g.wait_saved("quality=50");
+    post(w, WM_KEYDOWN, 0x24, 0); // Home
+    g.wait_saved("quality=1");
     wait("another estimate", || names(&r, w, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("About ") && *n != first));
 
     // A preset: the box is open, Enter saves.

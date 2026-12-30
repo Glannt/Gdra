@@ -3,9 +3,9 @@ use super::{*, explorer_menu::{NoMenu, choose, start_as_com, trial_files, trial_
 use image_converter::{domain::menu::TRIAL, win::verb};
 use windows::Win32::{Foundation::FILETIME, Graphics::Gdi::UpdateWindow,
     System::{Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next},
-        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::GetProcessTimes}};
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2}, Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetGuiResources, GetProcessHandleCount, GetProcessTimes}}};
 
-/// `GDRA_EXE=<release exe> cargo test --test window_tests -- --ignored measure --nocapture`
+/// `GDRA_EXE=<release exe, with backslashes> cargo test --test window_tests -- --ignored measure --nocapture`
 #[test]
 #[ignore = "measures a release build for a minute"]
 fn measure() {
@@ -23,6 +23,9 @@ fn measure() {
     };
     let report = |what: &str| { std::thread::sleep(Duration::from_secs(3)); println!("{what}: {}", g.state()); };
     report("tray");
+    let before = g.cpu();
+    std::thread::sleep(Duration::from_secs(10));
+    println!("CPU in 10 s in the tray: {:.0} ms", g.cpu() - before);
     println!("first open: {:.0} ms", show());
     report("General open");
     let before = g.cpu();
@@ -34,6 +37,16 @@ fn measure() {
     report("tray after 20 times");
     show();
     report("General open after 20 times");
+    let (w, r) = (g.window(), Reader::new());
+    for name in ["Images", "Audio", "Files and clipboard", "Image scan", "Wheel", "Explorer menu", "Activity", "General"] {
+        let at = unsafe { r.get(w, UIA_TabItemControlTypeId, name).CurrentBoundingRectangle() }.unwrap();
+        let mut p = POINT { x: at.left + 20, y: at.top + 10 };
+        unsafe { let _ = ScreenToClient(w, &mut p); }
+        let t = Instant::now();
+        for m in [WM_LBUTTONDOWN, WM_LBUTTONUP] { post(w, m, 0, (p.y << 16 | p.x) as isize); }
+        r.get(w, UIA_TextControlTypeId, name); // its title; to ask for it takes most of the time
+        println!("page {name}: {} ms at most", t.elapsed().as_millis());
+    }
 }
 
 /// As `measure`, for the wheel, in a fresh process.
@@ -174,36 +187,55 @@ fn measure_images() {
         last = wait("another result", || about().filter(|a| *a != last));
         println!("{step}: {} ms to {last}", t.elapsed().as_millis());
     }
+    unsafe { r.get(w, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
+    let t = Instant::now();
+    for k in [0x24, 0x0D] { post(w, WM_KEYDOWN, k, 0); } // Home, Enter
+    let info = wait("file info", || other(w));
+    let shown = t.elapsed().as_millis();
+    r.get(info, UIA_TextControlTypeId, "4000 × 3000 px");
+    println!("file info: open after {shown} ms, its facts are there after {} ms", t.elapsed().as_millis());
+    report(&g, "file info beside the page");
+    for w in [info, w] { post(w, WM_CLOSE, 0, 0); }
+    post(g.hidden(), WM_INPUT, DRAG_OPENS, 300 << 32 | 300);
+    wheel();
+    post(g.hidden(), WM_INPUT, CANCEL, 0);
+    no_wheel();
+    report(&g, "all closed again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// As `measure`, for the editor with a photo of 12 megapixels, file info and the Audio page.
+/// As `measure`, for the editor with a photo of 12 megapixels, file info and the Audio page. A release build knows no
+/// `--pick`, so the trial menu brings the file.
 #[test]
 #[ignore = "measures a release build for a minute"]
 fn measure_tools() {
     let exe = std::env::var_os("GDRA_EXE").expect("GDRA_EXE is the release build");
+    let _none = NoMenu::new();
     if !hidden("measure::measure_tools") { return; }
-    let photo_ = folder("measure-tools").join("DSC_0417.jpg");
-    photo(&photo_, 4000, 3000);
+    let exe = Path::new(&exe);
     let report = |g: &Gdra, what: &str| { std::thread::sleep(Duration::from_secs(5)); println!("{what}: {}", g.state()); };
-    let g = Gdra::start_exe(Path::new(&exe), "measure-tools", "wheel_season=0\npage=audio\nwheel_order=tool.image.edit,action.info\n", &["--minimized", "--pick", photo_.to_str().unwrap()]);
-    let hidden = g.hidden();
-    let open = |rings: usize| {
-        post(hidden, WM_INPUT, SHORTCUT, 0);
-        let w = wheel();
-        for _ in 0..rings { post(hidden, WM_INPUT, NEXT_RING, 0); }
-        unsafe { SendMessageW(hidden, WM_NULL, None, None); }
-        std::thread::sleep(Duration::from_millis(400));
-        click(w, 200, 80);
-        no_wheel();
-        g.window()
-    };
+    let g = Gdra::start_exe(exe, "measure-tools", "module.menu=1\nwheel_season=0\npage=audio\nwheel_order=action.info\n", &["--menu", "--minimized"]);
+    let (hidden, keys, files) = (g.hidden(), trial_keys(exe, &g.dir), [g.dir.join("DSC_0417.gdratest")]);
+    wait("the menu", || verb::is_written(&TRIAL, &keys).then_some(()));
+    let jpg = g.dir.join("DSC_0417.jpg");
+    photo(&jpg, 4000, 3000);
+    std::fs::rename(jpg, &files[0]).unwrap();
     report(&g, "tray");
-    let editor = open(1);
+    choose(&files, Some("Edit…"), || ());
+    let editor = g.window();
+    Reader::new().get(editor, UIA_TextControlTypeId, "4000 × 3000 → 4000 × 3000 px");
     report(&g, "editor with 12 MP");
     post(editor, WM_CLOSE, 0, 0);
     report(&g, "editor closed");
-    let info = open(2);
+    choose(&files, Some("All actions…"), || ());
+    let w = wheel();
+    for _ in 0..2 { post(hidden, WM_INPUT, NEXT_RING, 0); }
+    unsafe { SendMessageW(hidden, WM_NULL, None, None); }
+    std::thread::sleep(Duration::from_millis(400));
+    click(w, 200, 80);
+    no_wheel();
+    let info = g.window();
+    Reader::new().get(info, UIA_TextControlTypeId, "Modified");
     report(&g, "file info");
     post(info, WM_CLOSE, 0, 0);
     report(&g, "file info closed");
@@ -212,7 +244,6 @@ fn measure_tools() {
     report(&g, "Audio page");
     post(main, WM_CLOSE, 0, 0);
     report(&g, "all closed");
-    let _ = std::fs::remove_dir_all(photo_.parent().unwrap());
 }
 
 impl Gdra {
@@ -229,8 +260,11 @@ impl Gdra {
             while more.is_ok() { threads += (t.th32OwnerProcessID == self.process.id()) as u32; more = Thread32Next(all, &mut t); }
             let _ = CloseHandle(all);
         }
+        let mut handles = 0;
+        // SAFETY: only asks about the process.
+        let [gdi, user] = unsafe { let _ = GetProcessHandleCount(self.handle(), &mut handles); [GR_GDIOBJECTS, GR_USEROBJECTS].map(|k| GetGuiResources(self.handle(), k)) };
         let mb = |b: usize| b as f64 / 1048576.0;
-        format!("private working set {:.1} MB, private bytes {:.1} MB, {threads} threads", mb(m.PrivateWorkingSetSize), mb(m.PrivateUsage))
+        format!("private working set {:.1} MB, private bytes {:.1} MB, {threads} threads, {handles} handles, {gdi} GDI and {user} user objects", mb(m.PrivateWorkingSetSize), mb(m.PrivateUsage))
     }
     /// Milliseconds used so far.
     fn cpu(&self) -> f64 {

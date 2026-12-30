@@ -103,15 +103,20 @@ fn a_suspicious_image_is_marked_explained_and_still_converted() {
     let (r, main) = (Reader::new(), g.window());
     with_part(&r, main, UIA_ListItemControlTypeId, "Suspicious");
     unsafe { r.get(main, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
-    for k in [0x24, 0x0D] { post(main, WM_KEYDOWN, k, 0); } // Home, Enter
-    let info = window_with(&r, "Path");
-    let why = wait("the reasons", || names(&r, info, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("Suspicious\n")));
+    let info = || { for k in [0x24, 0x0D] { post(main, WM_KEYDOWN, k, 0); } window_with(&r, "Path") }; // Home, Enter
+    let first = info();
+    let why = wait("the reasons", || names(&r, first, UIA_TextControlTypeId).into_iter().find(|n| n.starts_with("Suspicious\n")));
     assert!(why.len() > "Suspicious\n".len() + 5, "{why}");
-    post(info, WM_KEYDOWN, 0x1B, 0);
-    gone(info);
+    post(first, WM_KEYDOWN, 0x1B, 0);
+    gone(first);
     press(&r, main, "Convert 1 image");
     with_part(&r, main, UIA_TextControlTypeId, "1 image done");
-    assert!(dir.join("converted/odd.webp").exists());
+    let made = dir.join("converted").join("odd.webp");
+    assert!(made.exists());
+    unsafe { r.get(main, UIA_ListControlTypeId, "Images to convert").SetFocus().unwrap(); }
+    let second = info();
+    for text in ["Done", "Output", made.to_str().unwrap(), "Output size"] { r.get(second, UIA_TextControlTypeId, text); }
+    r.get(second, UIA_ButtonControlTypeId, "Show");
 }
 
 #[test]
