@@ -15,7 +15,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 180 # tests and the build are estimated at half an hour; signing waits up to an hour, twice
     env:
       # Signing runs only when the SignPath API token secret is set.
       SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}

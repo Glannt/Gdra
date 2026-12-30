@@ -16,7 +16,7 @@ const BAD_PIPE: i32 = 5;
 
 /// Runs the task; the result is the exit code.
 pub fn main() -> i32 {
-    // Debug builds would go on with one thread less; release builds abort. Both must look the same to the resident.
+    // Else only one thread would end, and the resident would wait for its answer.
     std::panic::set_hook(Box::new(|_| exit(PANICKED)));
     let Ok(Some(Input { task, items, replace, undo })) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
     let cancel = Arc::new(AtomicBool::new(false));
