@@ -413,11 +413,7 @@ fn a_cause_that_the_user_can_remove_is_named() {
     // The flag for "encrypted", in the header of the entry and in the list at the end.
     for (header, flags) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] { let at = bytes.windows(4).position(|w| w == header).unwrap(); bytes[at + flags] |= 1; }
     std::fs::write(&secret, bytes).unwrap();
-    let (twice, under) = (zip("twice.zip", &["A.txt", "a.txt"]), zip("under.zip", &["a", "a/b.txt"]));
-    std::fs::create_dir(d.join("other")).unwrap();
-    let other = picture(&d.join("other/a.png"), 0);
-    std::fs::create_dir(d.join("upper")).unwrap();
-    let upper = picture(&d.join("upper/A.PNG"), 0); // Windows takes it for the same name
+    let under = zip("under.zip", &["a", "a/b.txt"]);
     let mut j = jobs(&d);
     let beside = Work::Images { settings: ConversionSettings { format: OutputFormat::Jpeg, ..Default::default() }, replace: false };
     for (work, files, en, vi) in [
@@ -425,10 +421,7 @@ fn a_cause_that_the_user_can_remove_is_named() {
         (op(Op::Grayscale), &files[1..], "The name or path of the result is too long", "Tên hoặc đường dẫn kết quả quá dài"),
         (op(Op::Convert(OutputFormat::WebP)), &[wide], "Image too large for the format: WebP ≤ 16383 px", "Ảnh quá lớn so với định dạng: WebP ≤ 16383 px"),
         (op(Op::Extract), &[secret], "The zip needs a password", "Tệp zip cần mật khẩu"),
-        (op(Op::Extract), &[twice], "The same name twice in the zip: a.txt", "Tệp zip có hai mục trùng tên: a.txt"),
         (op(Op::Extract), &[under], "The same name twice in the zip: a/b.txt", "Tệp zip có hai mục trùng tên: a/b.txt"),
-        (op(Op::Zip), &[files[0].clone(), other], "The same name twice in the zip: a.png", "Tệp zip có hai mục trùng tên: a.png"),
-        (op(Op::Zip), &[files[0].clone(), upper], "The same name twice in the zip: A.PNG", "Tệp zip có hai mục trùng tên: A.PNG"),
     ] {
         let before = names(&d);
         let id = run(&mut j, work, files);

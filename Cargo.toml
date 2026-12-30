@@ -17,7 +17,7 @@ sha2 = "0.10"
 crc32fast = "1.5"
 miniz_oxide = "0.8"
 memchr = "2"
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] } # exact, because `files::archive` uses `zip::unstable`
 
 [[bin]] # shipped as Gdra.exe
 name = "gdra"

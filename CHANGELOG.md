@@ -35,11 +35,12 @@ Gdra uses semantic versioning while it is 0.x:
 - Move to another drive: if Gdra or the PC stopped on the way, half a file could be left under the final name. A file that is locked is now left in place instead of ending up in both folders.
 - Copy to, with a destination inside the copied folder, copied the copy into itself without end.
 - Zip read every file into memory at once and failed on files over 4 GB.
-- A file that fails says why in plain words and in your language: damaged, in use by another program, no permission, disk full, a network folder that does not answer, an image too large for the format, a name that is too long, the same name twice in a zip, a zip with a password. Before, the notice and the list showed the English text of a library or of Windows, with the whole path.
+- A file that fails says why in plain words and in your language: damaged, in use by another program, no permission, disk full, a network folder that does not answer, an image too large for the format, a name that is too long, a zip with a password. Before, the notice and the list showed the English text of a library or of Windows, with the whole path.
 - Move to, a folder to another drive: it still stays where it is, but Gdra now says so and names Copy to instead of showing an error of Windows.
 - An undo that is refused says why: the file is in use, or its old name is taken again.
 - An undo that was refused can be tried again from Activity, for the files that are left.
-- Zip took "a.png" and "A.PNG" from two folders into one zip that Gdra could not extract. It now says that the name is there twice.
+- Zip refused files of the same name from different folders. They now get a number in the zip: "a.png", "a (1).png". "a.png" and "A.PNG" are different names and stay as they are.
+- Extract refused a zip with two names that are the same to Windows, and kept only the last of two entries with exactly the same name. The later file now gets a number and nothing is lost.
 - A long file name in a notice pushed the reason out of it. The name is now shortened in the middle.
 - File info did not show the dimensions of WebP, AVIF and SVG images, nor those of an image without a usual extension.
 

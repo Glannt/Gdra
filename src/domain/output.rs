@@ -122,7 +122,7 @@ pub fn publish_free(from: &Path, dir: &Path, stem: &str, ext: &str) -> io::Resul
 }
 
 /// For a new name Windows has several errors, which mean other things elsewhere, when it or its path is too long.
-fn explain(e: io::Error, target: &Path) -> io::Error {
+pub fn explain(e: io::Error, target: &Path) -> io::Error {
     let units = |s: &OsStr| s.encode_wide().count();
     let long = target.file_name().is_some_and(|n| units(n) > 255) || units(target.as_os_str()) >= MAX_PATH as usize;
     if long && matches!(e.raw_os_error().map(|n| WIN32_ERROR(n as u32)), Some(ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME | ERROR_FILENAME_EXCED_RANGE)) { io::Error::new(e.kind(), Reason::NameTooLong.text(&e.to_string())) } else { e }
