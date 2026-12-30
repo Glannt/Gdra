@@ -60,7 +60,7 @@ fn list(ui: &mut Ui, app: &mut App) {
     let texts: &[&str] = if scanning.is_some() { &[l.tr("Cancel", "Hủy")] } else if verdicts.is_empty() { &[l.tr("Add images", "Thêm ảnh"), l.tr("Add folder", "Thêm thư mục")] } else { &[l.tr("Scan now", "Quét ngay")] };
     let free = !app.images.is_running();
     match buttons_row(ui, ID.at(3), &row, texts, free) {
-        Some(_) if scanning.is_some() => app.scan.cancel(),
+        Some(_) if scanning.is_some() => app.cancel_scan(),
         Some(i) if verdicts.is_empty() => app.later(Command::Choose(if i == 0 { Choose::Images } else { Choose::Folder })),
         Some(_) => app.scan_images(),
         None => {}

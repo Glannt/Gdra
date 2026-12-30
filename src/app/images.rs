@@ -157,8 +157,11 @@ impl Images {
         };
         if found.reasons.is_empty() { self.found.remove(path); } else { self.found.insert(path.into(), found); }
     }
-    /// The scan ended before it came to the files that wait for it.
-    pub(super) fn not_scanned(&mut self) { for r in self.rows.iter_mut().filter(|r| r.state == State::Scanning) { r.state = State::Waiting; } }
+    /// The scan ended before it came to these files. The rows themselves are meant, not later ones with the same path.
+    pub(super) fn not_scanned(&mut self, given_up: &[Arc<Path>]) {
+        let these: HashSet<*const Path> = given_up.iter().map(Arc::as_ptr).collect();
+        for r in self.rows.iter_mut().filter(|r| r.state == State::Scanning && these.contains(&Arc::as_ptr(&r.path))) { r.state = State::Waiting; }
+    }
 
     pub fn remove(&mut self, i: usize) { if !self.is_running() && i < self.rows.len() { self.drop_row(i); } }
 

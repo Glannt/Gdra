@@ -323,9 +323,39 @@ fn a_canceled_scan_leaves_the_rest_for_later() {
     let mut app = App::open(&data, gdra(), Arc::new(|| {}));
     app.add_images(vec![d.to_path_buf()]);
     wait_for(&mut app, "the scan", |a| a.scan.is_running());
-    app.scan.cancel();
+    app.cancel_scan();
     wait_for(&mut app, "the end", |a| !a.scan.is_running());
     assert_eq!((app.images.rows[0].state.clone(), app.images.rows[0].scan, app.scanning()), (State::Waiting, None, None));
+}
+
+/// The end of a scan that was stopped says nothing about images that came later.
+#[test]
+fn images_added_while_a_stopped_scan_ends_are_scanned_too() {
+    let (d, data) = (dir("late"), dir("late-data"));
+    let _ = jobs(&d);
+    let hang = picture(&d.join("hang.png"), 1);
+    let evil = ["evil 1.png", "evil 2.png", "evil 3.png"].map(|n| polyglot(d.join(n)));
+    let mut app = App::open(&data, gdra(), Arc::new(|| {}));
+    let start = |app: &mut App| {
+        app.add_images(vec![hang.clone()]);
+        wait_for(app, "the scan", |a| a.scan.is_running() && a.images.is_scanning());
+    };
+    start(&mut app);
+    app.images.clear();
+    app.poll();
+    app.add_images(vec![evil[0].clone()]);
+    wait_for(&mut app, "the first", |a| a.scan.entries.len() == 1);
+    assert!(!evil[0].exists());
+
+    // The same after Cancel. What waited at that moment is left alone, also what the worker did not have yet.
+    start(&mut app);
+    app.add_images(vec![evil[1].clone()]);
+    wait_for(&mut app, "the row", |a| a.images.rows.len() == 2);
+    app.cancel_scan();
+    app.add_images(vec![evil[2].clone()]);
+    wait_for(&mut app, "the third", |a| a.scan.entries.len() == 2 && a.scanning().is_none());
+    assert!(evil[1].exists() && !evil[2].exists());
+    assert_eq!(app.images.rows.iter().map(|r| (r.state.clone(), r.scan)).collect::<Vec<_>>(), [(State::Waiting, None), (State::Waiting, None)]);
 }
 
 /// Nobody reads the words of Windows or of a library, nor a path: the notice, the row and Activity all show `notice::reason`.

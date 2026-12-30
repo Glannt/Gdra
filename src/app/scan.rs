@@ -3,8 +3,9 @@ use super::{App, host::{self, Handle}, images::State};
 use crate::{ipc::{self, Found, Verdict}, security::{self, external, quarantine::{self, Entry}}};
 use std::{collections::HashSet, io, path::{Path, PathBuf}, sync::{Arc, mpsc}};
 
-/// `rows`: where the files were in the list when it began.
-struct Run { handle: Handle, files: Arc<[Arc<Path>]>, rows: Vec<usize>, cancelled: bool }
+/// `rows`: where the files were in the list when it began. `given_up`: set when it was cancelled, to the paths of all rows
+/// that waited for a scan then.
+struct Run { handle: Handle, files: Arc<[Arc<Path>]>, rows: Vec<usize>, given_up: Option<Vec<Arc<Path>>> }
 
 enum Event {
     Found(usize, Found),
@@ -94,7 +95,6 @@ impl Scan {
     pub fn seen(&mut self) { (self.fresh, self.told) = (Vec::new(), false); }
 
     pub fn is_running(&self) -> bool { self.run.is_some() }
-    pub fn cancel(&mut self) { if let Some(r) = &mut self.run { r.cancelled = true; r.handle.cancel(); } }
     /// For the exit of the program.
     pub fn stop(&mut self) { if let Some(r) = self.run.take() { r.handle.stop(); } }
 }
@@ -111,6 +111,13 @@ impl App {
         self.start_scan();
     }
 
+    /// Images that are added from now on are scanned all the same, once this scan has ended.
+    pub fn cancel_scan(&mut self) {
+        let Some(r) = &mut self.scan.run else { return };
+        r.given_up.get_or_insert_default().extend(self.images.rows.iter().filter(|r| r.state == State::Scanning).map(|r| r.path.clone()));
+        r.handle.cancel();
+    }
+
     /// Finished files and all, while a scan runs.
     pub fn scanning(&self) -> Option<(usize, usize)> {
         let left = self.images.rows.iter().filter(|r| r.state == State::Scanning).count();
@@ -119,7 +126,7 @@ impl App {
 
     fn start_scan(&mut self) {
         if self.scan.is_running() {
-            if !self.images.is_scanning() { self.scan.cancel(); } // the list was cleared
+            if !self.images.is_scanning() { self.cancel_scan(); } // the list was cleared
             return;
         }
         let rows: Vec<usize> = (0..self.images.rows.len()).filter(|i| self.images.rows[*i].state == State::Scanning).take(ipc::MAX_ITEMS).collect();
@@ -132,8 +139,8 @@ impl App {
         let started = host::Scan { exe: self.scan.exe.clone(), task, files: files.clone(), silence: host::SILENCE }
             .start(move |i, found| { let _ = tx.send(Event::Found(i, found)); notify(); }, move || { let _ = end.send(Event::Ended); wake(); });
         match started {
-            Ok(handle) => self.scan.run = Some(Run { handle, files, rows, cancelled: false }),
-            Err(_) => self.images.not_scanned(), // Windows gave no thread
+            Ok(handle) => self.scan.run = Some(Run { handle, files, rows, given_up: None }),
+            Err(_) => self.images.not_scanned(&files), // Windows gave no thread
         }
     }
 
@@ -148,8 +155,7 @@ impl App {
                     self.images.scanned(&run.files[i], run.rows[i], found);
                 }
                 Event::Ended => {
-                    let cancelled = self.scan.run.take().is_some_and(|r| r.cancelled);
-                    if cancelled { self.images.not_scanned(); }
+                    if let Some(rows) = self.scan.run.take().and_then(|r| r.given_up) { self.images.not_scanned(&rows); }
                     // The page or the question shows them.
                     if !self.scan.fresh.is_empty() { self.scan.refresh(); }
                 }
