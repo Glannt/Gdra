@@ -8,17 +8,17 @@ pub enum Reason {
     NeedsFfmpeg, NotAudio, NoAudioStream, ConversionFailed, TookTooLong, BadOutput, Cancelled, Changed, Crashed, Internal,
     SameFolder, Blocked, NoMemory, NotScanned, WrongType, TooLarge, NotZip, UnsafeZip, ZipTooLarge, ZipTooManyEntries,
     Damaged, InUse, NoAccess, NotFound, DiskFull, NoAnswer, FolderToOtherDrive,
-    NameTaken, NoFreeName, FolderIsFile, NameTooLong, ZipSameName, ZipPassword, TooLargeForFormat,
+    NameTaken, NoFreeName, FolderIsFile, NameTooLong, ZipSameName, ZipPassword, TooLargeForFormat, Gone,
     /// An error of Windows that has no words of its own here; the detail ends with its number.
     Windows,
 }
 
 impl Reason {
-    const ALL: [Self; 35] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
+    const ALL: [Self; 36] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
         Self::Cancelled, Self::Changed, Self::Crashed, Self::Internal, Self::SameFolder, Self::Blocked, Self::NoMemory, Self::NotScanned, Self::WrongType, Self::TooLarge, Self::NotZip,
         Self::UnsafeZip, Self::ZipTooLarge, Self::ZipTooManyEntries, Self::Damaged,
         Self::InUse, Self::NoAccess, Self::NotFound, Self::DiskFull, Self::NoAnswer, Self::FolderToOtherDrive,
-        Self::NameTaken, Self::NoFreeName, Self::FolderIsFile, Self::NameTooLong, Self::ZipSameName, Self::ZipPassword, Self::TooLargeForFormat, Self::Windows];
+        Self::NameTaken, Self::NoFreeName, Self::FolderIsFile, Self::NameTooLong, Self::ZipSameName, Self::ZipPassword, Self::TooLargeForFormat, Self::Gone, Self::Windows];
 
     /// English and Vietnamese; the English text is also the stored key.
     pub const fn label(self) -> Text {
@@ -57,6 +57,7 @@ impl Reason {
             Self::ZipSameName => ("The same name twice in the zip", "Tệp zip có hai mục trùng tên"),
             Self::ZipPassword => ("The zip needs a password", "Tệp zip cần mật khẩu"),
             Self::TooLargeForFormat => ("Image too large for the format", "Ảnh quá lớn so với định dạng"),
+            Self::Gone => ("The result is no longer there", "Tệp kết quả không còn ở đó"),
             Self::Windows => ("Windows error", "Lỗi Windows"),
         }
     }

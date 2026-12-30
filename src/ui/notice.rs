@@ -64,7 +64,8 @@ fn of_undone(u: &Undone, l: Lang) -> Content {
     let mut detail = Vec::new();
     if Reason::parse(why).0 == Reason::Changed { title += l.tr(" was changed.", " đã bị sửa."); } else { detail.push(reason(why, l)); }
     if u.count > 0 { detail.push([l.tr("Undone: ", "Đã hoàn tác: "), &count(u.count, l)].concat()); }
-    Content { name, buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::WARNING, &title, detail.join(". ")) }
+    let buttons = if Reason::parse(why).0 == Reason::Gone { Vec::new() } else { vec![(SHOW, Act::Reveal(path.clone()))] };
+    Content { name, buttons, ..say(icon::WARNING, &title, detail.join(". ")) }
 }
 
 const UNDO: char = '\u{E7A7}';

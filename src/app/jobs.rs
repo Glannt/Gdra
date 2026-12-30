@@ -2,7 +2,7 @@
 //! the newest stay here in full, for undo and retry.
 use super::{history::History, host::{self, Batch, Handle}};
 use crate::{domain::{context::{FileContext, Item}, reason::Reason, registry::Op, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
-use std::{collections::VecDeque, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
+use std::{collections::{HashSet, VecDeque}, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status { Queued, Running, Succeeded, Partial, Failed, Cancelled }
@@ -43,6 +43,10 @@ pub struct Job {
     pub undo: Vec<Undo>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
+    /// Results that an undo took back or did not find any more.
+    pub gone: HashSet<PathBuf>,
+    /// The first result that is not `gone`; set by an undo.
+    pub first_left: Option<PathBuf>,
     /// It cannot start before FFmpeg is there.
     pub needs_ffmpeg: bool,
     cancelled: bool,
@@ -61,7 +65,7 @@ pub enum News { /** It waited or was just added; now it runs. */ Began(u64), End
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, needs_ffmpeg: false, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
     fn can_undo(&self) -> bool { !self.status.active() && matches!(self.undone, Taken::No | Taken::NotAll) && !self.undo.is_empty() }
@@ -73,9 +77,9 @@ impl Job {
 
 enum Event { Tell(News), Started(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
 
-/// An undo that runs. `left`: results without an answer yet. `done`: those that are taken back.
+/// An undo that runs. `left`: results without an answer yet. `gone`: those that are not there any more.
 /// `again`: another try may help. `before`: the state of the job.
-struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, done: Vec<bool>, again: bool, before: Taken }
+struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, gone: Vec<bool>, again: bool, before: Taken }
 
 pub struct Jobs {
     pub list: Vec<Job>,
@@ -228,7 +232,7 @@ impl Jobs {
         let list = job.undo.iter().cloned().map(ToWorker::Undo).collect();
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
-        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left, done: vec![false; job.undo.len()], again: false, before: job.undone });
+        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone });
         job.undone = Taken::Running;
         true
     }
@@ -236,12 +240,13 @@ impl Jobs {
     /// The whole result when this was the last answer.
     fn undo_answer(&mut self, id: u64, answer: Option<FromWorker>) -> Option<Undone> {
         let at = self.undoing.iter().position(|u| u.result.job == id)?;
-        let Undoing { result, left, done, again, .. } = &mut self.undoing[at];
+        let Undoing { result, left, gone, again, .. } = &mut self.undoing[at];
         let mut answered = |item: u32| left.get_mut(item as usize).and_then(Option::take);
         match answer {
-            Some(FromWorker::Done { item, .. }) => if answered(item).is_some() { result.count += 1; done[item as usize] = true; },
+            Some(FromWorker::Done { item, .. }) => if answered(item).is_some() { result.count += 1; gone[item as usize] = true; },
             Some(FromWorker::Failed { item, reason, detail }) => if let Some(path) = answered(item) {
-                *again |= reason != Reason::Changed;
+                *again |= !matches!(reason, Reason::Changed | Reason::Gone);
+                gone[item as usize] = reason == Reason::Gone;
                 if result.refused.is_none() { result.refused = Some((path, reason.text(&detail))); }
             },
             Some(_) => {}
@@ -252,8 +257,10 @@ impl Jobs {
                 u.again |= missing.is_some();
                 if u.result.refused.is_none() { u.result.refused = missing.map(|p| (p, Reason::Internal.key().into())); }
                 if let Some(j) = self.list.iter_mut().find(|j| j.id == id) {
-                    let mut done = u.done.into_iter();
-                    j.undo.retain(|_| u.again && done.next() == Some(false));
+                    for (undo, gone) in std::mem::take(&mut j.undo).into_iter().zip(u.gone) {
+                        if gone { j.gone.insert(undo.output().into()); } else if u.again { j.undo.push(undo); }
+                    }
+                    j.first_left = j.items.iter().filter_map(|i| i.output.as_ref().ok()).find(|o| !j.gone.contains(*o)).cloned();
                     j.undone = if u.result.refused.is_none() { Taken::All } else if u.result.count > 0 { Taken::NotAll } else { u.before };
                 }
                 return Some(u.result);

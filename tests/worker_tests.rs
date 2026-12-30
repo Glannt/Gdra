@@ -477,7 +477,7 @@ fn undo_leaves_a_changed_result_alone_and_says_which() {
     let mut j = jobs(&d);
     let id = run(&mut j, op(Op::Grayscale), &inputs);
     std::fs::write(d.join("a-new.png"), b"edited").unwrap();
-    assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed.text("a-new.png changed or is gone; left as is")))));
+    assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed.text("a-new.png changed; left as is")))));
     assert_eq!(j.list.iter().find(|j| j.id == id).unwrap().undone, Taken::NotAll);
     assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "a-new.png"].map(String::from)));
     assert!(!j.undo(id), "a changed file stays changed");
@@ -508,6 +508,22 @@ fn an_undo_that_was_refused_can_be_tried_again_for_what_is_left() {
     assert_eq!((undo(&mut j, id).0, state(&j)), (0, (Taken::No, true)));
     drop(b);
     assert_eq!((undo(&mut j, id).0, state(&j)), (1, (Taken::NotAll, false)));
+}
+
+/// What the page Activity shows as the result.
+#[test]
+fn after_an_undo_the_first_result_is_one_that_is_still_there() {
+    let d = dir("undo-first");
+    let inputs = pictures(&d, &["a.png", "b.png", "c.png"]);
+    let mut j = jobs(&d);
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    std::fs::remove_file(d.join("b-new.png")).unwrap();
+    std::fs::write(d.join("c-new.png"), b"edited").unwrap();
+    let (count, refused) = undo(&mut j, id);
+    let job = j.list.iter().find(|j| j.id == id).unwrap();
+    assert_eq!((count, job.undone, job.gone.len(), job.first_left.clone()), (1, Taken::NotAll, 2, Some(d.join("c-new.png"))));
+    assert_eq!(refused.map(|(p, why)| (p, Reason::parse(&why).0)), Some((d.join("b-new.png"), Reason::Gone)));
+    assert!(!job.undo_open(Duration::MAX), "nothing more can be taken back");
 }
 
 #[test]

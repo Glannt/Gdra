@@ -41,6 +41,7 @@ Gdra uses semantic versioning while it is 0.x:
 - An undo that was refused can be tried again from Activity, for the files that are left.
 - Zip refused files of the same name from different folders. They now get a number in the zip: "a.png", "a (1).png". "a.png" and "A.PNG" are different names and stay as they are.
 - Extract refused a zip with two names that are the same to Windows, and kept only the last of two entries with exactly the same name. The later file now gets a number and nothing is lost.
+- After an undo of some results, "Show" in Activity could lead to a file that was no longer there. It now shows the first one that is left.
 - A long file name in a notice pushed the reason out of it. The name is now shortened in the middle.
 - File info did not show the dimensions of WebP, AVIF and SVG images, nor those of an image without a usual extension.
 

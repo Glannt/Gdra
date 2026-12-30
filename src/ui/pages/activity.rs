@@ -79,7 +79,8 @@ impl<'a> Shown<'a> {
             if failed > 0 && !j.work.is_aggregate() { list.push((format!("{} {failed} {}", l.tr("Retry", "Thử lại"), l.tr("failed", "tệp lỗi")), Act::Retry(j.id))); }
             if j.undo_open(Duration::MAX) { list.push((text("Undo", "Hoàn tác"), Act::Undo(j.id))); }
         }
-        if let Some(p) = self.summary.first.as_ref().filter(|_| matches!(self.taken(), Taken::No | Taken::NotAll)) { list.push((l.pick(SHOW).into(), Act::Reveal(p.clone()))); }
+        let first = match self.job { Some(j) if !j.gone.is_empty() => &j.first_left, _ => &self.summary.first };
+        if let Some(p) = first.as_ref().filter(|_| matches!(self.taken(), Taken::No | Taken::NotAll)) { list.push((l.pick(SHOW).into(), Act::Reveal(p.clone()))); }
         list
     }
 
@@ -269,6 +270,18 @@ mod tests {
         j.undone = Taken::All;
         assert_eq!(both(&j)[1], is("Nén, cân bằng", "Đã hoàn tác, kết quả đã vào Thùng rác, 09:05", &["Thử lại 2 tệp lỗi"]));
         assert_eq!(both(&job(1, Op::Zip, Status::Failed, 1, &[Err("x")]))[0], is("Compress to ZIP", "Failed, 09:05", &[]), "all or nothing: no single file to retry");
+    }
+
+    #[test]
+    fn show_leads_to_a_result_that_is_still_there() {
+        let mut j = job(1, WEBP, Status::Succeeded, 2, &[Ok("a"), Ok("b")]);
+        let show = |j: &Job| Shown::live(j).buttons(Lang::En).into_iter().map(|b| b.1).find(|a| matches!(a, Act::Reveal(_)));
+        assert_eq!(show(&j), Some(Act::Reveal("a".into())));
+        // An undo took back the first.
+        (j.undone, j.gone, j.first_left) = (Taken::NotAll, ["a".into()].into(), Some("b".into()));
+        assert_eq!(show(&j), Some(Act::Reveal("b".into())));
+        j.first_left = None;
+        assert_eq!(show(&j), None, "the user deleted the second");
     }
 
     #[test]

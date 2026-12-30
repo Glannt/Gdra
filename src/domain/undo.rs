@@ -27,21 +27,24 @@ impl Undo {
     }
 }
 
-fn same(path: &Path, size: u64, modified: Option<SystemTime>) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| (m.is_dir() || m.len() == size) && m.modified().ok() == modified)
+fn same(path: &Path, size: u64, modified: Option<SystemTime>) -> Result<(), (Reason, String)> {
+    match std::fs::metadata(path) {
+        Ok(m) if (m.is_dir() || m.len() == size) && m.modified().ok() == modified => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err((Reason::Gone, e.to_string())),
+        _ => Err((Reason::Changed, format!("{} changed; left as is", name(path)))),
+    }
 }
 
-/// The error also says whether the file was changed or something else stopped it.
+/// The error also says whether the file was changed, is gone, or something else stopped it.
 pub fn apply(u: &Undo) -> Result<(), (Reason, String)> {
-    let changed = |p: &Path| (Reason::Changed, format!("{} changed or is gone; left as is", name(p)));
     let other = |e: String| (Reason::parse(&e).0, e);
     match u {
         Undo::Created { path, size, modified } => {
-            if !same(path, *size, *modified) { return Err(changed(path)); }
+            same(path, *size, *modified)?;
             recycle(path, true).map_err(other)
         }
         Undo::Moved { from, to, size, modified } => {
-            if !same(to, *size, *modified) { return Err(changed(to)); }
+            same(to, *size, *modified)?;
             super::output::rename_no_replace(to, from).map_err(|e| if e.kind() == ErrorKind::AlreadyExists { (Reason::NameTaken, e.to_string()) } else { other(e.to_string()) })
         }
     }
