@@ -45,7 +45,7 @@ fn wait(j: &mut Jobs, id: u64) -> &Job {
     }
     j.list.iter().find(|j| j.id == id).unwrap()
 }
-fn undo(j: &mut Jobs, id: u64) -> (usize, Option<(PathBuf, Reason)>) {
+fn undo(j: &mut Jobs, id: u64) -> (usize, Option<(PathBuf, String)>) {
     assert!(j.undo(id));
     let t = Instant::now();
     loop {
@@ -481,9 +481,40 @@ fn undo_leaves_a_changed_result_alone_and_says_which() {
     let mut j = jobs(&d);
     let id = run(&mut j, op(Op::Grayscale), &inputs);
     std::fs::write(d.join("a-new.png"), b"edited").unwrap();
-    assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed))));
+    assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed.text("a-new.png changed or is gone; left as is")))));
     assert_eq!(j.list.iter().find(|j| j.id == id).unwrap().undone, Taken::NotAll);
     assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "a-new.png"].map(String::from)));
+}
+
+#[test]
+fn an_undo_that_is_refused_says_why() {
+    use image_converter::ui::{i18n::Lang, notice::reason};
+    use std::os::windows::fs::OpenOptionsExt;
+    let (d, dest) = (dir("refused"), dir("refused-dest"));
+    let inputs = pictures(&d, &["a.png", "b.png", "c.png"]);
+    let mut j = jobs(&d);
+    let hold = |p: &Path| std::fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap();
+    let mut refused = |work, files: &[PathBuf], out: &Path, block: &dyn Fn() -> Option<std::fs::File>, en: &str, vi: &str| {
+        let id = run(&mut j, work, files);
+        let _held = block();
+        let (count, why) = undo(&mut j, id);
+        let (path, why) = why.unwrap();
+        assert_eq!((count, path.as_path(), [Lang::En, Lang::Vi].map(|l| reason(&why, l))), (0, out, [en.to_string(), vi.to_string()]), "{why}");
+        assert!(out.exists());
+    };
+    let made = d.join("a-new.png");
+    refused(op(Op::Grayscale), &inputs[..1], &made, &|| Some(hold(&made)), "In use by another program", "Đang được chương trình khác dùng");
+    let to = || Work::Op { op: Op::MoveTo, dest: Some(dest.clone()), suffix: String::new() };
+    let moved = dest.join("b.png");
+    refused(to(), &inputs[1..2], &moved, &|| { std::fs::write(&inputs[1], "newer").unwrap(); None }, "A file with this name is already there", "Đã có tệp trùng tên ở đó");
+    let moved = dest.join("c.png");
+    refused(to(), &inputs[2..], &moved, &|| Some(hold(&moved)), "In use by another program", "Đang được chương trình khác dùng");
+    // A folder, with a file in it that is open.
+    std::fs::create_dir(d.join("f")).unwrap();
+    std::fs::write(d.join("f/x.txt"), "x").unwrap();
+    let copy = dest.join("f");
+    refused(Work::Op { op: Op::CopyTo, dest: Some(dest.to_path_buf()), suffix: String::new() }, &[d.join("f")], &copy, &|| Some(hold(&copy.join("x.txt"))), "In use by another program", "Đang được chương trình khác dùng");
+    assert_eq!(std::fs::read(&inputs[1]).unwrap(), b"newer");
 }
 
 /// It would have to be copied and deleted, which can lose links and streams. Tests this where TEMP and `target` are on

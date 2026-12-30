@@ -1,7 +1,7 @@
 //! Undo (SPEC S13): only when the output is still exactly what we made. Created files go to the Recycle Bin
 //! (recoverable); moves go back only if the original name is still free.
 use super::{reason::Reason, registry::Op};
-use std::{path::{Path, PathBuf}, time::SystemTime};
+use std::{io::{self, ErrorKind}, path::{Path, PathBuf}, time::SystemTime};
 
 /// Enough to undo safely later: the file must still be exactly what we produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,8 +42,7 @@ pub fn apply(u: &Undo) -> Result<(), (Reason, String)> {
         }
         Undo::Moved { from, to, size, modified } => {
             if !same(to, *size, *modified) { return Err(changed(to)); }
-            if from.exists() { return Err(other(format!("{} is taken again; not moved back", from.display()))); }
-            super::output::rename_no_replace(to, from).map_err(|e| other(e.to_string()))
+            super::output::rename_no_replace(to, from).map_err(|e| if e.kind() == ErrorKind::AlreadyExists { (Reason::NameTaken, e.to_string()) } else { other(e.to_string()) })
         }
     }
 }
@@ -53,7 +52,7 @@ fn name(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string
 /// Moves a file or folder to the Recycle Bin. Where there is none (USB sticks, network drives, switched off) or the
 /// item does not fit, it is deleted for good with `or_delete`, else refused and left alone.
 pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
-    use windows::{core::HSTRING, Win32::{System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, UI::Shell::*}};
+    use windows::{core::HSTRING, Win32::{Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, WIN32_ERROR}, System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, UI::Shell::*}};
     let run = || -> windows::core::Result<bool> {
         // SAFETY: plain COM calls; every interface is released before CoUninitialize below.
         unsafe {
@@ -71,7 +70,16 @@ pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
     match done {
         Ok(true) if std::fs::symlink_metadata(path).is_err() => Ok(()),
         Ok(_) => Err(format!("Recycle Bin refused {}", name(path))),
-        Err(e) => Err(format!("Recycle Bin refused {} (code {:#x})", name(path), e.code().0)),
+        Err(e) => {
+            // The shell has numbers of its own for the usual causes.
+            let number = match e.code() {
+                COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST => Some(ERROR_SHARING_VIOLATION),
+                COPYENGINE_E_ACCESS_DENIED_SRC | COPYENGINE_E_ACCESS_DENIED_DEST => Some(ERROR_ACCESS_DENIED),
+                code => WIN32_ERROR::from_error(&code.into()),
+            };
+            let why = number.map_or_else(|| format!("code {:#x}", e.code().0), |n| io::Error::from_raw_os_error(n.0 as i32).to_string());
+            Err(format!("Recycle Bin refused {}: {why}", name(path)))
+        }
     }
 }
 

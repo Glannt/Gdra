@@ -8,17 +8,17 @@ pub enum Reason {
     NeedsFfmpeg, NotAudio, NoAudioStream, ConversionFailed, TookTooLong, BadOutput, Cancelled, Changed, Crashed, Internal,
     SameFolder, Blocked, NoMemory, NotScanned, WrongType, TooLarge, NotZip, UnsafeZip, ZipTooLarge, ZipTooManyEntries,
     Damaged, InUse, NoAccess, NotFound, DiskFull, NoAnswer, FolderToOtherDrive,
-    NoFreeName, FolderIsFile, NameTooLong, ZipSameName, ZipPassword, TooLargeForFormat,
+    NameTaken, NoFreeName, FolderIsFile, NameTooLong, ZipSameName, ZipPassword, TooLargeForFormat,
     /// An error of Windows that has no words of its own here; the detail ends with its number.
     Windows,
 }
 
 impl Reason {
-    const ALL: [Self; 34] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
+    const ALL: [Self; 35] = [Self::NeedsFfmpeg, Self::NotAudio, Self::NoAudioStream, Self::ConversionFailed, Self::TookTooLong, Self::BadOutput,
         Self::Cancelled, Self::Changed, Self::Crashed, Self::Internal, Self::SameFolder, Self::Blocked, Self::NoMemory, Self::NotScanned, Self::WrongType, Self::TooLarge, Self::NotZip,
         Self::UnsafeZip, Self::ZipTooLarge, Self::ZipTooManyEntries, Self::Damaged,
         Self::InUse, Self::NoAccess, Self::NotFound, Self::DiskFull, Self::NoAnswer, Self::FolderToOtherDrive,
-        Self::NoFreeName, Self::FolderIsFile, Self::NameTooLong, Self::ZipSameName, Self::ZipPassword, Self::TooLargeForFormat, Self::Windows];
+        Self::NameTaken, Self::NoFreeName, Self::FolderIsFile, Self::NameTooLong, Self::ZipSameName, Self::ZipPassword, Self::TooLargeForFormat, Self::Windows];
 
     /// English and Vietnamese; the English text is also the stored key.
     pub const fn label(self) -> Text {
@@ -50,6 +50,7 @@ impl Reason {
             Self::DiskFull => ("Not enough disk space", "Không đủ dung lượng đĩa"),
             Self::NoAnswer => ("The drive or network folder does not answer", "Ổ đĩa hoặc thư mục mạng không phản hồi"),
             Self::FolderToOtherDrive => ("A folder cannot be moved to another drive. Use Copy to.", "Không thể di chuyển thư mục sang ổ đĩa khác. Hãy dùng Sao chép tới."),
+            Self::NameTaken => ("A file with this name is already there", "Đã có tệp trùng tên ở đó"),
             Self::NoFreeName => ("All names for the result are taken", "Mọi tên cho tệp kết quả đều đã được dùng"),
             Self::FolderIsFile => ("A file has the name of the output folder", "Có tệp trùng tên với thư mục kết quả"),
             Self::NameTooLong => ("The name or path of the result is too long", "Tên hoặc đường dẫn kết quả quá dài"),

@@ -51,7 +51,7 @@ pub fn is_audio(work: &Work) -> bool { matches!(work, Work::Op { op: Op::Audio(_
 
 /// What undo did to the results of a job.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** The first that was not, and why. */ pub refused: Option<(PathBuf, Reason)> }
+pub struct Undone { pub job: u64, /** Taken back. */ pub count: usize, /** The first that was not, and the text of a `Reason`. */ pub refused: Option<(PathBuf, String)> }
 
 /// What `Jobs::poll` found.
 #[derive(Debug, Clone, PartialEq)]
@@ -237,12 +237,12 @@ impl Jobs {
         let mut answered = |item: u32| left.get_mut(item as usize).and_then(Option::take);
         match answer {
             Some(FromWorker::Done { item, .. }) => result.count += answered(item).is_some() as usize,
-            Some(FromWorker::Failed { item, reason, .. }) => if let (Some(path), None) = (answered(item), &result.refused) { result.refused = Some((path, reason)); },
+            Some(FromWorker::Failed { item, reason, detail }) => if let (Some(path), None) = (answered(item), &result.refused) { result.refused = Some((path, reason.text(&detail))); },
             Some(_) => {}
             None => {
                 let mut u = self.undoing.swap_remove(at);
                 // The worker did not start or broke down.
-                if u.result.refused.is_none() { u.result.refused = u.left.into_iter().flatten().next().map(|p| (p, Reason::Internal)); }
+                if u.result.refused.is_none() { u.result.refused = u.left.into_iter().flatten().next().map(|p| (p, Reason::Internal.key().into())); }
                 if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.undone = if u.result.refused.is_none() { Taken::All } else { Taken::NotAll }; }
                 return Some(u.result);
             }

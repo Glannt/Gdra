@@ -36,17 +36,9 @@ impl Notice {
     }
 
     fn content(&self, app: &App, l: Lang) -> Content {
-        let say = |icon, title: &str, detail: String| Content { icon, title: title.into(), detail, ..Content::default() };
         match self {
             Self::Job(id) => app.jobs.list.iter().find(|j| j.id == *id).map(|j| of_job(j, l)).unwrap_or_default(),
-            Self::Undone(u) => match &u.refused {
-                None => say(UNDO, l.tr("Undone", "Đã hoàn tác"), count(u.count, l)),
-                Some((path, why)) => {
-                    let name = name(path);
-                    let title = if *why == Reason::Changed { [l.tr("Not undone: ", "Chưa hoàn tác: "), &name, l.tr(" was changed.", " đã bị sửa.")].concat() } else { [l.tr("Not undone: ", "Chưa hoàn tác: "), &name].concat() };
-                    Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::WARNING, &title, if u.count > 0 { [l.tr("Undone: ", "Đã hoàn tác: "), &count(u.count, l)].concat() } else { String::new() }) }
-                }
-            },
+            Self::Undone(u) => of_undone(u, l),
             Self::Saved(path) => Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::CHECK, l.tr("Clipboard saved", "Đã lưu clipboard"), name(path)) },
             Self::NotSaved(why) => say(icon::FAILED, l.tr("Clipboard not saved", "Chưa lưu được clipboard"), reason(why, l)),
             Self::NothingToSave => say(INFO, l.tr("Nothing to save", "Không có gì để lưu"), l.tr("Copy an image or text first.", "Hãy sao chép ảnh hoặc chữ trước.").into()),
@@ -61,6 +53,17 @@ impl Notice {
             Self::Wheel { on: false } => say('\u{E769}', l.tr("Wheel paused", "Đã tạm dừng vòng thao tác"), String::new()),
         }
     }
+}
+
+fn say(icon: char, title: &str, detail: String) -> Content { Content { icon, title: title.into(), detail, ..Content::default() } }
+
+fn of_undone(u: &Undone, l: Lang) -> Content {
+    let Some((path, why)) = &u.refused else { return say(UNDO, l.tr("Undone", "Đã hoàn tác"), count(u.count, l)) };
+    let mut title = [l.tr("Not undone: ", "Chưa hoàn tác: "), &name(path)].concat();
+    let mut detail = Vec::new();
+    if Reason::parse(why).0 == Reason::Changed { title += l.tr(" was changed.", " đã bị sửa."); } else { detail.push(reason(why, l)); }
+    if u.count > 0 { detail.push([l.tr("Undone: ", "Đã hoàn tác: "), &count(u.count, l)].concat()); }
+    Content { buttons: vec![(SHOW, Act::Reveal(path.clone()))], ..say(icon::WARNING, &title, detail.join(". ")) }
 }
 
 const UNDO: char = '\u{E7A7}';
@@ -252,6 +255,17 @@ mod tests {
         let j = job(Op::Convert(OutputFormat::Png), Status::Failed, 1, &[Err("Blocked: Decompression bomb; A file is hidden inside the image; from a newer Gdra")]);
         assert_eq!(both(&j)[1], is("Không chuyển đổi được", "0.png: Đã chặn: Bom giải nén; Có tệp ẩn nằm bên trong ảnh", &["Chi tiết"]));
         assert_eq!(both(&job(Op::Extract, Status::Failed, 1, &[Err("Not a readable zip")]))[0].0, "Extract here, failed");
+    }
+
+    #[test]
+    fn a_refused_undo_names_the_file_and_the_reason() {
+        let both = |count, why: Reason, detail: &str| {
+            let u = Undone { job: 1, count, refused: Some((r"D:\a.png".into(), why.text(detail))) };
+            [Lang::En, Lang::Vi].map(|l| { let c = of_undone(&u, l); [c.title, c.detail] })
+        };
+        assert_eq!(both(0, Reason::InUse, "x (os error 32)"), [["Not undone: a.png", "In use by another program"], ["Chưa hoàn tác: a.png", "Đang được chương trình khác dùng"]]);
+        assert_eq!(both(11, Reason::Windows, "x (os error 23)")[0], ["Not undone: a.png", "Windows error 23. Undone: 11 files"]);
+        assert_eq!(both(11, Reason::Changed, ""), [["Not undone: a.png was changed.", "Undone: 11 files"], ["Chưa hoàn tác: a.png đã bị sửa.", "Đã hoàn tác: 11 tệp"]]);
     }
 
     #[test]

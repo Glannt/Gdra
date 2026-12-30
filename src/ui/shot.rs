@@ -190,7 +190,8 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
         "notice-failed" => { ended(Status::Failed, 1, Some((1, "The content does not match the file type"))); Notice::Job(1) }
         "notice-folder" => Notice::NoFolder("Ctrl+Alt+V".into()),
         "notice-undone" => Notice::Undone(Undone { job: 1, count: 12, refused: None }),
-        "notice-changed" => Notice::Undone(Undone { job: 1, count: 11, refused: Some((r"D:\Ảnh\DSC_0417.webp".into(), Reason::Changed)) }),
+        "notice-changed" => Notice::Undone(Undone { job: 1, count: 11, refused: Some((r"D:\Ảnh\DSC_0417.webp".into(), Reason::Changed.key().into())) }),
+        "notice-refused" => Notice::Undone(Undone { job: 1, count: 0, refused: Some((r"D:\Ảnh\DSC_0417.webp".into(), Reason::InUse.key().into())) }),
         "notice-quarantine" => Notice::Quarantined(2, "invoice_scan.png".into()),
         "notice-report" => Notice::Report(Ok(r"D:\Ảnh\gdra-scan.csv".into())),
         "dialog-quarantine" | "dialog-quarantine-many" => {
@@ -345,7 +346,7 @@ mod tests {
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (crate::common::dir("small"), TextEngine::new().unwrap());
         let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
-            "notice-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
+            "notice-changed", "notice-refused", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
             "dialog-ffmpeg", "dialog-ffmpeg-down", "dialog-ffmpeg-failed", "dialog-guide", "info-photo", "info-reading", "info-ffmpeg", "info-song", "info-list", "editor-one", "editor-many"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {
             let (mut view, size) = scene(name, &dir);
