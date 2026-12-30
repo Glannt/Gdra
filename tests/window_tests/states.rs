@@ -42,10 +42,16 @@ fn a_damaged_settings_file_is_told_and_kept() {
     let dir = folder("damaged");
     std::fs::write(dir.join("settings.txt"), "not the settings of Gdra").unwrap();
     let g = Gdra { process: run(Path::new(env!("CARGO_BIN_EXE_gdra")), &dir, &[]), dir: dir.clone() };
-    let (r, main) = (Reader::new(), g.window());
+    let (r, first) = (Reader::new(), g.window());
     // In the language of Windows, whichever that is.
     let texts = ["The settings file was damaged, so Gdra started with default settings. A copy of the old file was kept.", "Tệp cài đặt bị hỏng nên Gdra dùng cài đặt mặc định. Bản cũ vẫn được giữ lại."];
-    wait("the info bar", || names(&r, main, UIA_TextControlTypeId).iter().any(|n| texts.contains(&&**n)).then_some(()));
+    // The guide opens too, because the default settings know no earlier start, and either window can be the first one found.
+    let (t, mut seen) = (Instant::now(), Vec::new());
+    while !seen.iter().any(|n: &String| texts.contains(&&**n)) {
+        assert!(t.elapsed() < Duration::from_secs(15), "waited for the info bar, there was {seen:?}");
+        seen = [Some(first), other(first)].into_iter().flatten().flat_map(|w| names(&r, w, UIA_TextControlTypeId)).collect();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let kept = std::fs::read_dir(&g.dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("settings.bad-")).expect("a copy");
     assert_eq!(std::fs::read(kept).unwrap(), b"not the settings of Gdra");
 }
