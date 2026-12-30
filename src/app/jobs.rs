@@ -21,7 +21,7 @@ impl ItemResult {
     pub fn failed(&self) -> bool { self.output.as_ref().is_err_and(|e| Reason::parse(e).0 != Reason::Cancelled) }
 }
 
-/// Whether the results of a job were taken back. That is tried once.
+/// Whether the results of a job were taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Taken { No, Running, All, NotAll }
 
@@ -39,6 +39,7 @@ pub struct Job {
     pub current: Option<PathBuf>,
     /// Files that were started; one that is tried again counts again.
     pub started: usize,
+    /// What can still be taken back.
     pub undo: Vec<Undo>,
     pub finished: Option<SystemTime>,
     pub undone: Taken,
@@ -63,16 +64,18 @@ impl Job {
         Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), finished: None, undone: Taken::No, needs_ffmpeg: false, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
+    fn can_undo(&self) -> bool { !self.status.active() && matches!(self.undone, Taken::No | Taken::NotAll) && !self.undo.is_empty() }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
     pub fn undo_open(&self, window: Duration) -> bool {
-        self.undone == Taken::No && !self.undo.is_empty() && self.finished.is_some_and(|f| f.elapsed().is_ok_and(|e| e < window))
+        self.can_undo() && self.finished.is_some_and(|f| f.elapsed().is_ok_and(|e| e < window))
     }
 }
 
 enum Event { Tell(News), Started(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
 
-/// An undo that runs. `left`: results without an answer yet.
-struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>> }
+/// An undo that runs. `left`: results without an answer yet. `done`: those that are taken back.
+/// `again`: another try may help. `before`: the state of the job.
+struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, done: Vec<bool>, again: bool, before: Taken }
 
 pub struct Jobs {
     pub list: Vec<Job>,
@@ -215,17 +218,17 @@ impl Jobs {
     }
 
     /// Takes back every result of the job that is still as it was made; `poll` tells how it went. False when there is no
-    /// such job or its undo began before. A worker does it: the code of the Recycle Bin keeps 2 MB in the process that
+    /// such job or nothing is left to take back. A worker does it: the code of the Recycle Bin keeps 2 MB in the process that
     /// used it.
     pub fn undo(&mut self, id: u64) -> bool {
-        let Some(job) = self.list.iter_mut().find(|j| j.id == id && !j.status.active() && j.undone == Taken::No && !j.undo.is_empty()) else { return false };
+        let Some(job) = self.list.iter_mut().find(|j| j.id == id && j.can_undo()) else { return false };
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
         let tell = Arc::new(move |answer| { let _ = tx.send(Event::Undo(id, answer)); notify(); });
         let end = tell.clone();
         let list = job.undo.iter().cloned().map(ToWorker::Undo).collect();
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
-        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left });
+        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, refused: None }, left, done: vec![false; job.undo.len()], again: false, before: job.undone });
         job.undone = Taken::Running;
         true
     }
@@ -233,17 +236,26 @@ impl Jobs {
     /// The whole result when this was the last answer.
     fn undo_answer(&mut self, id: u64, answer: Option<FromWorker>) -> Option<Undone> {
         let at = self.undoing.iter().position(|u| u.result.job == id)?;
-        let Undoing { result, left, .. } = &mut self.undoing[at];
+        let Undoing { result, left, done, again, .. } = &mut self.undoing[at];
         let mut answered = |item: u32| left.get_mut(item as usize).and_then(Option::take);
         match answer {
-            Some(FromWorker::Done { item, .. }) => result.count += answered(item).is_some() as usize,
-            Some(FromWorker::Failed { item, reason, detail }) => if let (Some(path), None) = (answered(item), &result.refused) { result.refused = Some((path, reason.text(&detail))); },
+            Some(FromWorker::Done { item, .. }) => if answered(item).is_some() { result.count += 1; done[item as usize] = true; },
+            Some(FromWorker::Failed { item, reason, detail }) => if let Some(path) = answered(item) {
+                *again |= reason != Reason::Changed;
+                if result.refused.is_none() { result.refused = Some((path, reason.text(&detail))); }
+            },
             Some(_) => {}
             None => {
                 let mut u = self.undoing.swap_remove(at);
                 // The worker did not start or broke down.
-                if u.result.refused.is_none() { u.result.refused = u.left.into_iter().flatten().next().map(|p| (p, Reason::Internal.key().into())); }
-                if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.undone = if u.result.refused.is_none() { Taken::All } else { Taken::NotAll }; }
+                let missing = u.left.into_iter().flatten().next();
+                u.again |= missing.is_some();
+                if u.result.refused.is_none() { u.result.refused = missing.map(|p| (p, Reason::Internal.key().into())); }
+                if let Some(j) = self.list.iter_mut().find(|j| j.id == id) {
+                    let mut done = u.done.into_iter();
+                    j.undo.retain(|_| u.again && done.next() == Some(false));
+                    j.undone = if u.result.refused.is_none() { Taken::All } else if u.result.count > 0 { Taken::NotAll } else { u.before };
+                }
                 return Some(u.result);
             }
         }

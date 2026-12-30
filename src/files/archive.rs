@@ -16,7 +16,8 @@ pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut names = HashSet::new();
         for item in items {
-            if !names.insert(&item.name) { return Err(Reason::ZipSameName.text(&item.name)); }
+            // To Windows "a.png" and "A.PNG" are one name, so the zip could not be extracted.
+            if !names.insert(item.name.to_lowercase()) { return Err(Reason::ZipSameName.text(&item.name)); }
             add_to_zip(&mut zip, &item.path, &item.name, opts).map_err(|e| e.to_string())?;
         }
         zip.finish().map_err(|e| e.to_string())?;

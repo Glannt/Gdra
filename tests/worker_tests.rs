@@ -416,6 +416,8 @@ fn a_cause_that_the_user_can_remove_is_named() {
     let (twice, under) = (zip("twice.zip", &["A.txt", "a.txt"]), zip("under.zip", &["a", "a/b.txt"]));
     std::fs::create_dir(d.join("other")).unwrap();
     let other = picture(&d.join("other/a.png"), 0);
+    std::fs::create_dir(d.join("upper")).unwrap();
+    let upper = picture(&d.join("upper/A.PNG"), 0); // Windows takes it for the same name
     let mut j = jobs(&d);
     let beside = Work::Images { settings: ConversionSettings { format: OutputFormat::Jpeg, ..Default::default() }, replace: false };
     for (work, files, en, vi) in [
@@ -426,6 +428,7 @@ fn a_cause_that_the_user_can_remove_is_named() {
         (op(Op::Extract), &[twice], "The same name twice in the zip: a.txt", "Tệp zip có hai mục trùng tên: a.txt"),
         (op(Op::Extract), &[under], "The same name twice in the zip: a/b.txt", "Tệp zip có hai mục trùng tên: a/b.txt"),
         (op(Op::Zip), &[files[0].clone(), other], "The same name twice in the zip: a.png", "Tệp zip có hai mục trùng tên: a.png"),
+        (op(Op::Zip), &[files[0].clone(), upper], "The same name twice in the zip: A.PNG", "Tệp zip có hai mục trùng tên: A.PNG"),
     ] {
         let before = names(&d);
         let id = run(&mut j, work, files);
@@ -484,6 +487,34 @@ fn undo_leaves_a_changed_result_alone_and_says_which() {
     assert_eq!(undo(&mut j, id), (1, Some((d.join("a-new.png"), Reason::Changed.text("a-new.png changed or is gone; left as is")))));
     assert_eq!(j.list.iter().find(|j| j.id == id).unwrap().undone, Taken::NotAll);
     assert_eq!(names(&d), HashSet::from(["a.png", "b.png", "a-new.png"].map(String::from)));
+    assert!(!j.undo(id), "a changed file stays changed");
+}
+
+#[test]
+fn an_undo_that_was_refused_can_be_tried_again_for_what_is_left() {
+    let d = dir("undo-again");
+    let inputs = pictures(&d, &["a.png", "b.png"]);
+    let mut j = jobs(&d);
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    let hold = |n: &str| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(d.join(n)).unwrap();
+    let state = |j: &Jobs| { let job = j.list.iter().find(|j| j.id == id).unwrap(); (job.undone, job.undo_open(Duration::MAX)) };
+    let (a, b) = (hold("a-new.png"), hold("b-new.png"));
+    assert_eq!((undo(&mut j, id).0, state(&j)), (0, (Taken::No, true)), "nothing was undone");
+    drop(a);
+    let (count, refused) = undo(&mut j, id);
+    assert_eq!((count, refused.unwrap().0, state(&j)), (1, d.join("b-new.png"), (Taken::NotAll, true)));
+    drop(b);
+    assert_eq!((undo(&mut j, id), state(&j)), ((1, None), (Taken::All, false)));
+    assert_eq!(names(&d), HashSet::from(["a.png", "b.png"].map(String::from)));
+
+    // One that was changed is still not taken back when the other is.
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    let state = |j: &Jobs| { let job = j.list.iter().find(|j| j.id == id).unwrap(); (job.undone, job.undo_open(Duration::MAX)) };
+    std::fs::write(d.join("a-new.png"), b"edited").unwrap();
+    let b = hold("b-new.png");
+    assert_eq!((undo(&mut j, id).0, state(&j)), (0, (Taken::No, true)));
+    drop(b);
+    assert_eq!((undo(&mut j, id).0, state(&j)), (1, (Taken::NotAll, false)));
 }
 
 #[test]
