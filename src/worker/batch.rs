@@ -48,7 +48,7 @@ pub fn run(work: &Work, items: &[Item], replace: Option<&Replace>, cancel: &Atom
             misbehave(item);
             answer(i, match work {
                 Work::Op { op, dest, suffix } => apply(*op, item, dest.as_deref(), suffix, cancel),
-                Work::Images { settings, .. } => pipeline::convert(&item.path, settings, replace, &|| send(FromWorker::Made(i as u32))).map_err(|e| format!("{e:#}")),
+                Work::Images { settings, .. } => pipeline::convert(&item.path, settings, replace, &|up| send(FromWorker::Made { item: i as u32, up: up as u32 })).map_err(|e| format!("{e:#}")),
             });
             let mut now = lock();
             now.running -= 1;
@@ -136,7 +136,7 @@ pub fn apply(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &At
         p.validate()?;
         let settings = ConversionSettings { format: p.format, quality: p.quality, ..Default::default() };
         let stem = if matches!(op, Op::Convert(_)) || suffix.is_empty() { stem } else { format!("{stem}-{suffix}") };
-        let plan = Plan { settings: &settings, edit: Some(&p), dir, stem: &stem, keep_smaller: false, replace: None, made: &|| () };
+        let plan = Plan { settings: &settings, edit: Some(&p), dir, stem: &stem, keep_smaller: false, replace: None, made: &|_| () };
         return pipeline::run(&item.path, &plan).map_err(|e| format!("{e:#}"));
     }
     match op {

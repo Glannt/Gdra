@@ -16,8 +16,8 @@ pub struct Plan<'a> {
     /// The original bytes win when the same format came out larger (see `encode`).
     pub keep_smaller: bool,
     pub replace: Option<&'a Replace>,
-    /// Called when `dir` was not there and is made.
-    pub made: &'a dyn Fn(),
+    /// Called for each folder that was not there and is made, the highest first: 0 is `dir`, 1 the one above it, and so on.
+    pub made: &'a dyn Fn(usize),
 }
 
 /// The result is the new file.
@@ -25,7 +25,11 @@ pub fn run(input: &Path, plan: &Plan) -> Result<PathBuf> {
     let source = load(input)?;
     let (format, bytes) = encode(source, plan.settings, plan.edit, plan.keep_smaller)?;
     check(&bytes, format)?;
-    if std::fs::create_dir(plan.dir).is_ok() { (plan.made)(); }
+    let missing = plan.dir.ancestors().take_while(|d| !d.exists()).count();
+    for up in (0..missing).rev() {
+        // Another file may have made it since.
+        if plan.dir.ancestors().nth(up).is_some_and(|d| std::fs::create_dir(d).is_ok()) { (plan.made)(up); }
+    }
     std::fs::create_dir_all(plan.dir).map_err(|e| {
         let text = format!("Cannot create {}: {e}", plan.dir.display());
         // A folder that is there is no error.
@@ -41,7 +45,7 @@ pub fn run(input: &Path, plan: &Plan) -> Result<PathBuf> {
 
 /// `run` as the Images page needs it: into the chosen folder, or `converted` next to the input, under the same name.
 /// `made`: see `Plan`.
-pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Replace>, made: &dyn Fn()) -> Result<PathBuf> {
+pub fn convert(input: &Path, settings: &ConversionSettings, replace: Option<&Replace>, made: &dyn Fn(usize)) -> Result<PathBuf> {
     let stem = input.file_stem().context("Input file has no file name")?.to_string_lossy();
     run(input, &Plan { settings, edit: None, dir: &settings.folder(input), stem: &stem, keep_smaller: true, replace, made })
 }

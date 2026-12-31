@@ -565,6 +565,29 @@ fn undone_in_any_order_the_jobs_leave_no_folder_that_gdra_made() {
     assert!(!out.exists());
 }
 
+/// The chosen folder was deleted with those above it.
+#[test]
+fn an_undo_removes_the_folders_above_the_results_that_gdra_made() {
+    let d = dir("undo-parents");
+    let inputs = pictures(&d, &["a.png", "b.png"]);
+    let mut j = jobs(&d);
+    let job = |j: &mut Jobs, out: &str| run(j, images(OutputFormat::WebP, &d.join(out), false), &inputs);
+    std::fs::create_dir(d.join("mine")).unwrap();
+    for (outs, older_first) in [(["mine/p/q/out"; 2], true), (["mine/p/q/out"; 2], false), (["mine/p/q/out", "mine/p/two"], true), (["mine/p/q/out", "mine/p/two"], false)] {
+        let mut ids = outs.map(|o| job(&mut j, o));
+        if !older_first { ids.reverse(); }
+        undo(&mut j, ids[0]);
+        assert!(d.join("mine/p").exists());
+        undo(&mut j, ids[1]);
+        assert_eq!((names(&d.join("mine")), names(&d).contains("mine")), (HashSet::new(), true), "{outs:?}, older first: {older_first}");
+    }
+    // One with something in it stays, and those above it.
+    let id = job(&mut j, "mine/p/q/out");
+    std::fs::write(d.join("mine/p/q/theirs.txt"), "x").unwrap();
+    undo(&mut j, id);
+    assert_eq!(names(&d.join("mine/p/q")), HashSet::from(["theirs.txt".to_string()]));
+}
+
 #[test]
 fn an_undo_counts_all_that_it_leaves_whatever_the_reasons() {
     let d = dir("undo-count");

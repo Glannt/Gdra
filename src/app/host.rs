@@ -148,7 +148,8 @@ impl Batch {
         while let Some(round) = rounds.pop_front() {
             if round.is_empty() { continue; }
             let mut state = vec![State::Waiting; round.len()];
-            let mut has_folder = vec![false; round.len()];
+            // The last folder that was made for each file.
+            let mut made_up = vec![u32::MAX; round.len()];
             let (mut results, known) = (Vec::new(), made.len());
             let feed = |w: &mut dyn Write| self.feed(&round, &made[..known], w);
             let exit = if line.cancelled { Exit::Crashed } else {
@@ -160,11 +161,13 @@ impl Batch {
                             report(&self.items[round[n as usize]], Told::Started);
                             return true;
                         }
-                        FromWorker::Made(n) => {
-                            // Once for each file.
-                            if state.get(n as usize) != Some(&State::Started) || std::mem::replace(&mut has_folder[n as usize], true) { return false; }
+                        FromWorker::Made { item: n, up } => {
+                            // Each once, the highest first.
+                            if state.get(n as usize) != Some(&State::Started) || up >= std::mem::replace(&mut made_up[n as usize], up) { return false; }
                             let item = &self.items[round[n as usize]];
-                            if let Some(folder) = self.work.folder(&item.path) { report(item, Told::Made(folder)); }
+                            let folder = self.work.folder(&item.path);
+                            let Some(folder) = folder.as_ref().and_then(|f| f.ancestors().nth(up as usize)).filter(|f| f.file_name().is_some()) else { return false };
+                            report(item, Told::Made(folder.into()));
                             return true;
                         }
                         FromWorker::Done { item, output } => (item as usize, Ok(output)),

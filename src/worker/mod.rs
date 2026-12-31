@@ -18,7 +18,7 @@ const BAD_PIPE: i32 = 5;
 pub fn main() -> i32 {
     // Else only one thread would end, and the resident would wait for its answer.
     std::panic::set_hook(Box::new(|_| exit(PANICKED)));
-    let Ok(Some(Input { task, items, replace, undo, made })) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
+    let Ok(Some(Input { task, items, replace, undo, mut made })) = read_task(&mut io::stdin().lock()) else { return BAD_PIPE };
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     let (ask, asked) = mpsc::channel();
@@ -64,7 +64,8 @@ pub fn main() -> i32 {
                     Err((reason, detail)) => FromWorker::Failed { item: i as u32, reason, detail },
                 });
             }
-            // Windows refuses to remove a folder with something in it, but not a link to one.
+            // Windows refuses to remove a folder with something in it, but not a link to one. The deepest first: then those above may be empty.
+            made.sort_by_key(|f| std::cmp::Reverse(f.components().count()));
             for folder in made.iter().filter(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir())) { let _ = std::fs::remove_dir(folder); }
         }
     }

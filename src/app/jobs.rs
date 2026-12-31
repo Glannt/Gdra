@@ -2,7 +2,7 @@
 //! the newest stay here in full, for undo and retry.
 use super::{history::History, host::{self, Batch, Handle, Told}};
 use crate::{domain::{context::{FileContext, Item}, reason::Reason, registry::Op, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
-use std::{collections::{HashSet, VecDeque}, path::PathBuf, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
+use std::{collections::{HashSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status { Queued, Running, Succeeded, Partial, Failed, Cancelled }
@@ -83,6 +83,12 @@ enum Event { Tell(News), Started(PathBuf), Made(PathBuf), Item(ItemResult, Optio
 /// An undo that runs. `left`: results without an answer yet. `gone`: those that are not there any more.
 /// `again`: another try may help. `before`: the state of the job.
 struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, gone: Vec<bool>, again: bool, before: Taken, /** The folders to remove. */ made: HashSet<PathBuf> }
+
+/// The folders of these results and those above them.
+fn above<'a>(results: impl IntoIterator<Item = &'a Undo>) -> HashSet<&'a Path> {
+    let folders: HashSet<_> = results.into_iter().filter_map(|u| u.output().parent()).collect();
+    folders.into_iter().flat_map(Path::ancestors).collect()
+}
 
 pub struct Jobs {
     pub list: Vec<Job>,
@@ -231,7 +237,7 @@ impl Jobs {
     /// used it.
     pub fn undo(&mut self, id: u64) -> bool {
         let Some(job) = self.list.iter().find(|j| j.id == id && j.can_undo()) else { return false };
-        let folders: HashSet<_> = job.undo.iter().filter_map(|u| u.output().parent()).collect();
+        let folders = above(&job.undo);
         let others = self.list.iter().filter(|j| !j.status.active()).flat_map(|j| &j.made).filter(|f| folders.contains(f.as_path()));
         let made: HashSet<PathBuf> = job.made.iter().chain(others).cloned().collect();
         let (tx, notify) = (self.tx.clone(), self.notify.clone());
@@ -282,10 +288,8 @@ impl Jobs {
     /// Of these, a folder without a result that can be taken back is removed or no longer only Gdra's: if one of that name is there
     /// later, it is the user's.
     fn forget_folders(&mut self, mut made: HashSet<PathBuf>) {
-        for u in self.list.iter().flat_map(|j| &j.undo) {
-            if made.is_empty() { return; }
-            if let Some(folder) = u.output().parent() { made.remove(folder); }
-        }
+        if made.is_empty() { return; }
+        for folder in above(self.list.iter().flat_map(|j| &j.undo)) { made.remove(folder); }
         for j in self.list.iter_mut().filter(|j| !j.status.active()) { j.made.retain(|f| !made.contains(f)); }
     }
 

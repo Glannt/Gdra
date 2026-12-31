@@ -134,7 +134,7 @@ fn malicious_input_is_never_processed() {
     assert!(!d.join("cat.jpg").exists());
     // The Images page goes through the same check, also when "scan on add" is off.
     use image_converter::{domain::conversion::ConversionSettings, engine::pipeline};
-    let e = pipeline::convert(&p, &ConversionSettings::default(), None, &|| ()).unwrap_err();
+    let e = pipeline::convert(&p, &ConversionSettings::default(), None, &|_| ()).unwrap_err();
     assert!(e.to_string().starts_with("Blocked: "), "{e}");
 }
 

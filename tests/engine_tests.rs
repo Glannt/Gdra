@@ -5,14 +5,14 @@ use image_converter::domain::conversion::{ConversionSettings,OutputFormat};
 fn len(p:&std::path::Path)->u64{std::fs::metadata(p).unwrap().len()}
 fn dimensions(p:&std::path::Path)->anyhow::Result<(u32,u32)>{decoder::header(p).map(|h|(h.0,h.1))}
 #[test] fn decodes_png_dimensions(){let dir=common::dir("img-conv");let p=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&p).unwrap();assert_eq!(dimensions(&p).unwrap(),(16,12));}
-#[test] fn converts_to_webp(){let dir=common::dir("img-conv-out");let input=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&input).unwrap();let settings=ConversionSettings{format:OutputFormat::WebP,output_dir:Some(dir.join("out")),..Default::default()};let result=pipeline::convert(&input,&settings,None,&|| ()).unwrap();assert!(result.exists());}
+#[test] fn converts_to_webp(){let dir=common::dir("img-conv-out");let input=dir.join("sample.png");let img=ImageBuffer::from_pixel(16,12,Rgb([20u8,40,60]));img.save(&input).unwrap();let settings=ConversionSettings{format:OutputFormat::WebP,output_dir:Some(dir.join("out")),..Default::default()};let result=pipeline::convert(&input,&settings,None,&|_| ()).unwrap();assert!(result.exists());}
 #[test] fn a_size_limit_shrinks_and_keeps_the_shape(){
     let dir=common::dir("img-conv-max");
     let input=dir.join("p.png");
     ImageBuffer::from_fn(64,32,|x,y|Rgb([x as u8*4,y as u8*8,90u8])).save(&input).unwrap();
     for (max,size) in [((Some(32),None),(32,16)),((Some(64),Some(8)),(16,8)),((Some(500),Some(500)),(64,32))]{
         let s=ConversionSettings{max_width:max.0,max_height:max.1,output_dir:Some(dir.join("out")),..Default::default()};
-        assert_eq!(dimensions(&pipeline::convert(&input,&s,None,&|| ()).unwrap()).unwrap(),size,"{max:?}");
+        assert_eq!(dimensions(&pipeline::convert(&input,&s,None,&|_| ()).unwrap()).unwrap(),size,"{max:?}");
     }
 }
 #[test] fn compression_modes_shrink(){
@@ -31,7 +31,7 @@ fn dimensions(p:&std::path::Path)->anyhow::Result<(u32,u32)>{decoder::header(p).
     let input=dir.join("a.png");
     ImageBuffer::from_fn(48,32,|x,y|Rgb([x as u8*5,y as u8*7,120u8])).save(&input).unwrap();
     let s=ConversionSettings{format:OutputFormat::Avif,output_dir:Some(dir.join("out")),..Default::default()};
-    let out=pipeline::convert(&input,&s,None,&|| ()).unwrap();
+    let out=pipeline::convert(&input,&s,None,&|_| ()).unwrap();
     assert_eq!(dimensions(&out).unwrap(),(48,32));
     assert_eq!(decoder::decode(&out).unwrap().width(),48);
 }
@@ -45,7 +45,7 @@ fn dimensions(p:&std::path::Path)->anyhow::Result<(u32,u32)>{decoder::header(p).
         for mode in [Compression::Balanced,Compression::Smallest,Compression::TargetKb(500)]{
             let s=ConversionSettings{format,compression:mode,output_dir:Some(out.clone()),..Default::default()};
             let t=std::time::Instant::now();
-            let r=pipeline::convert(&input,&s,None,&|| ()).unwrap();
+            let r=pipeline::convert(&input,&s,None,&|_| ()).unwrap();
             let dec=decoder::decode(&r).unwrap();
             println!("{:?} {:?}: {:.1} MB -> {:.2} MB ({:.1}%) in {:.1}s, decodes {}x{}",format,mode,size,len(&r) as f64/1048576.0,
                 len(&r) as f64/1048576.0/size*100.0,t.elapsed().as_secs_f32(),dec.width(),dec.height());
@@ -57,11 +57,11 @@ fn dimensions(p:&std::path::Path)->anyhow::Result<(u32,u32)>{decoder::header(p).
     let input=dir.join("src.png");
     ImageBuffer::from_fn(300,200,|x,y|Rgb([x as u8,y as u8,128u8])).save(&input).unwrap();
     for f in OutputFormat::ALL{
-        let out=pipeline::convert(&input,&ConversionSettings{format:f,output_dir:Some(dir.join("out")),..Default::default()},None,&|| ()).unwrap();
+        let out=pipeline::convert(&input,&ConversionSettings{format:f,output_dir:Some(dir.join("out")),..Default::default()},None,&|_| ()).unwrap();
         let (w,h)=dimensions(&out).unwrap_or_else(|e|panic!("{f:?}: {e}"));
         assert_eq!((w,h),if f==OutputFormat::Ico{(256,171)}else{(300,200)},"{f:?}");
         // every output can be fed back in, and `Same` keeps the format
-        let again=pipeline::convert(&out,&ConversionSettings{output_dir:Some(dir.join("again")),..Default::default()},None,&|| ()).unwrap();
+        let again=pipeline::convert(&out,&ConversionSettings{output_dir:Some(dir.join("again")),..Default::default()},None,&|_| ()).unwrap();
         assert_eq!(again.extension(),out.extension(),"{f:?}");
         assert!(len(&again)<=len(&out),"{f:?} grew when compressed in place");
     }
