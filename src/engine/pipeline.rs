@@ -25,7 +25,7 @@ pub fn run(input: &Path, plan: &Plan) -> Result<PathBuf> {
     let source = load(input)?;
     let (format, bytes) = encode(source, plan.settings, plan.edit, plan.keep_smaller)?;
     check(&bytes, format)?;
-    let missing = plan.dir.ancestors().take_while(|d| !d.exists()).count();
+    let missing = plan.dir.ancestors().take_while(|d| matches!(d.try_exists(), Ok(false))).count();
     for up in (0..missing).rev() {
         // Another file may have made it since.
         if plan.dir.ancestors().nth(up).is_some_and(|d| std::fs::create_dir(d).is_ok()) { (plan.made)(up); }
