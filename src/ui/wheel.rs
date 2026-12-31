@@ -238,12 +238,13 @@ impl Wheel {
         (part(self.opened, OPENING), part(self.switched, SWITCHING))
     }
 
-    /// Title and second line of the hub.
+    /// Title and second line of the hub; the line is empty when there is nothing to say.
     pub fn hub(&self, lang: Lang) -> (&'static str, String) {
         let title = lang.pick(self.group.unwrap_or(self.mode.label()));
         let line = match (&self.files, self.group.is_some()) {
             (_, true) if self.drag => lang.tr("Hold to go back", "Giữ để quay lại").into(),
             (_, true) => lang.tr("Click to go back", "Bấm để quay lại").into(),
+            (None, _) if self.next() == self.mode => String::new(),
             (None, _) => format!("{}: {}", self.config.key, lang.pick(self.next().label())),
             (Some(f), _) => match f.items.len() {
                 0 => lang.tr("No files", "Chưa có tệp").into(),
@@ -480,6 +481,7 @@ mod tests {
         // Everything of Convert and Tools off, before the files are known.
         let mut w = with(&["images", "audio"], "", None);
         assert_eq!((w.mode, w.modes()), (Mode::Actions, vec![Mode::Actions]));
+        assert_eq!(w.hub(Lang::En), ("Actions", String::new()), "the key turns to no other ring");
         w.cycle(now);
         assert_eq!(w.mode, Mode::Actions);
         // Nothing at all.

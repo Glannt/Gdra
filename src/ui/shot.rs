@@ -234,16 +234,18 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
     Some((Box::new(notice), (360.0, 100.0)))
 }
 
-/// A wheel 8 seconds after it opened: a ring (convert, tools, actions), group, empty, nothing, or a season.
+/// A wheel 8 seconds after it opened: a ring (convert, tools, actions, or that of a wav or mp4), group, empty, nothing, or a season.
 fn pose(what: &str) -> (Wheel, Instant) {
     let season = [("spring", Season::Spring), ("summer", Season::Summer), ("autumn", Season::Autumn), ("winter", Season::Winter)].into_iter().find(|s| s.0 == what).map(|s| s.1);
     let images = |n: usize| FileContext { items: (0..n).map(|i| Item { path: format!("{i}.svg").into(), name: format!("{i}.svg"), kind: FileKind::Image }).collect() };
+    let one = |ext: &str, kind| Some(FileContext { items: vec![Item { path: format!("a.{ext}").into(), name: format!("a.{ext}"), kind }] });
     let (mode, files, hot) = match what {
         "tools" => (Mode::Tools, None, 0),
         "summer" | "winter" => (Mode::Tools, None, 3),
         "actions" => (Mode::Actions, Some(images(1)), 1),
         "group" => (Mode::Tools, None, 0),
-        "empty" => (Mode::Convert, Some(FileContext { items: vec![Item { path: "a.txt".into(), name: "a.txt".into(), kind: FileKind::Other }] }), 0),
+        "wav" | "mp4" => (Mode::Convert, one(what, if what == "wav" { FileKind::Audio } else { FileKind::Video }), 0),
+        "empty" => (Mode::Convert, one("txt", FileKind::Other), 0),
         "nothing" => (Mode::Convert, Some(FileContext::default()), 0),
         _ => (Mode::Convert, Some(images(3)), 2),
     };
@@ -441,6 +443,25 @@ mod tests {
             };
             assert!(at(false, 0) == at(false, 100) && at(false, 0) == at(false, 8000), "{season}");
             assert!(at(true, 7000) != at(true, 8000), "{season} moves otherwise");
+        }
+    }
+
+    #[test]
+    fn a_ring_of_one_item_has_no_line_in_it() {
+        let text = TextEngine::new().unwrap();
+        for lit in [true, false] {
+            let (mut wheel, now) = pose("wav");
+            assert_eq!(wheel.ring.len(), 1);
+            if !lit { wheel.point(None, now); }
+            for scale in [1.0, 1.25, 1.5] {
+                let side = (400.0 * scale) as usize;
+                let all = image((side as i32, side as i32), scale, Color::CLEAR, &text, &mut |mut c| wheel_paint::paint(&mut c, &wheel, &theme::DARK, Lang::En, now));
+                // Across the place opposite of its text, from the hub to the rim.
+                for y in (268.0 * scale) as usize..(370.0 * scale) as usize {
+                    let row = &all[(y * side + side / 2 - 6) * 4..(y * side + side / 2 + 6) * 4];
+                    assert!(row.chunks(4).all(|p| p == &row[..4]), "{y} at {scale}, lit: {lit}");
+                }
+            }
         }
     }
 

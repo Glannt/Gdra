@@ -66,7 +66,7 @@ fn hub(c: &mut Canvas, w: &Wheel, theme: &Theme, lang: Lang) {
     let modes = w.modes();
     let dots = w.group.is_none() && modes.len() > 1;
     let box_of = |y: f32, h: f32| Rect::new(MIDDLE.x - 54.0, y, 108.0, h);
-    let high = |s: &str, style, c: &Canvas| c.measure(s, style, 108.0).1;
+    let high = |s: &str, style, c: &Canvas| if s.is_empty() { 0.0 } else { c.measure(s, style, 108.0).1 };
     let (first, second) = (high(title, Style::Strong, c), high(&line, Style::Caption, c));
     let top = MIDDLE.y - (first + second + if dots { 14.0 } else { 0.0 }) / 2.0;
     c.text(title, Style::Strong, box_of(top, first), Align::Center, Overflow::Wrap, theme.text);
@@ -82,11 +82,12 @@ fn hub(c: &mut Canvas, w: &Wheel, theme: &Theme, lang: Lang) {
 
 fn polar(a: f32, r: f32) -> Pt { Pt { x: MIDDLE.x + a.sin() * r, y: MIDDLE.y - a.cos() * r } }
 
-/// The item around angle `a`, `step` wide, out to `r`. `gap`: this much stays free at its sides and at the hub.
+/// The item around angle `a`, `step` wide, out to `r`. `gap`: this much stays free at its sides and at the hub. One that
+/// goes all around has no sides.
 fn wedge(c: &mut Canvas, a: f32, step: f32, r: f32, gap: f32, color: Color) {
     let inner = INNER + gap;
     if r <= inner { return; }
-    let half = |r: f32| step / 2.0 - gap / r;
+    let half = |r: f32| step / 2.0 - if step < TAU { gap / r } else { 0.0 };
     let mut b = PathBuilder::new();
     let from = polar(a - half(r), r);
     b.move_to(from.x, from.y);
