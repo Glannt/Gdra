@@ -228,7 +228,7 @@ fn the_first_start_after_v041_takes_its_settings_and_history() {
 fn a_debug_window_opens_exactly_where_it_was_told() {
     if !hidden("a_debug_window_opens_exactly_where_it_was_told") { return; }
     for args in [&["--at", "70,50"][..], &["--at", "70,50", "--gallery"]] {
-        let g = Gdra::start("at", "", args);
+        let g = Gdra::start("at", "window=0,0,700,500,1,0\n", args); // small enough for the 1024 × 768 of the CI
         let r = rect(g.window());
         assert_eq!((r.left, r.top), (70, 50), "{args:?}");
         assert!(unsafe { GetWindowLongW(g.window(), GWL_EXSTYLE) } as u32 & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 == (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0, "never takes the focus, and FancyZones leaves it alone");
