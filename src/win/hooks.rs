@@ -80,6 +80,8 @@ struct Watch {
     /// A wheel that waits for a click is open.
     click: AtomicBool,
     trigger_down: AtomicBool,
+    /// The wheel key went down after the button but before the pointer moved, and is still held.
+    early: AtomicBool,
     /// A key whose press was swallowed: its repeats and its release are, too.
     held: AtomicU32,
     drag: AtomicU8,
@@ -106,7 +108,7 @@ impl Watch {
     const fn new() -> Self {
         const fn point() -> (AtomicI32, AtomicI32) { (AtomicI32::new(0), AtomicI32::new(0)) }
         Self { combos: [const { AtomicU32::new(0) }; 4], trigger: AtomicU32::new(0), wheel: AtomicBool::new(false), click: AtomicBool::new(false),
-            trigger_down: AtomicBool::new(false), held: AtomicU32::new(0), drag: AtomicU8::new(NONE), from: point(), at: point() }
+            trigger_down: AtomicBool::new(false), early: AtomicBool::new(false), held: AtomicU32::new(0), drag: AtomicU8::new(NONE), from: point(), at: point() }
     }
 
     fn set(&self, want: &Want) {
@@ -120,6 +122,7 @@ impl Watch {
         let is_trigger = p.vk == self.trigger.load(Relaxed);
         // Windows repeats a key that is held down.
         let first = is_trigger && self.trigger_down.swap(p.down, Relaxed) != p.down && p.down;
+        if first || is_trigger && !p.down { self.early.store(first && self.drag.load(Relaxed) == DOWN, Relaxed); }
         let swallow = |signal| { self.held.store(p.vk, Relaxed); Answer { swallow: true, signal, mask: false } };
         if !p.down {
             let ours = self.held.compare_exchange(p.vk, 0, Relaxed, Relaxed).is_ok();
@@ -164,6 +167,7 @@ impl Watch {
             Mouse::Down { on_explorer, on_wheel } => {
                 let before = self.drag.swap(if on_explorer && self.wheel.load(Relaxed) { DOWN } else { NONE }, Relaxed);
                 for p in [&self.from, &self.at] { p.0.store(x, Relaxed); p.1.store(y, Relaxed); }
+                self.early.store(false, Relaxed);
                 // Another button breaks a drag off.
                 if before == OPENED { return Some(Signal::DragEnded); }
                 (self.click.load(Relaxed) && !on_wheel).then_some(Signal::Cancel)
@@ -174,8 +178,10 @@ impl Watch {
                 self.at.0.store(x, Relaxed);
                 self.at.1.store(y, Relaxed);
                 let far = (x - self.from.0.load(Relaxed)).abs() > DRAG || (y - self.from.1.load(Relaxed)).abs() > DRAG;
-                if drag == DOWN && far { self.drag.store(DRAGGING, Relaxed); }
-                None
+                if drag != DOWN || !far { return None; }
+                let open = self.early.swap(false, Relaxed);
+                self.drag.store(if open { OPENED } else { DRAGGING }, Relaxed);
+                open.then_some(Signal::Open { x, y })
             }
             Mouse::Up => (self.drag.swap(NONE, Relaxed) == OPENED).then_some(Signal::DragEnded),
         }
@@ -401,6 +407,12 @@ mod tests {
         w.mouse(Mouse::Move, 50, 50);
         tap();
         assert_eq!(w.mouse(Mouse::Down { on_explorer: false, on_wheel: true }, 0, 0), Some(Signal::DragEnded), "the right button breaks it off");
+        // Pressed just before the pointer moves, and still held: it opens as soon as there is a drag, once.
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        assert_eq!((w.key(press(SHIFT_KEY, 4)), w.key(press(SHIFT_KEY, 4))), (PASS, PASS));
+        assert_eq!([w.mouse(Mouse::Move, 3, 0), w.mouse(Mouse::Move, 9, 2), w.mouse(Mouse::Move, 20, 2)], [None, Some(Signal::Open { x: 9, y: 2 }), None]);
+        assert_eq!((w.key(release(SHIFT_KEY)), tap()), (PASS, says(Signal::Cycle)));
+        assert_eq!(w.mouse(Mouse::Up, 0, 0), Some(Signal::DragEnded));
         // In another program, and with the key held from before.
         w.mouse(Mouse::Down { on_explorer: false, on_wheel: false }, 0, 0);
         w.mouse(Mouse::Move, 50, 50);
