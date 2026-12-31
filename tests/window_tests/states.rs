@@ -15,6 +15,7 @@ fn is_on(r: &Reader, w: HWND, name: &str) -> bool { unsafe { toggle(&r.get(w, UI
 #[test]
 fn a_module_that_is_off_says_so_and_stays_off() {
     if !hidden("states::a_module_that_is_off_says_so_and_stays_off") { return; }
+    unsafe { no_ffmpeg(); } // this process runs one test
     let (dir, args) = picked("off", &["song.wav"]);
     std::fs::write(dir.join("song.wav"), b"RIFF\0\0\0\0WAVEfmt ").unwrap();
     let mut g = Gdra::start("off", "page=audio\nwheel_season=0\n", &strs(&args));
