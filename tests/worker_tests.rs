@@ -906,3 +906,111 @@ fn after_an_undo_the_page_and_the_disk_are_as_before_the_job() {
     undo(&mut a, id);
     assert_eq!(names(&converted), HashSet::from(["mine".to_string()]));
 }
+
+/// Three folders deep, one of the user in between, and jobs undone in every order. Only what Gdra made and is empty goes.
+#[test]
+fn folders_of_the_user_between_those_of_gdra_stay() {
+    let orders: [&[usize]; 6] = [&[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]];
+    let tree = |root: &Path| { let mut all = Vec::new(); let mut todo = vec![root.to_path_buf()]; while let Some(d) = todo.pop() { for e in std::fs::read_dir(&d).unwrap() { let p = e.unwrap().path(); all.push(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")); if p.is_dir() { todo.push(p); } } } all.sort(); all };
+    // What the user does after the jobs ran, and what must be left of `x`.
+    type After<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, [&str; 3], After, &[&str]); 7] = [
+        ("one folder", ["x/y/z"; 3], &|_| (), &[]),
+        ("three branches", ["x/y/z", "x/y", "x/w/v"], &|_| (), &[]),
+        ("a file of the user in the middle", ["x/y/z"; 3], &|d| std::fs::write(d.join("x/y/own.txt"), "own").unwrap(), &["x", "x/y", "x/y/own.txt"]),
+        ("an empty folder of the user in the middle", ["x/y/z"; 3], &|d| std::fs::create_dir(d.join("x/y/own")).unwrap(), &["x", "x/y", "x/y/own"]),
+        ("an empty folder of the user at the bottom", ["x/y/z"; 3], &|d| std::fs::create_dir(d.join("x/y/z/own")).unwrap(), &["x", "x/y", "x/y/z", "x/y/z/own"]),
+        ("a file of the user beside", ["x/y/z", "x/y", "x/w/v"], &|d| std::fs::write(d.join("x/w/own.txt"), "own").unwrap(), &["x", "x/w", "x/w/own.txt"]),
+        ("renamed by the user", ["x/y/z"; 3], &|d| { std::fs::rename(d.join("x/y"), d.join("x/mine")).unwrap(); }, &["?"]),
+    ];
+    for (name, outs, after, want) in cases {
+        for order in orders {
+            let d = dir("between");
+            let inputs = pictures(&d, &["a.png", "b.png"]);
+            let mut j = jobs(&d);
+            let ids: Vec<u64> = outs.iter().map(|o| run(&mut j, images(OutputFormat::WebP, &d.join(o), false), &inputs)).collect();
+            after(&d);
+            for i in order { undo(&mut j, ids[*i]); }
+            let left: Vec<String> = tree(&d).into_iter().filter(|p| p.starts_with('x')).collect();
+            if want == ["?"] { assert!(left.iter().filter(|p| p.ends_with(".webp")).count() == 6, "{name} {order:?}: {left:?}"); continue; }
+            assert_eq!(left, want, "{name}, {order:?}");
+            assert_eq!(inputs.iter().filter(|p| p.exists()).count(), 2);
+        }
+    }
+    // The middle one was there before: it stays although it is empty, and those above it.
+    for order in orders {
+        let d = dir("between");
+        let inputs = pictures(&d, &["a.png", "b.png"]);
+        std::fs::create_dir_all(d.join("x/y")).unwrap();
+        let mut j = jobs(&d);
+        let ids: Vec<u64> = (0..3).map(|_| run(&mut j, images(OutputFormat::WebP, &d.join("x/y/z/deep"), false), &inputs)).collect();
+        for i in order { undo(&mut j, ids[*i]); }
+        assert_eq!(tree(&d), ["a.png", "b.png", "x", "x/y"], "{order:?}");
+    }
+    // The user makes the whole path again after the first undo of all: later jobs do not take it.
+    let d = dir("between");
+    let inputs = pictures(&d, &["a.png"]);
+    let mut j = jobs(&d);
+    let job = |j: &mut Jobs| run(j, images(OutputFormat::WebP, &d.join("x/y/z"), false), &inputs);
+    let one = job(&mut j);
+    undo(&mut j, one);
+    std::fs::create_dir_all(d.join("x/y/z")).unwrap();
+    let two = job(&mut j);
+    undo(&mut j, two);
+    assert_eq!(tree(&d), ["a.png", "x", "x/y", "x/y/z"]);
+}
+
+/// Whenever Gdra ends during an undo, the next one says what is on the disk.
+#[test]
+fn an_undo_cut_off_by_the_end_of_gdra_is_told_as_it_is() {
+    const COUNT: usize = 1500; // more than a worker takes back in its last 0.8 s
+    let d = dir("cut");
+    let names: Vec<String> = (0..COUNT).map(|i| format!("p{i:03}.png")).collect();
+    let first = picture(&d.join("p000.png"), 1);
+    let inputs: Vec<PathBuf> = names.iter().map(|n| { let p = d.join(n); if p != first { std::fs::copy(&first, &p).unwrap(); } p }).collect();
+    let mut j = jobs(&d);
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    let made: Vec<PathBuf> = wait(&mut j, id).items.iter().map(|i| i.output.clone().unwrap()).collect();
+    assert!(j.undo(id));
+    j.stop();
+    drop(j);
+    let left = made.iter().filter(|p| p.exists()).count();
+    let h = History::open(d.root.join("jobs.tsv"), 30, 0);
+    let e = &h.entries()[0];
+    assert_eq!(e.taken, match left { 0 => Taken::All, COUNT => Taken::No, _ => Taken::NotAll }, "{left} are left");
+    assert!(e.summary.first.as_ref().map_or(left == 0, |p| p.exists()), "{left} are left, first {:?}", e.summary.first);
+    assert_eq!((h.entries().len(), h.items(e).unwrap().len()), (1, COUNT));
+}
+
+/// Whole, in parts and twice, each read again as after a restart.
+#[test]
+fn every_way_to_undo_is_the_same_after_a_restart() {
+    let d = dir("ways");
+    let inputs = pictures(&d, &["a.png", "b.png", "c.png"]);
+    let mut j = jobs(&d);
+    let hold = |n: &str| std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(d.join(n)).unwrap();
+    let read = || History::open(d.root.join("jobs.tsv"), 30, 0).entries().iter().map(|e| (e.taken, e.summary.first.as_ref().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()))).collect::<Vec<_>>();
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    let before = read();
+    // All in use: nothing was undone, so nothing is written.
+    let held = [hold("a-new.png"), hold("b-new.png"), hold("c-new.png")];
+    assert_eq!(undo(&mut j, id).0, 0);
+    assert_eq!((read(), before[0].0), (before.clone(), Taken::No));
+    let [a, b, c] = held;
+    drop(a);
+    assert_eq!(undo(&mut j, id).0, 1);
+    let r = read();
+    assert!(r[0].0 == Taken::NotAll && r[0].1.as_ref().is_some_and(|n| d.join(n).exists()), "{r:?}");
+    // Another job in between moves nothing.
+    let other = run(&mut j, op(Op::Rotate(90)), &inputs);
+    drop(b);
+    assert_eq!(undo(&mut j, id).0, 1);
+    let r = read();
+    assert_eq!((r.len(), r[1].clone(), r[0].0), (2, (Taken::NotAll, Some("c-new.png".into())), Taken::No));
+    undo(&mut j, other);
+    drop(c);
+    assert_eq!(undo(&mut j, id), (1, None));
+    assert_eq!(read(), [(Taken::All, None), (Taken::All, None)]);
+    let text = std::fs::read_to_string(d.root.join("jobs.tsv")).unwrap();
+    assert_eq!((text.lines().count(), text.matches("undone").count()), (2, 2), "one mark each: {text:?}");
+}

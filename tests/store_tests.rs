@@ -277,3 +277,44 @@ fn a_reader_does_not_keep_a_setting_from_being_saved() {
     assert!(failed.is_empty(), "{} of 500: {:?}", failed.len(), failed.first());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "499");
 }
+
+/// Hundreds of lines, marks put on many of them in any order: only the line of the job changes.
+#[test]
+fn marks_in_a_long_history_touch_only_their_own_line() {
+    let d = dir("history-marks");
+    let file = d.join("jobs.tsv");
+    let old = JOBS.replace("\r\n", "\n");
+    // 40 lines of v0.4.1, then 200 of this run; names of different lengths, also not ASCII.
+    std::fs::write(&file, old.repeat(40)).unwrap();
+    let mut h = History::open(file.clone(), 30, 0);
+    let items = |i: u64| (0..=(i % 4)).map(|k| { let n = "ảnh".repeat((i * 7 + k) as usize % 9 + 1); result(&format!("C:\\{n}{i}-{k}.jpg"), if (i + k) % 3 == 2 { Err("undone") } else { Ok("C:\\undone partly 1.png") }) }).collect::<Vec<_>>();
+    for i in 1..=200 { h.append(i, NOW + i, "convert.image.png", Status::Partial, 4, &items(i)).unwrap(); }
+    let mut lines: Vec<String> = std::fs::read_to_string(&file).unwrap().lines().map(String::from).collect();
+    let (first, before) = (lines.len() - 200, read_by_v041(&std::fs::read_to_string(&file).unwrap()));
+    let clean = lines.clone();
+    let mut seed = 7_u64;
+    for step in 0..600 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let i = (seed >> 33) % 200 + 1;
+        let (taken, left, mark) = match (seed >> 20) % 3 { 0 => (Taken::All, None, "undone".to_string()), 1 => (Taken::NotAll, None, "undone partly".into()), _ => (Taken::NotAll, Some(0), "undone partly 0".into()) };
+        h.undone(i, taken, left).unwrap();
+        let at = first + i as usize - 1;
+        lines[at] = format!("{}\x1e{mark}", clean[at]);
+        if step % 50 == 49 {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.lines().eq(lines.iter().map(String::as_str)), "step {step}");
+            let again = History::open(file.clone(), 30, 0);
+            for (a, b) in h.entries().iter().zip(again.entries()) { assert_eq!((a.finished, a.taken, &a.summary), (b.finished, b.taken, &b.summary)); }
+            for e in h.entries().iter().filter(|e| e.finished > NOW) { assert_eq!(h.items(e).unwrap(), items(e.finished - NOW), "step {step}"); }
+            assert_eq!(read_by_v041(&text), (text.clone(), before.1.clone()));
+        }
+    }
+    // Jobs that are too old go, the marks of the others stay and the places are right.
+    h.prune(30, NOW + 100 + 30 * 86_400);
+    for e in h.entries() { assert!(e.finished >= NOW + 100); assert_eq!(h.items(e).unwrap(), items(e.finished - NOW)); }
+    h.undone(150, Taken::All, None).unwrap();
+    h.append(201, NOW + 201, "convert.image.png", Status::Succeeded, 1, &items(1)).unwrap();
+    h.undone(201, Taken::All, None).unwrap();
+    for e in h.entries() { if e.finished <= NOW + 200 { assert_eq!(h.items(e).unwrap(), items(e.finished - NOW)); } }
+    assert_eq!(h.entries()[0].taken, Taken::All);
+}

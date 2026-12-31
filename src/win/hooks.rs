@@ -496,4 +496,61 @@ mod tests {
         println!("per event: {mean} ns on average, p99 {p99} ns, most {} ns", times[times.len() - 1]);
         assert!(p99 < 1_000_000, "p99 {p99} ns");
     }
+
+    /// Shift between the button and the first move: every order that a hand can make.
+    #[test]
+    fn an_early_wheel_key_opens_one_wheel_and_only_for_a_drag_of_the_left_button() {
+        const RIGHT: Mouse = Mouse::Down { on_explorer: false, on_wheel: false };
+        let far = |w: &Watch| w.mouse(Mouse::Move, 60, 60);
+        let shift = |w: &Watch| w.key(press(SHIFT_KEY, 4));
+        // Released before the pointer moved: no wheel, the next press opens it.
+        let w = watch(SHIFT_KEY);
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        shift(&w); w.key(release(SHIFT_KEY));
+        assert_eq!(far(&w), None);
+        assert_eq!(shift(&w), says(Signal::Open { x: 60, y: 60 }));
+        w.key(release(SHIFT_KEY)); w.mouse(Mouse::Up, 0, 0);
+        // Pressed twice before the move.
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        shift(&w); w.key(release(SHIFT_KEY)); shift(&w);
+        assert_eq!([far(&w), far(&w)], [Some(Signal::Open { x: 60, y: 60 }), None]);
+        assert_eq!(shift(&w), PASS, "still held: it does not turn");
+        assert_eq!(w.mouse(Mouse::Up, 0, 0), Some(Signal::DragEnded));
+        w.key(release(SHIFT_KEY));
+        // A click without a drag, Shift still held into the next drag: that is a selection.
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        shift(&w);
+        assert_eq!(w.mouse(Mouse::Up, 0, 0), None);
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        assert_eq!(far(&w), None, "held from before the button");
+        w.mouse(Mouse::Up, 0, 0); w.key(release(SHIFT_KEY));
+        // The right button comes in between, or is the only one.
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        shift(&w); w.mouse(RIGHT, 0, 0);
+        assert_eq!(far(&w), None);
+        w.key(release(SHIFT_KEY)); w.mouse(Mouse::Up, 0, 0);
+        w.mouse(RIGHT, 0, 0); shift(&w);
+        assert_eq!(far(&w), None);
+        w.key(release(SHIFT_KEY));
+        // Down elsewhere.
+        w.mouse(Mouse::Down { on_explorer: false, on_wheel: false }, 0, 0); shift(&w);
+        assert_eq!(far(&w), None);
+        w.key(release(SHIFT_KEY)); w.mouse(Mouse::Up, 0, 0);
+        // Esc closes it, and the key opens no other one in the same drag.
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        shift(&w); assert!(far(&w).is_some());
+        assert_eq!(w.key(press(ESC, 0)), says(Signal::Cancel));
+        w.key(release(SHIFT_KEY));
+        assert_eq!(shift(&w), says(Signal::Cycle), "nothing is open to turn");
+        w.key(release(SHIFT_KEY)); w.mouse(Mouse::Up, 0, 0);
+        // The wheel is switched off while the key is held.
+        w.mouse(DOWN_ON_EXPLORER, 0, 0); shift(&w);
+        w.set(&want("0:0;0:0;0:0;0:0", SHIFT_KEY, false));
+        assert_eq!(far(&w), None);
+        // A letter as the wheel key goes on to Explorer during a drag.
+        let w = watch(Q);
+        w.mouse(DOWN_ON_EXPLORER, 0, 0);
+        assert_eq!(w.key(press(Q, 0)), PASS);
+        assert_eq!(far(&w), Some(Signal::Open { x: 60, y: 60 }));
+    }
 }

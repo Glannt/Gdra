@@ -399,4 +399,109 @@ mod tests {
         w.drag = false;
         assert_eq!(line(&w, Lang::Vi), "Bấm để quay lại");
     }
+
+    fn kinds(all: &[(&str, FileKind)]) -> FileContext { FileContext { items: all.iter().map(|(n, k)| Item { path: n.into(), name: n.to_string(), kind: *k }).collect() } }
+
+    /// The kinds of files that people drag, before and after they are known, from every ring.
+    #[test]
+    fn every_kind_of_file_lands_in_a_ring_that_has_something() {
+        use FileKind::*;
+        use Mode::*;
+        let cases: [(&str, FileContext, &[Mode]); 11] = [
+            ("txt", kinds(&[("a.txt", Other)]), &[Actions]),
+            ("mp4", kinds(&[("a.mp4", Video)]), &[Actions]),
+            ("wav", kinds(&[("a.wav", Audio)]), &[Convert, Actions]),
+            ("mp3", kinds(&[("a.mp3", Audio)]), &[Convert, Actions]),
+            ("image", kinds(&[("a.png", Image)]), &[Convert, Tools, Actions]),
+            ("zip", kinds(&[("a.zip", Archive)]), &[Actions]),
+            ("folder", kinds(&[("a", Folder)]), &[Actions]),
+            ("image and mp4", kinds(&[("a.png", Image), ("a.mp4", Video)]), &[Actions]),
+            ("image and wav", kinds(&[("a.png", Image), ("a.wav", Audio)]), &[Actions]),
+            ("two sounds", kinds(&[("a.mp3", Audio), ("a.wav", Audio)]), &[Convert, Actions]),
+            ("wav and folder", kinds(&[("a.wav", Audio), ("b", Folder)]), &[Actions]),
+        ];
+        for (name, files, want) in &cases {
+            for start in 0..3 {
+                let (mut w, now) = wheel(true, None);
+                for i in 0..start { w.cycle(now + ms(i)); }
+                let was = w.mode;
+                w.set_files(files.clone(), now + ms(900));
+                assert_eq!(w.modes(), *want, "{name}");
+                assert!(!w.ring.is_empty() && w.has(w.mode), "{name} from {was:?}");
+                if want.contains(&was) { assert_eq!(w.mode, was, "{name}: the ring of the user stays"); }
+                // Turning visits each of them once and comes back.
+                let mut seen = vec![w.mode];
+                for i in 0..want.len() as u64 { w.cycle(now + ms(2000 + i)); assert!(!w.ring.is_empty(), "{name}"); seen.push(w.mode); }
+                assert_eq!(seen.first(), seen.last(), "{name}");
+                seen.pop();
+                seen.sort_by_key(|m| *m as u8);
+                assert_eq!(seen, *want, "{name}");
+            }
+            // Known from the start, as with the shortcut.
+            let (w, _) = wheel(false, Some(files.clone()));
+            assert_eq!(w.mode, want[0], "{name}");
+        }
+    }
+
+    #[test]
+    fn hidden_actions_and_modules_that_are_off_leave_no_empty_ring() {
+        let now = Instant::now();
+        let with = |off: &[&str], hidden: &str, files: Option<FileContext>| {
+            let mut c = Config::plain(None);
+            c.ops = chosen(modules::ops(|m| !off.contains(&m.id)), hidden, "");
+            Wheel::new(c, Mode::Convert, true, files, now)
+        };
+        // Audio off: a sound has only actions.
+        let mut w = with(&["audio"], "", None);
+        w.set_files(kinds(&[("a.wav", FileKind::Audio)]), now);
+        assert_eq!((w.mode, w.modes()), (Mode::Actions, vec![Mode::Actions]));
+        // Files off: a text file has nothing at all, and the wheel says so.
+        let mut w = with(&["files"], "", None);
+        assert_eq!(w.modes(), [Mode::Convert, Mode::Tools]);
+        w.set_files(kinds(&[("a.txt", FileKind::Other)]), now);
+        assert_eq!((w.modes(), w.ring.len(), w.empty(Lang::En)), (vec![], 0, "No action fits all these files"));
+        w.cycle(now + ms(1));
+        assert_eq!((w.ring.len(), w.click(now + ms(2))), (0, Outcome::Close));
+        // WAV hidden: an MP3 has nothing to become.
+        let mut w = with(&[], "convert.audio.wav", None);
+        w.set_files(kinds(&[("a.mp3", FileKind::Audio)]), now);
+        assert_eq!(w.mode, Mode::Actions);
+        // Everything of Convert and Tools off, before the files are known.
+        let mut w = with(&["images", "audio"], "", None);
+        assert_eq!((w.mode, w.modes()), (Mode::Actions, vec![Mode::Actions]));
+        w.cycle(now);
+        assert_eq!(w.mode, Mode::Actions);
+        // Nothing at all.
+        let w = with(&["images", "audio", "files"], "", None);
+        assert!(w.ring.is_empty() && w.modes().is_empty());
+    }
+
+    /// The files are known while a group is open and the pointer rests.
+    #[test]
+    fn a_group_that_is_open_when_the_files_come_in() {
+        let open = || {
+            let (mut w, now) = wheel(true, None);
+            let more = index(&w, "More");
+            on(&mut w, Some(more), now);
+            w.tick(now + ms(1000));
+            assert!(w.group.is_some());
+            on(&mut w, Some(4), now + ms(1100));
+            (w, now)
+        };
+        // It fits: the group stays, and what is in it.
+        let (mut w, now) = open();
+        w.set_files(kinds(&[("a.png", FileKind::Image)]), now + ms(1200));
+        assert_eq!((w.group.is_some(), labels(&w).len(), w.leaf().unwrap().label.0), (true, 6, "TGA"));
+        // A sound: the group is gone, its ring is Convert.
+        let (mut w, now) = open();
+        w.set_files(kinds(&[("a.wav", FileKind::Audio)]), now + ms(1200));
+        assert_eq!((w.group, w.mode, labels(&w)), (None, Mode::Convert, vec!["MP3"]));
+        // A video: another ring, no group, nothing under the pointer until it moves.
+        let (mut w, now) = open();
+        w.set_files(kinds(&[("a.mp4", FileKind::Video)]), now + ms(1200));
+        assert_eq!((w.group, w.mode, w.hover, w.leaf()), (None, Mode::Actions, Hit::Outside, None));
+        assert_eq!(w.dropped(), Outcome::Close);
+        on(&mut w, Some(0), now + ms(1300));
+        assert!(w.leaf().is_some());
+    }
 }

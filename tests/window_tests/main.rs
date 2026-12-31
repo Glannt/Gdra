@@ -961,9 +961,10 @@ fn a_download_that_the_user_cancels_is_no_error() {
     fake_ffmpeg(&dir.join("slow.zip"));
     let g = Gdra::start("cancel", "page=audio\n", &[]);
     let (r, main) = (Reader::new(), g.window());
-    let row = || r.all(main).into_iter().filter(|e| unsafe { e.CurrentControlType() }.ok() == Some(UIA_GroupControlTypeId)).filter_map(|e| unsafe { Some((e.CurrentName().ok()?.to_string(), e.CurrentHelpText().ok()?.to_string())) }).find(|n| n.0.contains("FFmpeg"));
+    let row = || r.all(main).into_iter().filter(|e| unsafe { e.CurrentControlType() }.ok() == Some(UIA_GroupControlTypeId)).filter_map(|e| unsafe { Some((e.CurrentName().ok()?.to_string(), e.cast::<IUIAutomationElement6>().ok()?.CurrentFullDescription().ok()?.to_string())) }).find(|n| n.0.contains("FFmpeg"));
     let missing = |what: &str| wait(what, || row().filter(|n| n.0.contains("not installed")));
     let before = missing("the row");
+    assert!(before.1.starts_with("Free tool"), "{before:?}");
     press(&r, main, "Download");
     r.get(main, UIA_ProgressBarControlTypeId, "Downloading FFmpeg");
     press(&r, main, "Cancel");
