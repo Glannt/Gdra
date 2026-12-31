@@ -121,6 +121,8 @@ pub enum FromWorker {
     Failed { item: u32, reason: Reason, detail: String },
     /// The folder for the result of this item was not there; the worker has just made it. `up`: 0, or how far above it another one is that it had to make first.
     Made { item: u32, up: u32 },
+    /// So many percent of this item are done.
+    Part { item: u32, percent: u8 },
     /// One line of file information: section, name, value.
     Field([String; 3]),
     Picked(PathBuf),
@@ -294,6 +296,7 @@ impl FromWorker {
             Self::Done { item, output } => { let mut o = frame(2); o.u32(*item); o.path(output); o }
             Self::Failed { item, reason, detail } => { let mut o = frame(3); o.u32(*item); o.u8(*reason as u8); o.text(detail); o }
             Self::Made { item, up } => { let mut o = frame(11); o.u32(*item); o.u32(*up); o }
+            Self::Part { item, percent } => { let mut o = frame(12); o.u32(*item); o.u8(*percent); o }
             Self::Field(f) => { let mut o = frame(4); for s in f { o.text(s); } o }
             Self::Picked(p) => { let mut o = frame(5); o.path(p); o }
             Self::End => frame(6),
@@ -341,6 +344,7 @@ impl FromWorker {
             9 => Self::Step(match (i.some(In::u64)?, i.flag()?) { (Some(got), _) => Step::Downloading(got), (None, false) => Step::Verifying, (None, true) => Step::Extracting }),
             10 => Self::Ffmpeg { own: i.flag()?, folder: i.path()? },
             11 => Self::Made { item: i.u32()?, up: i.u32()? },
+            12 => Self::Part { item: i.u32()?, percent: i.u8().filter(|p| *p <= 100)? },
             _ => return None,
         }))
     }
@@ -403,7 +407,7 @@ mod tests {
             ToWorker::Task(Task::Preview(odd.clone(), (460, 195))), ToWorker::Settings(ConversionSettings { format: OutputFormat::Avif, max_height: Some(9), ..Default::default() }),
             ToWorker::Undo(Undo::Created { path: odd.clone(), size: u64::MAX, modified: None }),
             ToWorker::Undo(Undo::Moved { from: odd.clone(), to: "D:\\đích\\a".into(), size: 1, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_nanos(1_790_000_000_123_456_700)) })]);
-        let from = vec![FromWorker::Started(u32::MAX), FromWorker::Made { item: 7, up: 2 }, FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Windows, detail: "ổ đĩa đầy".into() },
+        let from = vec![FromWorker::Started(u32::MAX), FromWorker::Made { item: 7, up: 2 }, FromWorker::Part { item: 7, percent: 100 }, FromWorker::Done { item: 1, output: odd.clone() }, FromWorker::Failed { item: 2, reason: Reason::Windows, detail: "ổ đĩa đầy".into() },
             FromWorker::Field(["a".into(), String::new(), "c".into()]), FromWorker::Picked(odd.clone()), FromWorker::End,
             FromWorker::Step(Step::Downloading(1 << 40)), FromWorker::Step(Step::Verifying), FromWorker::Step(Step::Extracting), FromWorker::Ffmpeg { own: true, folder: odd.clone() },
             FromWorker::Scanned { item: 1, found: Found { verdict: Verdict::Dangerous, score: 100, sha256: "ab".into(), stored: Some(odd), reasons: vec![("a".into(), "ả".into(), String::new()); MAX_REASONS] } },
@@ -468,7 +472,7 @@ mod tests {
         assert_eq!(read(&(MAX_PICTURE as u32 + 1).to_le_bytes()), Err(io::ErrorKind::InvalidData));
         assert_eq!(read(&[0; 4]), Err(io::ErrorKind::InvalidData), "no tag");
         assert_eq!(read(&[9, 0]), Err(io::ErrorKind::UnexpectedEof), "cut off");
-        for (tag, payload) in [(0, &b""[..]), (99, b""), (1, b"abc"), (6, b"x"), (3, b"\0\0\0\0\xFF\0\0\0\0"), (5, b"\0\0\0\0"), (5, b"\x01\0\0\0\0\0"),
+        for (tag, payload) in [(0, &b""[..]), (12, b"\0\0\0\0\x65"), (99, b""), (1, b"abc"), (6, b"x"), (3, b"\0\0\0\0\xFF\0\0\0\0"), (5, b"\0\0\0\0"), (5, b"\x01\0\0\0\0\0"),
             (5, b"\xFF\xFF\xFF\xFFab"), (4, b"\x01\0\0\0\xFF"), (4, b"\xFF\xFF\xFF\xFF")] {
             assert_eq!(read(&frame(tag, payload)), Err(io::ErrorKind::InvalidData), "{tag} {payload:?}");
         }

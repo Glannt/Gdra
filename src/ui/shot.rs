@@ -187,6 +187,11 @@ fn small(name: &str, app: &mut App) -> Option<(Box<dyn View>, (f32, f32))> {
     };
     let notice = match name {
         "notice-runs" => Notice::Job(1),
+        "notice-part" => {
+            (job.work, job.total, job.items, job.current) = (Work::Op { op: Op::Audio(AudioFormat::Mp3), dest: None, suffix: String::new() }, 1, Vec::new(), Some(r"D:\Ghi âm\phỏng vấn 03.m4a".into()));
+            job.parts.insert("".into(), 43);
+            Notice::Job(1)
+        }
         "notice-done" => { ended(Status::Succeeded, 12, None); Notice::Job(1) }
         "notice-partly" => { ended(Status::Partial, 20, Some((2, "Not enough memory for this image"))); Notice::Job(1) }
         "notice-failed" => { ended(Status::Failed, 1, Some((1, "The content does not match the file type"))); Notice::Job(1) }
@@ -367,7 +372,7 @@ mod tests {
     #[test]
     fn every_text_of_the_small_windows_fits_in_both_languages() {
         let (dir, text) = (crate::common::dir("small"), TextEngine::new().unwrap());
-        let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
+        let names = ["wheel-convert", "wheel-tools", "wheel-actions", "wheel-group", "wheel-empty", "wheel-nothing", "notice-runs", "notice-part", "notice-done", "notice-partly", "notice-failed", "notice-folder", "notice-undone",
             "notice-changed", "notice-refused", "notice-refused-two", "notice-long-many", "notice-long", "notice-long-changed", "notice-paused", "dialog-move", "dialog-stop", "dialog-shortcut", "dialog-key", "dialog-clear", "dialog-preset", "notice-quarantine", "notice-report", "dialog-quarantine", "dialog-quarantine-many", "dialog-restore", "dialog-delete",
             "dialog-ffmpeg", "dialog-ffmpeg-down", "dialog-ffmpeg-failed", "dialog-guide", "info-photo", "info-reading", "info-ffmpeg", "info-song", "info-list", "editor-one", "editor-many"];
         for (name, lang) in names.into_iter().flat_map(|n| [(n, Lang::En), (n, Lang::Vi)]) {

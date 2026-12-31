@@ -1,6 +1,6 @@
 //! Activity: jobs that wait, run or are done, and what can still be done about them.
 use crate::{app::{self, Act, App, Command, history::{Entry, Summary}, jobs::{Job, Status, Taken}}, domain::{reason::Reason, registry::{self, Op}},
-    ui::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, notice::{INFO, RUNS, SHOW, WAITS, count, job_title, name, op_title, part, reason, waits}, text::{Align, Overflow, Style}, widgets::*}, win::{keys, system::{self, Local}}};
+    ui::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, notice::{INFO, RUNS, SHOW, WAITS, count, how_far, job_title, name, op_title, part, reason, waits}, text::{Align, Overflow, Style}, widgets::*}, win::{keys, system::{self, Local}}};
 use std::{borrow::Cow, time::{Duration, UNIX_EPOCH}};
 
 const ID: Id = Id::new("activity");
@@ -61,7 +61,7 @@ impl<'a> Shown<'a> {
             (Taken::All, _) => l.tr("Undone, result moved to the Recycle Bin", "Đã hoàn tác, kết quả đã vào Thùng rác").into(),
             (Taken::NotAll, _) => l.tr("Partly undone", "Hoàn tác một phần").into(),
             (_, Status::Queued) => self.job.map_or(String::new(), |j| waits(j, l)),
-            (_, Status::Running) => of(l.tr("Running", "Đang chạy"), self.job.map_or(0, |j| j.items.len())),
+            (_, Status::Running) => format!("{}, {}", l.tr("Running", "Đang chạy"), self.job.map_or(String::new(), |j| how_far(j, l))),
             (_, Status::Succeeded) => format!("{}, {}", l.tr("Done", "Xong"), count(self.total, l)),
             (_, Status::Partial) => of(l.tr("Partly done", "Xong một phần"), self.summary.done),
             (_, Status::Failed) => self.blocked().map_or_else(|| l.tr("Failed", "Lỗi").into(), |e| reason(e, l)),
@@ -263,6 +263,9 @@ mod tests {
     #[test]
     fn a_job_says_what_it_does_and_what_can_be_done() {
         assert_eq!(both(&job(1, WEBP, Status::Running, 12, &[Ok("a"), Ok("b"), Err("x")])), [is("Convert to WebP", "Running, 3 of 12", &["Cancel"]), is("Chuyển sang WebP", "Đang chạy, 3/12", &["Hủy"])]);
+        let mut j = job(1, Op::Audio(crate::domain::conversion::AudioFormat::Mp3), Status::Running, 1, &[]);
+        j.parts.insert("a.wav".into(), 43);
+        assert_eq!(both(&j), [is("Convert to MP3", "Running, 43%", &["Cancel"]), is("Chuyển sang MP3", "Đang chạy, 43%", &["Hủy"])]);
         assert_eq!(both(&job(1, WEBP, Status::Queued, 1, &[]))[0], is("Convert to WebP", "Waiting, 1 file", &["Cancel"]));
         let failed = Err("Not enough memory for this image");
         let mut j = job(1, Op::Compress(70), Status::Partial, 4, &[Ok("a.png"), failed, Err("Cancelled"), failed]);

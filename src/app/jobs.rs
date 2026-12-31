@@ -2,7 +2,7 @@
 //! the newest stay here in full, for undo and retry.
 use super::{history::History, host::{self, Batch, Handle, Told}};
 use crate::{domain::{context::{FileContext, Item}, reason::Reason, registry::Op, undo::Undo}, ipc::{FromWorker, Task, ToWorker, Work, MAX_ITEMS}};
-use std::{collections::{HashSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
+use std::{collections::{HashMap, HashSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, mpsc}, time::{Duration, SystemTime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status { Queued, Running, Succeeded, Partial, Failed, Cancelled }
@@ -39,6 +39,8 @@ pub struct Job {
     pub current: Option<PathBuf>,
     /// Files that were started; one that is tried again counts again.
     pub started: usize,
+    /// The percent that are done of files without a result, if they say so.
+    pub parts: HashMap<PathBuf, u8>,
     /// What can still be taken back.
     pub undo: Vec<Undo>,
     /// Folders that were made for the results. An undo, also of another job with results there, removes those that are empty then.
@@ -68,9 +70,11 @@ pub enum News { /** It waited or was just added; now it runs. */ Began(u64), End
 impl Job {
     /// One that waits.
     pub fn new(id: u64, work: Work, total: usize) -> Self {
-        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, undo: Vec::new(), made: HashSet::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
+        Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, parts: HashMap::new(), undo: Vec::new(), made: HashSet::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
     }
-    pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { self.items.len() as f32 / self.total as f32 } }
+    pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { (self.items.len() as f32 + self.parts.values().map(|p| *p as f32 / 100.0).sum::<f32>()) / self.total as f32 } }
+    /// How far the only file is.
+    pub fn percent(&self) -> Option<u8> { self.parts.values().next().copied().filter(|_| self.total == 1) }
     fn can_undo(&self) -> bool { !self.status.active() && matches!(self.undone, Taken::No | Taken::NotAll) && !self.undo.is_empty() }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
     pub fn undo_open(&self, window: Duration) -> bool {
@@ -78,7 +82,7 @@ impl Job {
     }
 }
 
-enum Event { Tell(News), Started(PathBuf), Made(PathBuf), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
+enum Event { Tell(News), Started(PathBuf), Made(PathBuf), Part(PathBuf, u8), Item(ItemResult, Option<Undo>), Ended, /** An answer for the undo of this job; `None` = there are no more. */ Undo(u64, Option<FromWorker>) }
 
 /// An undo that runs. `left`: results without an answer yet. `gone`: those that are not there any more.
 /// `again`: another try may help. `before`: the state of the job.
@@ -154,6 +158,7 @@ impl Jobs {
                 let _ = tx.send(match told {
                     Told::Started => Event::Started(input.path.clone()),
                     Told::Made(folder) => Event::Made(folder),
+                    Told::Part(percent) => Event::Part(input.path.clone(), percent),
                     Told::Ended(output) => {
                         let undo = output.as_ref().ok().map(|o| Undo::after(op, &input.path, o));
                         Event::Item(ItemResult { input: input.path.clone(), output }, undo)
@@ -177,7 +182,8 @@ impl Jobs {
             match (event, job, running) {
                 (Event::Started(file), Some(j), _) => (j.current, j.started) = (Some(file), j.started + 1),
                 (Event::Made(folder), Some(j), _) => { j.made.insert(folder); }
-                (Event::Item(result, undo), Some(j), _) => { j.items.push(result); j.undo.extend(undo); }
+                (Event::Part(file, percent), Some(j), _) => { j.parts.insert(file, percent); }
+                (Event::Item(result, undo), Some(j), _) => { j.parts.remove(&result.input); j.items.push(result); j.undo.extend(undo); }
                 (Event::Ended, _, Some(id)) => { self.running = None; self.finish(id); news.push(News::Ended(id)); self.start_next(); }
                 (Event::Tell(n), ..) => news.push(n),
                 (Event::Undo(id, answer), ..) => news.extend(self.undo_answer(id, answer).map(News::Undone)),

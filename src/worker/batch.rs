@@ -1,9 +1,11 @@
 //! Runs one operation over many files: as many at once as fit in memory, and one failure never stops the others.
 use crate::{domain::{context::Item, conversion::{ConversionSettings, OutputFormat}, output::Replace, pixels::size, reason::Reason, registry::{EditParams, Op}},
     engine::{decoder, pipeline::{self, Plan}}, files::{archive, transfer}, ipc::{FromWorker, Work}, media::{audio, ffmpeg}, security::sandbox::job::ram};
-use std::{path::{Path, PathBuf}, sync::{Condvar, Mutex, atomic::{AtomicBool, Ordering}}};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Condvar, Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
 const MB: u64 = 1 << 20;
+/// The resident hears of progress inside files at most this often.
+const EVERY: Duration = Duration::from_millis(500);
 
 /// `replace`: set when earlier results may be replaced.
 pub fn run(work: &Work, items: &[Item], replace: Option<&Replace>, cancel: &AtomicBool, send: &(impl Fn(FromWorker) + Sync)) {
@@ -24,7 +26,9 @@ pub fn run(work: &Work, items: &[Item], replace: Option<&Replace>, cancel: &Atom
     let budget = (512 * MB).min(ram().1 / 4);
     let (load, ended) = (Mutex::new(Load::default()), Condvar::new());
     let lock = || load.lock().unwrap_or_else(|e| e.into_inner());
-    let (answer, lock, ended) = (&answer, &lock, &ended);
+    let parts = Mutex::new(Parts::default());
+    let part = || parts.lock().unwrap_or_else(|e| e.into_inner());
+    let (answer, lock, ended, part) = (&answer, &lock, &ended, &part);
     rayon::in_place_scope(|s| for (i, item) in items.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) { break; }
         send(FromWorker::Started(i as u32)); // before the header is read: that may be what crashes
@@ -46,10 +50,14 @@ pub fn run(work: &Work, items: &[Item], replace: Option<&Replace>, cancel: &Atom
         s.spawn(move |_| {
             #[cfg(debug_assertions)]
             misbehave(item);
-            answer(i, match work {
-                Work::Op { op, dest, suffix } => apply(*op, item, dest.as_deref(), suffix, cancel),
+            // Sent under the lock, so never after the result of the file.
+            let told = |percent| { let mut p = part(); for (item, percent) in p.set(i as u32, percent, Instant::now()) { send(FromWorker::Part { item, percent }); } };
+            let result = match work {
+                Work::Op { op, dest, suffix } => apply(*op, item, dest.as_deref(), suffix, cancel, &told),
                 Work::Images { settings, .. } => pipeline::convert(&item.path, settings, replace, &|up| send(FromWorker::Made { item: i as u32, up: up as u32 })).map_err(|e| format!("{e:#}")),
-            });
+            };
+            part().ended(i as u32);
+            answer(i, result);
             let mut now = lock();
             now.running -= 1;
             now.used -= need;
@@ -64,6 +72,22 @@ pub fn set_threads() -> usize {
     // Deep stacks: while a thread waits for its part of an AVIF it may take the next file.
     let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(8 << 20).build_global();
     threads
+}
+
+/// The percent that are done of each file that says so, and those that the resident knows.
+#[derive(Default)]
+struct Parts { files: HashMap<u32, (u8, u8)>, told: Option<Instant> }
+
+impl Parts {
+    /// Returns what the resident must hear now.
+    fn set(&mut self, item: u32, percent: u8, now: Instant) -> Vec<(u32, u8)> {
+        self.files.entry(item).or_default().0 = percent;
+        if self.told.is_some_and(|t| now.duration_since(t) < EVERY) { return Vec::new(); }
+        let news: Vec<_> = self.files.iter_mut().filter(|(_, p)| p.0 != p.1).map(|(item, p)| { p.1 = p.0; (*item, p.0) }).collect();
+        if !news.is_empty() { self.told = Some(now); }
+        news
+    }
+    fn ended(&mut self, item: u32) { self.files.remove(&item); }
 }
 
 /// Files being worked on and the memory they were given.
@@ -128,8 +152,8 @@ fn changes(op: Op) -> Option<EditParams> {
 }
 
 /// One operation on one file. `dest` is the folder picked for Copy to / Move to; `suffix` names tool outputs
-/// ("photo-rotated.png"), already in the UI language.
-pub fn apply(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &AtomicBool) -> Result<PathBuf, String> {
+/// ("photo-rotated.png"), already in the UI language. `told`: see `audio::convert`.
+pub fn apply(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &AtomicBool, told: &dyn Fn(u8)) -> Result<PathBuf, String> {
     let dir = item.path.parent().ok_or("No parent folder")?;
     let stem = item.path.file_stem().map_or_else(|| item.name.clone(), |s| s.to_string_lossy().into_owned());
     if let Some(p) = changes(op) {
@@ -140,7 +164,7 @@ pub fn apply(op: Op, item: &Item, dest: Option<&Path>, suffix: &str, cancel: &At
         return pipeline::run(&item.path, &plan).map_err(|e| format!("{e:#}"));
     }
     match op {
-        Op::Audio(f) => audio::convert(&ffmpeg::cached().ok_or(Reason::NeedsFfmpeg.key())?, &item.path, dir, &stem, f, cancel),
+        Op::Audio(f) => audio::convert(&ffmpeg::cached().ok_or(Reason::NeedsFfmpeg.key())?, &item.path, dir, &stem, f, cancel, told),
         Op::Extract => archive::extract(item),
         Op::CopyTo => transfer::copy_to(item, dest.ok_or("No destination")?),
         Op::MoveTo => transfer::move_to(item, dest.ok_or("No destination")?),
@@ -187,6 +211,21 @@ mod tests {
     }
 
     #[test]
+    fn the_resident_hears_of_progress_twice_a_second_at_most() {
+        let (mut p, t) = (Parts::default(), Instant::now());
+        let mut at = |ms, item, percent| { let mut news = p.set(item, percent, t + Duration::from_millis(ms)); news.sort(); news };
+        assert_eq!(at(0, 1, 0), [], "nothing new");
+        assert_eq!(at(10, 1, 3), [(1, 3)]);
+        assert_eq!((at(100, 1, 4), at(499, 2, 9)), (vec![], vec![]));
+        assert_eq!(at(510, 1, 5), [(1, 5), (2, 9)], "all that is new");
+        assert_eq!(at(2000, 1, 5), [], "the same number");
+        assert_eq!(at(2001, 1, 6), [(1, 6)]);
+        at(2100, 2, 50);
+        p.ended(2);
+        assert_eq!(p.set(1, 7, t + Duration::from_secs(9)), [(1, 7)], "not of a file that has its result");
+    }
+
+    #[test]
     fn estimates_match_the_measured_peaks() {
         let mb = |size, file: u64, svg, format, p: EditParams| estimate(size, file * MB, svg, format, &p) / MB;
         let (photo, none) = ((4000, 3000, 4), EditParams::NONE);
@@ -206,11 +245,11 @@ mod tests {
         std::fs::write(dir.join("pic.jpg"), b"someone else's file").unwrap();
         let before = std::fs::read(&src).unwrap();
         let ctx = FileContext::new([src.clone()]);
-        let out = apply(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false)).unwrap();
+        let out = apply(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false), &|_| ()).unwrap();
         assert_eq!(out, dir.join("pic (2).jpg"));
         assert_eq!(std::fs::read(&src).unwrap(), before, "source unchanged");
         assert_eq!(std::fs::read(dir.join("pic.jpg")).unwrap(), b"someone else's file");
-        let rot = apply(Op::Rotate(90), &ctx.items[0], None, "rotated", &AtomicBool::new(false)).unwrap();
+        let rot = apply(Op::Rotate(90), &ctx.items[0], None, "rotated", &AtomicBool::new(false), &|_| ()).unwrap();
         assert_eq!(image::image_dimensions(&rot).unwrap(), (6, 8));
     }
 
@@ -219,7 +258,7 @@ mod tests {
         let dir = crate::common::dir("bad");
         std::fs::write(dir.join("bad.png"), b"\x89PNG\r\n\x1a\nnope").unwrap();
         let ctx = FileContext::new([dir.join("bad.png")]);
-        assert!(apply(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false)).is_err());
+        assert!(apply(Op::Convert(OutputFormat::Jpeg), &ctx.items[0], None, "", &AtomicBool::new(false), &|_| ()).is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp or partial file left");
     }
 }

@@ -19,7 +19,7 @@ fn file_arg(p: &Path) -> OsString {
 /// `stream` is the n-th audio stream (`0:a:n`). `-f` is required because the temp name ends in `.tmp`.
 pub fn args(input: &Path, temp: &Path, f: AudioFormat, stream: u32) -> Vec<OsString> {
     // -nostats/-loglevel error: `run` keeps only the end of stderr, so keep the useful part small.
-    let mut a: Vec<OsString> = ["-hide_banner", "-nostats", "-loglevel", "error", "-nostdin", "-y", "-i"].map(OsString::from).to_vec();
+    let mut a: Vec<OsString> = ["-hide_banner", "-nostats", "-loglevel", "error", "-progress", "pipe:1", "-nostdin", "-y", "-i"].map(OsString::from).to_vec();
     a.push(file_arg(input));
     a.extend(["-map".into(), format!("0:a:{stream}").into()]);
     a.extend(["-vn", "-sn", "-dn", "-map_metadata", "0"].map(OsString::from));
@@ -36,8 +36,9 @@ fn short(e: String, fallback: Reason) -> String {
 }
 
 /// Probe, convert the first audio stream into a temp file, validate it by probing, then publish under a free name.
-/// Any early return drops `Temp`, which deletes the partial output.
-pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, cancel: &AtomicBool) -> Result<PathBuf, String> {
+/// Any early return drops `Temp`, which deletes the partial output. `told` hears again and again how many percent are done,
+/// if the duration is known.
+pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, cancel: &AtomicBool, told: &dyn Fn(u8)) -> Result<PathBuf, String> {
     let src = ffmpeg::probe(t, input, cancel).map_err(|e| short(e, Reason::NotAudio))?;
     if src.audio().next().is_none() { return Err(Reason::NoAudioStream.key().into()); }
     let temp = Temp::new(dir).map_err(|e| e.to_string())?;
@@ -46,7 +47,9 @@ pub fn convert(t: &Tools, input: &Path, dir: &Path, stem: &str, f: AudioFormat, 
     // A bitrate-estimated duration can be far below the decoded length (VBR MP3 without Xing, ADTS AAC), hence 8x there.
     let factor = if estimated { 8.0 } else { 4.0 };
     let timeout = Duration::from_secs_f64(src.duration_s.map_or(60.0, |d| (factor * d).max(60.0)));
-    ffmpeg::run(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel).map_err(|e| short(e, Reason::ConversionFailed))?;
+    // 100 is the result, and a duration that was estimated can be too short.
+    let at = |us: u64| if let Some(d) = src.duration_s.filter(|d| *d > 0.0) { told((us as f64 / 1e4 / d).min(99.0) as u8); };
+    ffmpeg::run_told(&t.ffmpeg, &args(input, temp.path(), f, 0), timeout, cancel, &at).map_err(|e| short(e, Reason::ConversionFailed))?;
     let invalid = || Reason::BadOutput.key().to_string();
     let out = ffmpeg::probe(t, temp.path(), cancel).map_err(|e| if e == Reason::Cancelled.key() { e } else { invalid() })?;
     let audio: Vec<_> = out.audio().collect();

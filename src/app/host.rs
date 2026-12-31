@@ -129,7 +129,7 @@ enum State { Waiting, Started, Ended }
 type Answer = Result<PathBuf, String>;
 
 /// What a batch says about a file. `Made`: this folder was not there and was made for the result.
-pub enum Told { Started, Made(PathBuf), Ended(Answer) }
+pub enum Told { Started, Made(PathBuf), /** So many percent are done. */ Part(u8), Ended(Answer) }
 
 pub struct Batch { pub exe: PathBuf, pub work: Work, pub items: Vec<Item>, pub silence: Duration }
 
@@ -168,6 +168,11 @@ impl Batch {
                             let folder = self.work.folder(&item.path);
                             let Some(folder) = folder.as_ref().and_then(|f| f.ancestors().nth(up as usize)).filter(|f| f.file_name().is_some()) else { return false };
                             report(item, Told::Made(folder.into()));
+                            return true;
+                        }
+                        FromWorker::Part { item: n, percent } => {
+                            if state.get(n as usize) != Some(&State::Started) { return false; }
+                            report(&self.items[round[n as usize]], Told::Part(percent));
                             return true;
                         }
                         FromWorker::Done { item, output } => (item as usize, Ok(output)),

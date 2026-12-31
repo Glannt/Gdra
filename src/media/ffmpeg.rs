@@ -1,7 +1,7 @@
 //! Find and run FFmpeg (ROADMAP decision C). Gdra's own copy in `%LOCALAPPDATA%\Gdra\ffmpeg\bin` wins over
 //! one on `PATH`. Every run is an argument vector in a Job Object (SPEC §7), so cancel or a hang kills the child.
 use super::probe::{self, Probe};
-use std::{ffi::OsString, io::Read, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{ffi::OsString, io::{BufRead, BufReader, Read}, os::windows::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant}};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tools { pub ffmpeg: PathBuf, pub ffprobe: PathBuf, pub source: Source }
@@ -41,6 +41,27 @@ pub fn find_in(own: &Path, path_dirs: &[PathBuf]) -> Option<Tools> {
 
 /// Runs `exe` and returns its stdout. Both pipes drain on threads so a chatty child cannot block on a full pipe.
 pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool) -> Result<String, String> {
+    run_reading(exe, args, timeout, cancel, |p| read_bounded(p, STDOUT_CAP, false), &|| ())
+}
+
+/// `run` for an FFmpeg with `-progress pipe:1`: `at` hears again and again how many microseconds of the result are there.
+pub fn run_told(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool, at: &dyn Fn(u64)) -> Result<(), String> {
+    let now = Arc::new(AtomicU64::new(0));
+    let set = now.clone();
+    let read = move |p| {
+        // It is a few lines each half second, for hours: nothing of it is kept.
+        for line in BufReader::new(p).split(b'\n').map_while(Result::ok) {
+            if let Some(us) = std::str::from_utf8(&line).ok().and_then(|l| l.strip_prefix("out_time_us=")?.trim().parse().ok()) { set.store(us, Ordering::Relaxed); }
+        }
+        (Vec::new(), false)
+    };
+    run_reading(exe, args, timeout, cancel, read, &|| at(now.load(Ordering::Relaxed))).map(|_| ())
+}
+
+type Pipe = Box<dyn Read + Send>;
+
+/// `read_out` gets the stdout to its end, `tick` is called while `exe` runs.
+fn run_reading(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool, read_out: impl FnOnce(Pipe) -> (Vec<u8>, bool) + Send + 'static, tick: &dyn Fn()) -> Result<String, String> {
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -51,12 +72,14 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
         Ok(j) => j,
         Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(e); }
     };
-    let drain = |p: Option<Box<dyn Read + Send>>, cap: usize, keep_end: bool| std::thread::spawn(move || {
-        let (buf, over) = p.map_or((Vec::new(), false), |p| read_bounded(p, cap, keep_end));
-        (String::from_utf8_lossy(&buf).into_owned(), over)
-    });
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _), STDOUT_CAP, false);
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _), STDERR_KEEP, true);
+    fn drain(p: Option<impl Read + Send + 'static>, read: impl FnOnce(Pipe) -> (Vec<u8>, bool) + Send + 'static) -> std::thread::JoinHandle<(String, bool)> {
+        std::thread::spawn(move || {
+            let (buf, over) = p.map_or((Vec::new(), false), |p| read(Box::new(p)));
+            (String::from_utf8_lossy(&buf).into_owned(), over)
+        })
+    }
+    let out = drain(child.stdout.take(), read_out);
+    let err = drain(child.stderr.take(), |p| read_bounded(p, STDERR_KEEP, true));
     let start = Instant::now();
     let status = loop {
         let stop = if cancel.load(Ordering::Relaxed) { Some(crate::domain::reason::Reason::Cancelled.key().to_string()) }
@@ -68,7 +91,7 @@ pub fn run(exe: &Path, args: &[OsString], timeout: Duration, cancel: &AtomicBool
         }
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => { tick(); std::thread::sleep(Duration::from_millis(50)); }
             Err(e) => { let _ = child.kill(); return Err(e.to_string()); }
         }
     };

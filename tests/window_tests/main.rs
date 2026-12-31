@@ -973,6 +973,24 @@ fn a_download_that_the_user_cancels_is_no_error() {
 }
 
 #[test]
+fn one_long_sound_shows_how_far_it_is() {
+    if !hidden("one_long_sound_shows_how_far_it_is") { return; }
+    let dir = folder("part");
+    let bin = dir.join("tools");
+    std::fs::create_dir_all(&bin).unwrap();
+    for n in ["ffmpeg.exe", "ffprobe.exe"] { std::fs::copy(Path::new(env!("CARGO_BIN_EXE_gdra")).with_file_name("examples").join("fake_ffmpeg.exe"), bin.join(n)).unwrap(); }
+    unsafe { std::env::set_var("PATH", &bin); } // this process runs one test
+    let song = dir.join("half.wav");
+    std::fs::write(&song, b"RIFF\0\0\0\0WAVEfmt ").unwrap();
+    let g = Gdra::start("part", "wheel_season=0\npage=activity\n", &["--pick", song.to_str().unwrap()]);
+    let (r, main) = (Reader::new(), g.window());
+    to_mp3(&g);
+    r.get(wait("the notice", || other(main)), UIA_TextControlTypeId, "Convert to MP3, 50%");
+    with_part(&r, main, UIA_TextControlTypeId, "Running, 50%");
+    wait("the song", || song.with_extension("mp3").exists().then_some(()));
+}
+
+#[test]
 fn an_ffmpeg_of_the_user_is_used_and_left_alone() {
     if !hidden("an_ffmpeg_of_the_user_is_used_and_left_alone") { return; }
     let dir = folder("path");

@@ -94,6 +94,8 @@ pub fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_stri
 pub fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
 /// "a.png and 1 more"
 fn and_more(first: String, n: usize, l: Lang) -> String { if n > 1 { format!("{first}{}{}{}", l.tr(" and ", " và "), n - 1, l.tr(" more", " tệp khác")) } else { first } }
+/// "3 of 12", or "43%" of the only file.
+pub fn how_far(j: &Job, l: Lang) -> String { j.percent().map_or_else(|| part(j.items.len(), j.total, l), |p| format!("{p}%")) }
 /// "3 of 12"
 pub fn part(done: usize, all: usize, l: Lang) -> String { format!("{done}{}{all}", l.tr(" of ", "/")) }
 
@@ -146,7 +148,7 @@ fn of_job(j: &Job, l: Lang) -> Content {
     match j.status {
         Status::Queued => Content { icon: WAITS, title, detail: waits(j, l), buttons: vec![(CANCEL, Act::Cancel(j.id))], ..Content::default() },
         Status::Running => Content {
-            icon: RUNS, title: format!("{title}, {}", part(j.items.len(), j.total, l)), detail: j.current.as_deref().map(name).unwrap_or_default(), done: Some(j.progress()),
+            icon: RUNS, title: format!("{title}, {}", how_far(j, l)), detail: j.current.as_deref().map(name).unwrap_or_default(), done: Some(j.progress()),
             buttons: vec![(CANCEL, Act::Cancel(j.id))], ..Content::default()
         },
         Status::Succeeded => {
@@ -251,6 +253,19 @@ mod tests {
         j.current = Some(r"D:\DSC_0419.png".into());
         assert_eq!(both(&j), [is("Convert to WebP, 3 of 12", "DSC_0419.png", &["Cancel"]), is("Chuyển sang WebP, 3/12", "DSC_0419.png", &["Hủy"])]);
         assert_eq!(of_job(&j, Lang::En).done, Some(0.25));
+    }
+
+    #[test]
+    fn a_long_file_shows_how_far_it_is() {
+        let mut j = job(Op::Audio(crate::domain::conversion::AudioFormat::Mp3), Status::Running, 1, &[]);
+        assert_eq!(both(&j)[0].0, "Convert to MP3, 0 of 1", "the duration is not known");
+        j.parts.insert("a.wav".into(), 43);
+        assert_eq!([both(&j)[0].0.as_str(), both(&j)[1].0.as_str()], ["Convert to MP3, 43%", "Chuyển sang MP3, 43%"]);
+        assert_eq!(of_job(&j, Lang::En).done, Some(0.43));
+        // Of several, each counts for its part.
+        let mut j = job(Op::Audio(crate::domain::conversion::AudioFormat::Mp3), Status::Running, 4, &[Ok("a.mp3")]);
+        j.parts.extend([("b.wav".into(), 50), ("c.wav".into(), 50)]);
+        assert_eq!((both(&j)[0].0.as_str(), of_job(&j, Lang::En).done), ("Convert to MP3, 1 of 4", Some(0.5)));
     }
 
     #[test]

@@ -13,5 +13,10 @@ fn main() {
     } else {
         let format = args.iter().position(|a| a == "-f").map(|i| args[i + 1].as_str()).expect("a format");
         std::fs::write(file, format!("FAKE {format}")).unwrap();
+        // As `-progress pipe:1`. A source with this name stops in the middle for a while.
+        let input = args.iter().position(|a| a == "-i").map_or("", |i| args[i + 1].as_str());
+        println!("out_time_us=N/A\nprogress=continue\nout_time_us=32500000\nprogress=continue");
+        if input.contains("half") { std::thread::sleep(Duration::from_secs(3)); }
+        println!("out_time_us=65000000\nprogress=end");
     }
 }
