@@ -115,6 +115,8 @@ fn replacing_keeps_one_result_and_recycles_the_old_one() {
     for r in job(&inputs, OutputFormat::WebP, &out, true) { r.expect("second run"); }
     assert_eq!(names(), first, "same names again, no temp files");
     assert!(image::guess_format(&std::fs::read(out.join("a.webp")).unwrap()).is_ok(), "the new result has the name");
+    let bin = std::fs::read_dir(common::bin()).expect("not the bin of the user").map(|e| e.unwrap().path().join("a.webp"));
+    assert!(bin.into_iter().any(|p| std::fs::read(p).is_ok_and(|b| b == b"PIXELFORGE-TEST earlier result")));
 }
 
 /// Without a Recycle Bin the earlier file would be gone for good, so it stays. A held-open file cannot go there.

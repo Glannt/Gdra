@@ -607,11 +607,6 @@ fn an_undo_that_is_refused_says_why() {
     refused(to(), &inputs[1..2], &moved, &|| { std::fs::write(&inputs[1], "newer").unwrap(); None }, "A file with this name is already there", "Đã có tệp trùng tên ở đó");
     let moved = dest.join("c.png");
     refused(to(), &inputs[2..], &moved, &|| Some(hold(&moved)), "In use by another program", "Đang được chương trình khác dùng");
-    // A folder, with a file in it that is open.
-    std::fs::create_dir(d.join("f")).unwrap();
-    std::fs::write(d.join("f/x.txt"), "x").unwrap();
-    let copy = dest.join("f");
-    refused(Work::Op { op: Op::CopyTo, dest: Some(dest.to_path_buf()), suffix: String::new() }, &[d.join("f")], &copy, &|| Some(hold(&copy.join("x.txt"))), "In use by another program", "Đang được chương trình khác dùng");
     assert_eq!(std::fs::read(&inputs[1]).unwrap(), b"newer");
 }
 

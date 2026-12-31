@@ -105,7 +105,7 @@ impl Gdra {
 /// Never without `--isolated`, and never on the desktop of the user.
 fn run(exe: &Path, dir: &Path, args: &[&str]) -> Child {
     assert!(desktop().starts_with(DESKTOP));
-    Command::new(exe).arg("--isolated").arg("--data").arg(dir).args(args).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap()
+    Command::new(exe).arg("--isolated").arg("--data").arg(dir).args(args).env("GDRA_TEST_BIN", dir.join("bin")).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap()
 }
 
 // ---- UI Automation

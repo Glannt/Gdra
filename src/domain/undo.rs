@@ -55,6 +55,21 @@ fn name(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string
 /// Moves a file or folder to the Recycle Bin. Where there is none (USB sticks, network drives, switched off) or the
 /// item does not fit, it is deleted for good with `or_delete`, else refused and left alone.
 pub fn recycle(path: &Path, or_delete: bool) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if let Some(bin) = std::env::var_os("GDRA_TEST_BIN") { return pretend(path, Path::new(&bin)); }
+    to_recycle_bin(path, or_delete)
+}
+
+/// Debug builds: the tests name a folder that takes what would go to the Recycle Bin of the user.
+#[cfg(debug_assertions)]
+fn pretend(path: &Path, bin: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let to = bin.join(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&to).and_then(|()| std::fs::rename(path, to.join(name(path)))).map_err(|e| format!("Recycle Bin refused {}: {e}", name(path)))
+}
+
+fn to_recycle_bin(path: &Path, or_delete: bool) -> Result<(), String> {
     use windows::{core::HSTRING, Win32::{Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, WIN32_ERROR}, System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, UI::Shell::*}};
     let run = || -> windows::core::Result<bool> {
         // SAFETY: plain COM calls; every interface is released before CoUninitialize below.
@@ -113,5 +128,28 @@ mod sink {
         fn ResetTimer(&self) -> Result<()> { Ok(()) }
         fn PauseTimer(&self) -> Result<()> { Ok(()) }
         fn ResumeTimer(&self) -> Result<()> { Ok(()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Leaves one file in the Recycle Bin of whoever runs it, so only on request; the other tests have a folder for that.
+    #[test]
+    #[ignore = "writes to the real Recycle Bin"]
+    fn the_real_recycle_bin_takes_a_file_and_says_when_one_is_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = crate::common::dir("real-bin");
+        std::fs::create_dir(d.join("f")).unwrap();
+        for n in ["a.txt", "f/x.txt"] {
+            std::fs::write(d.join(n), "x").unwrap();
+            let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join(n)).unwrap();
+            let item = d.join(n.split('/').next().unwrap());
+            for or_delete in [true, false] { assert_eq!(Reason::parse(&to_recycle_bin(&item, or_delete).unwrap_err()).0, Reason::InUse, "{n}"); }
+            assert!(d.join(n).exists());
+        }
+        to_recycle_bin(&d.join("a.txt"), false).unwrap();
+        assert!(!d.join("a.txt").exists());
     }
 }
