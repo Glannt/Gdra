@@ -73,6 +73,7 @@ Gdra converts audio files to MP3 or WAV from the wheel and the Explorer menu, an
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 - Release executables are built only by the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners, from the tagged source in this repository.
+- From v0.5.0 the tag of a release is signed with the [release key](.github/allowed_signers); the workflow refuses any other tag.
 - Every signing request is approved by hand.
 - Only Gdra's own binaries are signed.
 

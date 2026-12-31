@@ -20,7 +20,26 @@ jobs:
       # Signing runs only when the SignPath API token secret is set.
       SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v5
+      # Object ids are SHA-256 here, which actions/checkout does not support: it fetches by a 40-character id.
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --depth=1 origin "+$REF:$REF"
+          git checkout --quiet --detach "$REF"
+          git log --oneline -1
+
+      # The key is with the owner, not on GitHub: without it nothing is built for release or published.
+      - name: Tag is signed with the release key
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag "$GITHUB_REF_NAME"
 
       - name: Rust toolchain
         run: rustup update stable && rustup default stable

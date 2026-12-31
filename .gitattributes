@@ -1,0 +1,2 @@
+# ssh-keygen reads it line by line
+.github/allowed_signers text eol=lf
