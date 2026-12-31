@@ -87,7 +87,7 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     // Remove the startup entry only if it points at this copy (the portable exe may own it).
-    if RegQueryStringValue(HKCU, RunKey, 'Gdra', Cmd) and (Pos(Lowercase(ExpandConstant('{app}')), Lowercase(Cmd)) > 0) then
+    if RegQueryStringValue(HKCU, RunKey, 'Gdra', Cmd) and (Pos(Lowercase(ExpandConstant('"{app}\Gdra.exe"')), Lowercase(Cmd)) = 1) then
       RegDeleteValue(HKCU, RunKey, 'Gdra');
     if DirExists(ExpandConstant('{userappdata}\Gdra')) and not UninstallSilent and
        (MsgBox('Also delete your Gdra settings, job history and quarantine (' + ExpandConstant('{userappdata}\Gdra') + ')?' + #13#10 +

@@ -242,5 +242,7 @@ mod tests {
     fn the_installer_knows_the_menu() {
         let script = include_str!("../../installer/gdra.iss");
         assert!(script.contains(&format!("'{}'", PLACE.server())) && script.contains("'--remove-menu'"));
+        // It leaves the menu and the entry of another copy alone, also of one in "Gdra-2" beside "Gdra".
+        assert_eq!(script.matches(r#"(Pos(Lowercase(ExpandConstant('"{app}\Gdra.exe"')), Lowercase(Cmd)) = 1)"#).count(), 2);
     }
 }
