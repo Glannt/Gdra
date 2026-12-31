@@ -476,6 +476,9 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// What the last node says besides its name.
+    pub fn value(&mut self, value: String) { if let Some(n) = self.nodes.last_mut() { n.value = value; } }
+
     /// Something to read that takes no input.
     pub fn text_node(&mut self, r: Rect, role: Role, s: &str, color: Color) {
         const TEXT: Id = Id::new("text");

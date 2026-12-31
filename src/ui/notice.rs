@@ -94,8 +94,13 @@ pub fn name(p: &Path) -> String { p.file_name().unwrap_or(p.as_os_str()).to_stri
 pub fn count(n: usize, l: Lang) -> String { format!("{n} {}", l.tr(if n == 1 { "file" } else { "files" }, "tệp")) }
 /// "a.png and 1 more"
 fn and_more(first: String, n: usize, l: Lang) -> String { if n > 1 { format!("{first}{}{}{}", l.tr(" and ", " và "), n - 1, l.tr(" more", " tệp khác")) } else { first } }
-/// "3 of 12", or "43%" of the only file.
-pub fn how_far(j: &Job, l: Lang) -> String { j.percent().map_or_else(|| part(j.items.len(), j.total, l), |p| format!("{p}%")) }
+/// "3 of 12"; of long files also "0 of 2, 43%", or "43%" of the only one.
+pub fn how_far(j: &Job, l: Lang) -> String {
+    let count = part(j.items.len(), j.total, l);
+    if !j.says_percent() { return count; }
+    let done = percent(j.progress());
+    if j.total == 1 { format!("{done}%") } else { format!("{count}, {done}%") }
+}
 /// "3 of 12"
 pub fn part(done: usize, all: usize, l: Lang) -> String { format!("{done}{}{all}", l.tr(" of ", "/")) }
 
@@ -259,13 +264,20 @@ mod tests {
     fn a_long_file_shows_how_far_it_is() {
         let mut j = job(Op::Audio(crate::domain::conversion::AudioFormat::Mp3), Status::Running, 1, &[]);
         assert_eq!(both(&j)[0].0, "Convert to MP3, 0 of 1", "the duration is not known");
+        assert_eq!(both(&job(Op::Audio(crate::domain::conversion::AudioFormat::Mp3), Status::Running, 2, &[]))[0].0, "Convert to MP3, 0 of 2");
         j.parts.insert("a.wav".into(), 43);
         assert_eq!([both(&j)[0].0.as_str(), both(&j)[1].0.as_str()], ["Convert to MP3, 43%", "Chuyển sang MP3, 43%"]);
         assert_eq!(of_job(&j, Lang::En).done, Some(0.43));
         // Of several, each counts for its part.
         let mut j = job(Op::Audio(crate::domain::conversion::AudioFormat::Mp3), Status::Running, 4, &[Ok("a.mp3")]);
         j.parts.extend([("b.wav".into(), 50), ("c.wav".into(), 50)]);
-        assert_eq!((both(&j)[0].0.as_str(), of_job(&j, Lang::En).done), ("Convert to MP3, 1 of 4", Some(0.5)));
+        assert_eq!((both(&j)[0].0.as_str(), both(&j)[1].0.as_str(), of_job(&j, Lang::En).done), ("Convert to MP3, 1 of 4, 50%", "Chuyển sang MP3, 1/4, 50%", Some(0.5)));
+        // Also between the end of one file and the first word of the next.
+        j.parts.clear();
+        assert_eq!(both(&j)[0].0, "Convert to MP3, 1 of 4, 25%");
+        // The last percent are for the end.
+        j.parts.extend(["b.wav", "c.wav", "d.wav"].map(|n| (n.into(), 99)));
+        assert_eq!(both(&j)[0].0, "Convert to MP3, 1 of 4, 99%");
     }
 
     #[test]

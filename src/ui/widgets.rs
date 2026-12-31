@@ -481,11 +481,15 @@ fn by_key(out: &mut Listed, k: Key, selected: Option<usize>, count: usize, page:
 
 // ---- small things
 
+/// Of `done`, from 0 to 1. 100 only at the end; the hundredth makes up for 0.29 * 100 = 28.999998.
+pub fn percent(done: f32) -> u8 { (done * 100.0 + 0.01) as u8 }
+
 /// `done` from 0 to 1.
 pub fn progress(ui: &mut Ui, r: Rect, name: &str, done: f32) {
     let done = done.clamp(0.0, 1.0);
     let r = r.at_left(r.w, 4.0);
     ui.text_node(r, Role::Progress, name, ui.theme.accent);
+    ui.value(format!("{}%", percent(done)));
     ui.tag((r.w * done).to_bits());
     let t = ui.theme;
     if let Some(c) = ui.canvas() {

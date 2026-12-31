@@ -73,8 +73,8 @@ impl Job {
         Self { id, work, status: Status::Queued, total, items: Vec::new(), current: None, started: 0, parts: HashMap::new(), undo: Vec::new(), made: HashSet::new(), finished: None, undone: Taken::No, gone: HashSet::new(), first_left: None, needs_ffmpeg: false, cancelled: false }
     }
     pub fn progress(&self) -> f32 { if self.total == 0 { 1.0 } else { (self.items.len() as f32 + self.parts.values().map(|p| *p as f32 / 100.0).sum::<f32>()) / self.total as f32 } }
-    /// How far the only file is.
-    pub fn percent(&self) -> Option<u8> { self.parts.values().next().copied().filter(|_| self.total == 1) }
+    /// The files take long and say how far they are, so a count of them is not enough.
+    pub fn says_percent(&self) -> bool { is_audio(&self.work) && !(self.parts.is_empty() && self.items.is_empty()) }
     fn can_undo(&self) -> bool { !self.status.active() && matches!(self.undone, Taken::No | Taken::NotAll) && !self.undo.is_empty() }
     /// Undo is offered for this long after the job ends (SPEC S13: short window).
     pub fn undo_open(&self, window: Duration) -> bool {

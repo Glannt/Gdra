@@ -100,6 +100,9 @@ fn convert(n: &Node) -> accesskit::Node {
     if n.role == Role::Text { a.set_value(n.name.as_str()); return a; }
     if !n.name.is_empty() { a.set_label(n.name.as_str()); }
     if !n.value.is_empty() { if matches!(n.role, Role::Group | Role::Tab) { a.set_description(n.value.as_str()); } else { a.set_value(n.value.as_str()); } }
+    if n.role == Role::Progress && let Some(done) = n.value.strip_suffix('%').and_then(|v| v.parse().ok()) {
+        a.set_numeric_value(done); a.set_min_numeric_value(0.0); a.set_max_numeric_value(100.0);
+    }
     match (n.role, n.checked) {
         (Role::Tab | Role::ListItem, Some(on)) => a.set_selected(on),
         (Role::Button, Some(open)) => a.set_expanded(open),
@@ -142,6 +145,15 @@ mod tests {
         let list = find(&t, To::ListBox);
         assert_eq!((list[0].label(), list[0].children().len()), (Some("Images"), 3), "rows are in the list");
         assert_eq!(t.nodes[0].1.children().len(), 1, "and the list is in the window");
+    }
+
+    #[test]
+    fn a_progress_bar_says_how_far_it_is() {
+        for (done, said, number) in [(0.0, "0%", 0.0), (0.43, "43%", 43.0), (0.29, "29%", 29.0), (0.999, "99%", 99.0), (1.0, "100%", 100.0), (1.2, "100%", 100.0)] {
+            let t = of(&mut |ui| { let r = ui.row(4.0); progress(ui, r, "Job", done); });
+            let bar = find(&t, To::ProgressIndicator)[0];
+            assert_eq!((bar.label(), bar.value(), bar.numeric_value(), bar.min_numeric_value(), bar.max_numeric_value()), (Some("Job"), Some(said), Some(number), Some(0.0), Some(100.0)));
+        }
     }
 
     #[test]

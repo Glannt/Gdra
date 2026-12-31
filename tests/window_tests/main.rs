@@ -986,7 +986,10 @@ fn one_long_sound_shows_how_far_it_is() {
     let g = Gdra::start("part", "wheel_season=0\npage=activity\n", &["--pick", song.to_str().unwrap()]);
     let (r, main) = (Reader::new(), g.window());
     to_mp3(&g);
-    r.get(wait("the notice", || other(main)), UIA_TextControlTypeId, "Convert to MP3, 50%");
+    let notice = wait("the notice", || other(main));
+    r.get(notice, UIA_TextControlTypeId, "Convert to MP3, 50%");
+    let bar = r.get(notice, UIA_ProgressBarControlTypeId, "Convert to MP3, 50%");
+    assert_eq!(unsafe { bar.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId).and_then(|p| p.CurrentValue()) }, Ok(50.0));
     with_part(&r, main, UIA_TextControlTypeId, "Running, 50%");
     wait("the song", || song.with_extension("mp3").exists().then_some(()));
 }
