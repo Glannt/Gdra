@@ -4,7 +4,7 @@ Gdra uses semantic versioning while it is 0.x:
 - A patch release (0.0.1) has a few fixes or small features.
 - A minor release (0.1.0) has a large feature or a new or reworked module.
 
-## Unreleased
+## v0.5.0
 
 ### Added
 - Explorer menu: right-click files and choose "Gdra" to convert, compress, edit, zip or extract. It is off until you turn it on. On Windows 11 it is under "Show more options". Windows hides it when more than 100 files are selected.
@@ -52,6 +52,14 @@ Gdra uses semantic versioning while it is 0.x:
 - Uninstalling Gdra could also remove the "Start with Windows" entry of another copy, when the name of its folder began the same.
 - File info in Vietnamese writes "44,1 kHz" and "2 kênh (stereo)".
 - File info did not show the dimensions of WebP, AVIF and SVG images, nor those of an image without a usual extension.
+
+### Known limitations
+- The exe and the installer are not code-signed yet. Windows SmartScreen may say "Windows protected your PC": choose More info, then Run anyway.
+- On Windows 11 the Explorer menu is only under "Show more options" (Shift+F10). The first menu there takes only entries of packaged apps.
+- A folder cannot be moved to another drive. Use Copy to.
+- Audio needs FFmpeg, a download of about 83 MB that Gdra offers. Output is MP3 or WAV.
+- This version was tested on Windows 11 only, not on Windows 10.
+- `cargo audit` gives one warning: `paste` is no longer maintained (RUSTSEC-2024-0436). It is a build-time macro of the AVIF encoder, with no known vulnerability and no newer version.
 
 ## v0.4.1
 

@@ -55,7 +55,7 @@ impl Rig {
         self.area += rects.iter().map(|r| (r.right - r.left) as f64 * (r.bottom - r.top) as f64).sum::<f64>() / (w as f64 * h as f64);
         let new = self.full(text);
         // As WM_PAINT does it: the box around all of them, in bands.
-        if !rects.is_empty() && self.steps % 7 == 0 {
+        if !rects.is_empty() && self.steps.is_multiple_of(7) {
             let b = rects.iter().fold(rects[0], |a, r| RECT { left: a.left.min(r.left), top: a.top.min(r.top), right: a.right.max(r.right), bottom: a.bottom.max(r.bottom) });
             for top in (b.top..b.bottom).step_by(128) {
                 let (bw, bh) = (b.right - b.left, 128.min(b.bottom - top));
@@ -204,7 +204,7 @@ fn again_news() {
         for i in [4, 0, 1] { r.app.images.rows[i].state = images::State::Waiting; r.app.images.rows[i].scan = Some([Verdict::Suspicious, Verdict::Clean][i % 2]); r.step(&text, "row scanned", Event::None); }
         for i in [2, 0, 5, 0] { r.app.images.remove(i); r.step(&text, "row removed", Event::None); }
         r.app.images.refused.known = 3; r.step(&text, "refused", Event::None);
-        r.app.images.preview.shown.as_mut().map(|s| s.original.pixels = gallery::hills(5)); r.app.images.preview.version += 1; r.step(&text, "preview changed", Event::None);
+        if let Some(s) = r.app.images.preview.shown.as_mut() { s.original.pixels = gallery::hills(5); } r.app.images.preview.version += 1; r.step(&text, "preview changed", Event::None);
         r.app.images.preview.error = Some("Not enough memory for this image".into()); r.app.images.preview.shown = None; r.step(&text, "preview failed", Event::None);
         r.app.menu_error = Some("Access is denied. (os error 5)".into()); r.step(&text, "error bar", Event::None);
         while !r.app.images.rows.is_empty() { r.app.images.remove(0); r.step(&text, "row removed", Event::None); }
