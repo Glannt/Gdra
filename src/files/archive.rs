@@ -1,8 +1,8 @@
 //! Zip and unzip.
 use super::transfer::split_name;
 use crate::domain::{context::{FileKind, Item}, output::{self, Temp}, reason::Reason};
-use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, path::{Path, PathBuf}};
-use zip::{ZipReadOptions, read::{Config, ZipFileEntry}, result::ZipError, unstable::read::ZipIterable};
+use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, path::{Path, PathBuf}, sync::Arc};
+use zip::{ZipArchive, ZipReadOptions, read::{Config, ZipArchiveMetadata, ZipFileEntry}, result::{ZipError, ZipResult}, unstable::read::ZipIterable};
 
 /// All items into one .zip next to the first item (Aggregate, ordered as selected).
 pub fn zip(items: &[Item]) -> Result<PathBuf, String> {
@@ -102,15 +102,43 @@ fn place(entry: &ZipFileEntry) -> Result<PathBuf, String> {
         .ok_or_else(|| Reason::UnsafeZip.text(&entry.name().unwrap_or_default()))
 }
 
+/// The list of an archive.
+enum List {
+    Every(ZipIterable<File>),
+    /// By `ZipArchive`, which also finds a list that the end record describes wrongly. Of several entries with the same name it
+    /// knows only the last.
+    Unique(Arc<ZipArchiveMetadata>),
+}
+
+impl List {
+    fn entries(&mut self) -> ZipResult<Box<dyn Iterator<Item = ZipResult<ZipFileEntry<'_>>> + '_>> {
+        #[allow(clippy::map_identity)] // it shortens the lifetime of the entries
+        Ok(match self {
+            Self::Every(zip) => Box::new(zip.files()?.map(|e| e)),
+            Self::Unique(zip) => Box::new((0..zip.len()).map(|i| zip.entry(i))),
+        })
+    }
+
+    /// The outer error: the list cannot be read. The inner one: the archive is refused.
+    fn check(&mut self) -> ZipResult<Result<(), String>> {
+        let len = match self { Self::Every(zip) => zip.len(), Self::Unique(zip) => zip.len() };
+        if len > EXTRACT_MAX_ENTRIES { return Ok(Err(Reason::ZipTooManyEntries.key().into())); }
+        for entry in self.entries()? { if let Err(e) = place(&entry?) { return Ok(Err(e)); } }
+        Ok(match self { Self::Unique(zip) if zip.has_duplicate_names() => Err(Reason::ZipSameName.key().into()), _ => Ok(()) })
+    }
+}
+
 fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     let open = || File::open(archive).map_err(|e| e.to_string());
-    // `ZipArchive` knows only the last of several entries with the same name.
-    let mut zip = ZipIterable::try_new(open()?, Config::default()).map_err(|e| e.to_string())?;
-    if zip.len() > EXTRACT_MAX_ENTRIES { return Err(Reason::ZipTooManyEntries.key().into()); }
+    let checked = |list: ZipResult<List>| list.and_then(|mut l| Ok((l.check()?, l)));
+    let (allowed, mut list) = match checked(ZipIterable::try_new(open()?, Config::default()).map(List::Every)) {
+        Ok(l) => l,
+        Err(e) => checked(ZipArchive::new(open()?).map(|z| List::Unique(z.metadata()))).map_err(|_| e.to_string())?,
+    };
     // All names first: a refused archive has written nothing.
-    for entry in zip.files().map_err(|e| e.to_string())? { place(&entry.map_err(|e| e.to_string())?)?; }
+    allowed?;
     let (mut content, mut written, mut numbers) = (open()?, 0u64, HashMap::new());
-    for entry in zip.files().map_err(|e| e.to_string())? {
+    for entry in list.entries().map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.name().unwrap_or_default().into_owned();
         let rel = place(&entry)?;
@@ -181,7 +209,7 @@ mod tests {
     }
     /// The names in the zip in their order, each with its text.
     fn entries(zip: &Path) -> Vec<(String, String)> {
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+        let mut zip = ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
         (0..zip.len()).map(|i| { let mut e = zip.by_index(i).unwrap(); let mut text = String::new(); e.read_to_string(&mut text).unwrap(); (e.name().unwrap().into_owned(), text) }).filter(|e| !e.0.ends_with('/')).collect()
     }
 
@@ -326,6 +354,45 @@ mod tests {
         let d = crate::common::dir("zip-inside");
         let out = extract(&foreign(d.join("z.zip"), &[("./", ""), ("x/../", ""), ("/", ""), ("./a.txt", "1")])).unwrap();
         assert_eq!((files(&out), std::fs::read_dir(&d).unwrap().count()), (is(&[("a.txt", "1")]), 2));
+    }
+
+    /// Real programs do not write such a zip, but others open it.
+    #[test]
+    fn a_zip_with_a_wrong_end_record_is_extracted_under_the_same_rules() {
+        type Change<'a> = &'a dyn Fn(&mut Vec<u8>);
+        const END: &[u8] = b"PK\x05\x06";
+        let size = |bytes: &mut Vec<u8>, size: u32| { let end = bytes.windows(4).rposition(|b| b == END).unwrap(); bytes[end + 12..end + 16].copy_from_slice(&size.to_le_bytes()); };
+        // A second end record in the comment: 50 files that are not there.
+        let comment = |bytes: &mut Vec<u8>| {
+            let fake = [END, &[0; 4], &[50, 0, 50, 0], &(50 * 46_u32).to_le_bytes(), &[0; 6]].concat();
+            bytes.resize(bytes.len() + 3000, b' '); // room for so long a list
+            let end = bytes.len() - 3000 - 22;
+            bytes[end + 20..end + 22].copy_from_slice(&(3000 + fake.len() as u16).to_le_bytes());
+            bytes.extend(fake);
+        };
+        let wrong: [Change; 3] = [&|b| size(b, 0), &|b| size(b, 50), &comment];
+        for (i, wrong) in wrong.iter().enumerate() {
+            let made = |names: &[(&str, &str)], change: Change| {
+                let d = crate::common::dir(&format!("zip-end-{i}"));
+                let zip = foreign(d.join("z.zip"), names);
+                let mut bytes = std::fs::read(&zip.path).unwrap();
+                change(&mut bytes);
+                wrong(&mut bytes);
+                std::fs::write(&zip.path, bytes).unwrap();
+                assert!(ZipIterable::try_new(File::open(&zip.path).unwrap(), Config::default()).and_then(|mut z| z.files()?.collect::<Result<Vec<_>, _>>()).is_err(), "{i}: the first reader takes it");
+                let out = extract(&zip).map(|out| files(&out));
+                (out, std::fs::read_dir(&d).unwrap().count())
+            };
+            let good = [("s/a.txt", "1"), ("s/A.txt", "2"), ("b.txt", "3")];
+            assert_eq!(made(&good, &|_| {}), (Ok(is(&[("s/a.txt", "1"), ("s/A (1).txt", "2"), ("b.txt", "3")])), 2), "{i}");
+            let refused = |names: &[(&str, &str)], change: Change| { let (out, left) = made(names, change); assert_eq!(left, 1, "{i}: nothing is left"); Reason::parse(&out.unwrap_err()).0 };
+            // This reader knows only the last of them.
+            assert_eq!(refused(&[("a.txt", "1"), ("a.txt", "2"), ("b.txt", "3")], &|_| {}), Reason::ZipSameName, "{i}");
+            for name in ["../a.txt", ".", "x/..", "/c:"] { assert_eq!(refused(&[("a.txt", "1"), (name, "evil"), ("b.txt", "3")], &|_| {}), Reason::UnsafeZip, "{i}: {name}"); }
+            let list = |b: &[u8]| b.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+            assert_eq!(refused(&good, &|b| { let at = list(b); b[at + 16] ^= 1; }), Reason::NotZip, "{i}: wrong CRC");
+            assert_eq!(refused(&good, &|b| for at in list(b)..b.len() - 4 { if b[at..].starts_with(b"PK\x01\x02") { b[at + 20..at + 24].copy_from_slice(&(u32::MAX - 1).to_le_bytes()); } }), Reason::ZipTooLarge, "{i}");
+        }
     }
 
     /// The bytes that are read count, also when the files stay small.
