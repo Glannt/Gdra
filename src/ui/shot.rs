@@ -501,4 +501,34 @@ mod tests {
             assert_eq!(cut, [lang.tr("Audio", "Âm thanh")]);
         }
     }
+
+    /// A window paints only what `handle` gives back, so every pixel that is different must be in there. A picture of a whole
+    /// window does not show such a mistake.
+    #[test]
+    fn whatever_looks_different_is_painted_again() {
+        const SCALE: f32 = 1.25; // edges fall between pixels
+        let text = TextEngine::new().unwrap();
+        let dir = crate::common::dir("shot-again");
+        let mut wrong = Vec::new();
+        for (names, size) in [
+            (&["images", "images-files", "images-run", "images-done", "images-options", "images-none", "images-broken", "images-drag"][..], MAIN),
+            (&["activity", "activity-jobs"], MAIN), (&["scan", "scan-none", "scan-run"], MAIN), (&["menu", "menu-on", "menu-failed", "menu-part"], MAIN),
+            (&["audio", "audio-down", "audio-check", "audio-failed", "audio-own", "audio-busy", "audio-path"], MAIN), (&["general", "files", "wheel", "images-done"], MAIN),
+            (&["notice-runs", "notice-done", "notice-partly", "notice-failed", "notice-undone"], (360.0, 140.0)),
+        ] {
+            for (from, to) in names.windows(2).flat_map(|w| [(w[0], w[1]), (w[1], w[0])]) {
+                let env = Env { text: &text, theme: &theme::DARK, lang: Lang::En, scale: SCALE };
+                let (mut state, pixels) = (UiState::default(), ((size.0 * SCALE) as i32, (size.1 * SCALE) as i32));
+                let ((mut before, _), (mut after, _)) = (scene(from, &dir), scene(to, &dir));
+                for _ in 0..2 { state.handle(env, size, Event::None, &mut before); }
+                let old = image(pixels, SCALE, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut before));
+                let painted = state.handle(env, size, Event::None, &mut after);
+                let new = image(pixels, SCALE, theme::DARK.window, &text, &mut |c| state.draw(env, size, c, &mut after));
+                let missed = old.chunks(4).zip(new.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| (i as i32 % pixels.0, i as i32 / pixels.0))
+                    .filter(|(x, y)| !painted.iter().map(|r| crate::ui::window::dirty(*r, SCALE)).any(|r| *x >= r.left && *x < r.right && *y >= r.top && *y < r.bottom)).collect::<Vec<_>>();
+                if let Some(first) = missed.first() { wrong.push(format!("{from} to {to}: {} pixels, first at {first:?}, last at {:?}", missed.len(), missed.last().unwrap())); }
+            }
+        }
+        assert!(wrong.is_empty(), "{} changes are not painted:\n{}", wrong.len(), wrong.join("\n"));
+    }
 }

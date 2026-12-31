@@ -448,7 +448,7 @@ pub fn virtual_list(ui: &mut Ui, id: Id, r: Rect, name: &str, list: &List, f: &m
                 c.fill(seen, super::canvas::Radius { top: corner(seen.y <= r.y), bottom: corner(seen.bottom() >= r.bottom()) }, t.subtle);
                 if chosen && t.high_contrast { c.fill(row.at_left(2.0, height), 0.0, t.accent); }
             }
-            if let Some(c) = ui.canvas().filter(|_| i > 0) { c.rule(row, t.divider); }
+            if i > 0 { ui.rule(row, t.divider); }
             if item.drag.is_some() { ui.focus(id); }
             if item.drag.is_some() && !chosen { out.select = Some(i); }
             if item.double { out.open = Some(i); }

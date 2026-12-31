@@ -113,6 +113,8 @@ pub struct UiState {
     /// Height the view took; a dialog or notice becomes that high.
     pub(super) height: f32,
     nodes: Vec<Node>,
+    /// Where text and lines without a node are, and a hash of how they look.
+    drawn: Vec<(Rect, u64)>,
     areas: Vec<Area>,
 }
 
@@ -163,6 +165,7 @@ pub struct Ui<'a> {
     state: &'a mut UiState,
     routed: Routed,
     nodes: Vec<Node>,
+    drawn: Vec<(Rect, u64)>,
     areas: Vec<Area>,
     clip: Rect,
     enabled: bool,
@@ -190,6 +193,18 @@ pub fn changed(old: &[Node], new: &[Node]) -> Vec<Rect> {
     missing(old, new, &mut out);
     missing(new, old, &mut out);
     out
+}
+
+/// The same for text that no node carries, such as the icon of a row: adds what `out` does not have yet.
+fn changed_drawn(old: &[(Rect, u64)], new: &[(Rect, u64)], out: &mut Vec<Rect>) {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    for (here, there) in [(old, new), (new, old)] {
+        for t in here.iter().filter(|t| !there.contains(t)) {
+            if !out.iter().any(|o| o.intersect(t.0) == t.0) { out.push(t.0); }
+        }
+    }
 }
 
 /// The node Tab goes to from `from`; past the last one it starts again.
@@ -250,9 +265,9 @@ impl UiState {
             let mut ui = Ui::new(env, size, self, None);
             ui.routed = routed;
             view(&mut ui);
-            let (used, nodes, areas, height) = (ui.used, ui.nodes, ui.areas, ui.area.y);
+            let (used, nodes, drawn, areas, height) = (ui.used, ui.nodes, ui.drawn, ui.areas, ui.area.y);
             self.height = height;
-            let before = std::mem::replace(&mut self.nodes, nodes);
+            let before = (std::mem::replace(&mut self.nodes, nodes), std::mem::replace(&mut self.drawn, drawn));
             old.get_or_insert(before);
             self.areas = areas;
             let hot = self.hot;
@@ -260,7 +275,10 @@ impl UiState {
             if !used && hot == self.hot { break; }
             routed = Routed::default();
         }
-        changed(&old.unwrap_or_default(), &self.nodes)
+        let (nodes, drawn) = old.unwrap_or_default();
+        let mut out = changed(&nodes, &self.nodes);
+        changed_drawn(&drawn, &self.drawn, &mut out);
+        out
     }
 
     /// Draws what the last `handle` found.
@@ -376,7 +394,7 @@ impl<'a> Ui<'a> {
         let area = Rect::new(0.0, 0.0, size.0, size.1);
         let nodes = Vec::with_capacity(if canvas.is_none() { state.nodes.len() } else { 0 });
         Self {
-            text: env.text, theme: env.theme, lang: env.lang, scale: env.scale, area, canvas, state, routed: Routed::default(), nodes, areas: Vec::new(), clip: area,
+            text: env.text, theme: env.theme, lang: env.lang, scale: env.scale, area, canvas, state, routed: Routed::default(), nodes, drawn: Vec::new(), areas: Vec::new(), clip: area,
             enabled: true, group: None, scroll: None, card_top: 0.0, used: false,
         }
     }
@@ -486,9 +504,19 @@ impl<'a> Ui<'a> {
         self.tag(color);
     }
 
-    /// Text without a node: the widget's node carries it already.
+    /// Something without a node is visible here and looks so.
+    fn note(&mut self, r: Rect, look: impl Hash) {
+        let shown = r.intersect(self.clip);
+        if shown.is_empty() { return; }
+        let mut h = DefaultHasher::new();
+        look.hash(&mut h);
+        self.drawn.push((shown, h.finish()));
+    }
+
+    /// Text without a node of its own. A change of it is painted again, whatever the nodes around it say.
     pub fn draw_text(&mut self, s: &str, style: Style, r: Rect, align: Align, overflow: Overflow, c: Color) {
-        if let Some(canvas) = &mut self.canvas { canvas.text(s, style, r, align, overflow, c); }
+        if let Some(canvas) = &mut self.canvas { return canvas.text(s, style, r, align, overflow, c); }
+        self.note(r, (s, style as u8, c));
     }
 
     // ---- layout
@@ -560,7 +588,13 @@ impl<'a> Ui<'a> {
     /// Line above a row of a card, except above the first one.
     pub fn divider(&mut self, row: Rect) {
         let color = self.theme.divider;
-        if let Some(c) = self.canvas.as_mut().filter(|_| row.y > self.card_top) { c.rule(row, color); }
+        if row.y > self.card_top { self.rule(row, color); }
+    }
+
+    /// A line along the top of `r`.
+    pub fn rule(&mut self, r: Rect, color: Color) {
+        if let Some(c) = &mut self.canvas { return c.rule(r, color); }
+        self.note(Rect { y: r.y - 0.5, h: 2.0, ..r }, color); // where whole pixels are
     }
 
     /// The part of `f` that fits in `r`, with a scroll bar when there is more.

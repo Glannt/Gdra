@@ -78,7 +78,7 @@ fn nav_entry(ui: &mut Ui, app: &mut App, i: usize, p: &Page, selected: bool, nar
         ui.space(4.0);
         let line = ui.row(1.0).inset(4.0, 0.0);
         let color = ui.theme.divider;
-        if let Some(c) = ui.canvas() { c.rule(line, color); }
+        ui.rule(line, color);
         ui.space(8.0);
     }
     let r = ui.row(36.0);

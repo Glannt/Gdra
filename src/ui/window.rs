@@ -397,7 +397,7 @@ impl Host {
         let (cw, ch) = client(hwnd);
         for r in state.handle(env, (cw as f32 / *scale, ch as f32 / *scale), e, &mut |ui| view.ui(ui, app)) {
             // SAFETY: only marks a part of the window; the message to paint it comes later.
-            unsafe { let _ = InvalidateRect(Some(hwnd), Some(&pixels(r, *scale)), false); }
+            unsafe { let _ = InvalidateRect(Some(hwnd), Some(&dirty(r, *scale)), false); }
         }
         let new_tip = w.state.tip.as_ref().map(|t| t.0);
         let tip = (new_tip != w.tipped).then(|| w.state.tip.take().map(|t| (t.1, t.2)));
@@ -417,6 +417,12 @@ impl Host {
         let back = match (kind, *mica) { (Kind::Notice { .. }, m) => look.theme.popup.fade(if m { 0.85 } else { 1.0 }), (_, true) => Color::CLEAR, _ => look.theme.window };
         canvas::paint(dc, dirty, *scale, back, text, &mut |c| state.draw(env, size, c, &mut |ui| view.ui(ui, app)));
     }
+}
+
+/// What to paint again when something in `r` changed: a letter can reach a pixel out of its box.
+pub fn dirty(r: Rect, scale: f32) -> RECT {
+    let r = pixels(r, scale);
+    RECT { left: r.left - 1, right: r.right + 1, ..r }
 }
 
 /// All pixels that `r` touches.
