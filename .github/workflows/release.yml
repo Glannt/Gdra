@@ -51,7 +51,7 @@ jobs:
         run: choco install ffmpeg -y --no-progress
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       - name: Build
         run: cargo build --release --locked

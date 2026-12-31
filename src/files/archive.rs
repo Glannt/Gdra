@@ -193,10 +193,13 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the name is that of a folder, some versions of Windows say "Access is denied".
+fn taken(e: &io::Error, path: &Path) -> bool { e.kind() == ErrorKind::AlreadyExists || e.kind() == ErrorKind::PermissionDenied && path.is_dir() }
+
 /// A new file in `dir`, never beside it. To Windows "a.png" and "A.PNG" are one name, and some zips have the same name twice: the
 /// later file gets the next free number. `numbers` has the last one of each name, so 100,000 files of one name do not all start at 1.
 fn create(dir: &Path, name: &str, numbers: &mut HashMap<String, u32>) -> io::Result<File> {
-    let new = |name: &str| { let p = dir.join(name); File::create_new(&p).map_err(|e| output::explain(e, &p)) };
+    let new = |name: &str| { let p = dir.join(name); File::create_new(&p).map_err(|e| if taken(&e, &p) { ErrorKind::AlreadyExists.into() } else { output::explain(e, &p) }) };
     let taken = |f: &io::Result<File>| f.as_ref().is_err_and(|e| e.kind() == ErrorKind::AlreadyExists);
     let mut file = new(name);
     if !taken(&file) { return file; }
@@ -313,6 +316,17 @@ mod tests {
             let made = zip(&FileContext::new(chosen.map(|n| d.join(n))).items).unwrap();
             let out = files(&extract(&FileContext::new([made]).items[0]).unwrap());
             assert_eq!(out.into_values().collect::<Vec<_>>(), ["file", "folder"], "{chosen:?}");
+        }
+    }
+
+    /// Windows Server 2025 answers so; the Windows of a newer PC says that the name exists.
+    #[test]
+    fn a_folder_that_denies_access_has_taken_the_name() {
+        let d = crate::common::dir("zip-denied");
+        std::fs::write(d.join("file"), "").unwrap();
+        for (kind, path, is) in [(ErrorKind::PermissionDenied, d.join("."), true), (ErrorKind::PermissionDenied, d.join("file"), false),
+            (ErrorKind::PermissionDenied, d.join("new"), false), (ErrorKind::AlreadyExists, d.join("file"), true)] {
+            assert_eq!(taken(&kind.into(), &path), is, "{kind}, {}", path.display());
         }
     }
 
