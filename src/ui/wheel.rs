@@ -135,14 +135,21 @@ impl Wheel {
     pub fn new(config: Config, mode: Mode, drag: bool, files: Option<FileContext>, now: Instant) -> Self {
         let mut w = Self { drag, mode, files, config, ring: Vec::new(), group: None, hover: Hit::Outside, hovered: now, released: None, opened: now,
             switched: now.checked_sub(SWITCHING).unwrap_or(now), switch: Switch::Turn };
+        if !w.has(mode) { w.mode = w.next(); }
         w.fill();
         w
     }
 
     /// Before the files are known everything is offered; the drop is checked again.
+    fn offered(&self, mode: Mode) -> impl Iterator<Item = Descriptor> { self.config.ops.iter().filter(move |d| d.mode == mode && self.files.as_ref().is_none_or(|f| registry::can_apply(d, f).is_ok())).copied() }
+    fn has(&self, mode: Mode) -> bool { self.offered(mode).next().is_some() }
+    /// The rings that have something for these files.
+    pub fn modes(&self) -> Vec<Mode> { [Mode::Convert, Mode::Tools, Mode::Actions].into_iter().filter(|m| self.has(*m)).collect() }
+    /// The ring after this one, without those that would be empty; this one when there is no other.
+    fn next(&self) -> Mode { [self.mode.next(), self.mode.next().next()].into_iter().find(|m| self.has(*m)).unwrap_or(self.mode) }
+
     fn fill(&mut self) {
-        let fits = |d: &Descriptor| d.mode == self.mode && self.files.as_ref().is_none_or(|f| registry::can_apply(d, f).is_ok());
-        self.ring = fold(self.config.ops.iter().filter(|d| fits(d)).copied());
+        self.ring = fold(self.offered(self.mode));
         let inside = self.ring.iter().find_map(|e| match e { Entry::Group(g, v) if Some(*g) == self.group => Some(v.clone()), _ => None });
         match inside { Some(v) => self.ring = v.into_iter().map(Entry::Leaf).collect(), None => self.group = None }
     }
@@ -152,8 +159,12 @@ impl Wheel {
         self.fill();
     }
 
-    pub fn cycle(&mut self, now: Instant) { self.show(self.mode.next(), None, Switch::Turn, now); }
-    pub fn set_files(&mut self, files: FileContext) { self.files = Some(files); self.fill(); }
+    pub fn cycle(&mut self, now: Instant) { self.turn(self.next(), now); }
+    fn turn(&mut self, to: Mode, now: Instant) { if to != self.mode || self.group.is_some() { self.show(to, None, Switch::Turn, now); } }
+    pub fn set_files(&mut self, files: FileContext, now: Instant) {
+        self.files = Some(files);
+        if self.has(self.mode) { self.fill(); } else { self.show(self.next(), None, Switch::Turn, now); }
+    }
 
     /// `at`: from the middle of the wheel; `None` when the pointer left it. True when it looks different now.
     pub fn point(&mut self, at: Option<Pt>, now: Instant) -> bool {
@@ -222,7 +233,7 @@ impl Wheel {
         let line = match (&self.files, self.group.is_some()) {
             (_, true) if self.drag => lang.tr("Hold to go back", "Giữ để quay lại").into(),
             (_, true) => lang.tr("Click to go back", "Bấm để quay lại").into(),
-            (None, _) => format!("{}: {}", self.config.key, lang.pick(self.mode.next().label())),
+            (None, _) => format!("{}: {}", self.config.key, lang.pick(self.next().label())),
             (Some(f), _) => match f.items.len() {
                 0 => lang.tr("No files", "Chưa có tệp").into(),
                 1 => lang.tr("1 file", "1 tệp").into(),
@@ -285,13 +296,34 @@ mod tests {
     #[test]
     fn only_what_fits_all_files_is_offered() {
         let (mut w, now) = wheel(true, None);
-        w.set_files(files(&["a.png", "b.png"]));
-        assert_eq!(labels(&w), ["JPG", "WebP", "AVIF", "More"]);
-        w.set_files(files(&["a.png", "b.txt"]));
-        assert_eq!((labels(&w), w.empty(Lang::En)), (vec![], "No action fits all these files"));
-        w.cycle(now + ms(1)); w.cycle(now + ms(2));
-        assert_eq!(labels(&w), ["Copy as text", "Copy to…", "Move to…", "Compress to ZIP"]);
-        assert_eq!(wheel(false, Some(files(&[]))).0.empty(Lang::En), "Select or copy files in Explorer first");
+        w.set_files(files(&["a.png", "b.png"]), now);
+        assert_eq!((labels(&w), w.modes()), (vec!["JPG", "WebP", "AVIF", "More"], vec![Mode::Convert, Mode::Tools, Mode::Actions]));
+        let (w, _) = wheel(false, Some(files(&[])));
+        assert_eq!((labels(&w), w.empty(Lang::En), w.modes()), (vec![], "Select or copy files in Explorer first", vec![]));
+    }
+
+    /// Nobody should turn past rings that have nothing for these files.
+    #[test]
+    fn rings_without_an_action_for_the_files_are_skipped() {
+        let actions = ["Copy as text", "Copy to…", "Move to…", "Compress to ZIP"];
+        let (mut w, now) = wheel(true, None);
+        w.set_files(files(&["a.png", "b.txt"]), now + ms(500));
+        assert_eq!((labels(&w), w.mode, w.modes()), (actions.to_vec(), Mode::Actions, vec![Mode::Actions]));
+        assert_eq!(w.sleep(now + ms(501)), Some(ms(16)), "the ring turns into its place");
+        w.cycle(now + ms(5000));
+        assert_eq!((w.mode, w.sleep(now + ms(5001))), (Mode::Actions, None), "there is no other ring");
+        assert_eq!(wheel(false, Some(files(&["b.txt"]))).0.mode, Mode::Actions, "also when the files are known from the start");
+
+        // The user hid all tools.
+        let (mut w, now) = wheel(true, None);
+        w.config.ops.retain(|d| d.mode != Mode::Tools);
+        assert_eq!(w.hub(Lang::En).1, "Shift: Actions");
+        w.cycle(now);
+        assert_eq!(w.mode, Mode::Actions);
+        w.set_files(files(&["a.png"]), now);
+        assert_eq!(w.mode, Mode::Actions, "a ring that the user chose stays while it has something");
+        w.cycle(now);
+        assert_eq!(w.mode, Mode::Convert);
     }
 
     #[test]
@@ -356,10 +388,10 @@ mod tests {
         let (mut w, now) = wheel(true, None);
         assert_eq!((w.hub(Lang::En), w.hub(Lang::Vi)), (("Convert", "Shift: Tools".into()), ("Chuyển đổi", "Shift: Công cụ".into())));
         for (names, en, vi) in [(&["a.png"][..], "1 file", "1 tệp"), (&["a.png", "b.png"], "2 files", "2 tệp"), (&[], "No files", "Chưa có tệp")] {
-            w.set_files(files(names));
+            w.set_files(files(names), now);
             assert_eq!((line(&w, Lang::En), line(&w, Lang::Vi)), (en.into(), vi.into()));
         }
-        w.set_files(files(&["a.png"]));
+        w.set_files(files(&["a.png"]), now);
         let more = index(&w, "More");
         on(&mut w, Some(more), now);
         w.enter(now);

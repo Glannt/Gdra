@@ -70,7 +70,7 @@ pub fn close() {
 pub fn cycle() { change(|w, now| { w.cycle(now); Outcome::Stay }); }
 pub fn drag_ended() { change(|w, now| { w.drag_ended(now); Outcome::Stay }); }
 /// What the dragged files are.
-pub fn set_files(files: FileContext) { change(|w, _| { w.set_files(files); Outcome::Stay }); }
+pub fn set_files(files: FileContext) { change(|w, now| { w.set_files(files, now); Outcome::Stay }); }
 
 /// Top left corner and scale for a wheel around `at`.
 fn place(at: (i32, i32), monitors: &[Monitor]) -> ((i32, i32), f32) {

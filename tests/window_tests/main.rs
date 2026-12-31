@@ -830,7 +830,7 @@ fn closing_file_info_ends_the_probe() {
     let g = Gdra::start("probe", "wheel_season=0\nwheel_order=action.info\n", &["--minimized", "--pick", song.to_str().unwrap()]);
     post(g.hidden(), WM_INPUT, SHORTCUT, 0);
     let w = wheel();
-    for _ in 0..2 { post(g.hidden(), WM_INPUT, NEXT_RING, 0); }
+    post(g.hidden(), WM_INPUT, NEXT_RING, 0); // Tools has nothing for audio, so Actions is next
     unsafe { SendMessageW(g.hidden(), WM_NULL, None, None); }
     std::thread::sleep(Duration::from_millis(400)); // the ring turns
     click(w, 200, 80);

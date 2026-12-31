@@ -1,7 +1,6 @@
 //! Draws the wheel, 400 DIPs square, from its state and the time. Order: particles, disc, items, what sits on the rim,
 //! hub, and all texts last, so no decoration ever covers one.
 use super::{canvas::{Canvas, Color, Pt, Rect}, i18n::Lang, text::{Align, Overflow, Style}, theme::Theme, wheel::{GROW, HUB, Hit, RIM, Switch, Wheel}};
-use crate::domain::registry::Mode;
 use std::{f32::consts::{PI, TAU}, time::Instant};
 use tiny_skia::PathBuilder;
 
@@ -63,7 +62,9 @@ fn ink(theme: &Theme, hot: bool) -> Color { if hot { theme.on_accent } else { th
 
 fn hub(c: &mut Canvas, w: &Wheel, theme: &Theme, lang: Lang) {
     let (title, line) = w.hub(lang);
-    let dots = w.group.is_none();
+    // One for each ring that the key turns to.
+    let modes = w.modes();
+    let dots = w.group.is_none() && modes.len() > 1;
     let box_of = |y: f32, h: f32| Rect::new(MIDDLE.x - 54.0, y, 108.0, h);
     let high = |s: &str, style, c: &Canvas| c.measure(s, style, 108.0).1;
     let (first, second) = (high(title, Style::Strong, c), high(&line, Style::Caption, c));
@@ -71,8 +72,8 @@ fn hub(c: &mut Canvas, w: &Wheel, theme: &Theme, lang: Lang) {
     c.text(title, Style::Strong, box_of(top, first), Align::Center, Overflow::Wrap, theme.text);
     c.text(&line, Style::Caption, box_of(top + first, second), Align::Center, Overflow::Wrap, theme.text2);
     if !dots { return; }
-    let (mut x, y) = (MIDDLE.x - 20.0, top + first + second + 8.0);
-    for mode in [Mode::Convert, Mode::Tools, Mode::Actions] {
+    let (mut x, y) = (MIDDLE.x - (18.0 + 11.0 * (modes.len() - 1) as f32) / 2.0, top + first + second + 8.0);
+    for mode in modes {
         let (wide, color) = if mode == w.mode { (18.0, theme.accent) } else { (6.0, theme.strong) };
         c.fill(Rect::new(x, y, wide, 6.0), 3.0, color);
         x += wide + 5.0;
