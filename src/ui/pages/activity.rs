@@ -1,6 +1,6 @@
 //! Activity: jobs that wait, run or are done, and what can still be done about them.
 use crate::{app::{self, Act, App, Command, history::{Entry, Summary}, jobs::{Job, Status, Taken}}, domain::{reason::Reason, registry::{self, Op}},
-    ui::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, notice::{INFO, RUNS, SHOW, WAITS, count, job_title, name, op_title, part, reason, waits}, text::{Align, Overflow, Style}, widgets::*}, ipc::Work, win::{keys, system::{self, Local}}};
+    ui::{canvas::{Color, Rect}, core::{Id, Role, Ui}, i18n::Lang, notice::{INFO, RUNS, SHOW, WAITS, count, job_title, name, op_title, part, reason, waits}, text::{Align, Overflow, Style}, widgets::*}, win::{keys, system::{self, Local}}};
 use std::{borrow::Cow, time::{Duration, UNIX_EPOCH}};
 
 const ID: Id = Id::new("activity");
@@ -31,7 +31,7 @@ impl<'a> Shown<'a> {
         Self { id, op: &e.op, status: e.status, total: e.total, finished: Some(e.finished), summary: Cow::Borrowed(&e.summary), job, entry: Some(e) }
     }
 
-    fn taken(&self) -> Taken { self.job.map_or(Taken::No, |j| j.undone) }
+    fn taken(&self) -> Taken { self.job.map(|j| j.undone).or(self.entry.map(|e| e.taken)).unwrap_or(Taken::No) }
 
     fn title(&self, l: Lang) -> String {
         if let Some(j) = self.job { return job_title(&j.work, l); }
@@ -53,7 +53,7 @@ impl<'a> Shown<'a> {
 
     /// State, count and time.
     fn line(&self, time: Option<&Local>, l: Lang) -> String {
-        let moved = matches!(self.job.map(|j| &j.work), Some(Work::Op { op: Op::MoveTo, .. }));
+        let moved = self.op == registry::id_of(Op::MoveTo);
         let of = |state: &str, done| format!("{state}, {}", part(done, self.total, l));
         let state = match (self.taken(), self.status) {
             (Taken::Running, _) => l.tr("Undoing", "Đang hoàn tác").into(),
@@ -243,7 +243,7 @@ fn row(ui: &mut Ui, s: &Shown, time: Option<&Local>, open: Option<&[String]>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::jobs::ItemResult, domain::{conversion::OutputFormat, undo::Undo}};
+    use crate::{app::jobs::ItemResult, domain::{conversion::OutputFormat, undo::Undo}, ipc::Work};
     use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
     fn job(id: u64, op: Op, status: Status, total: usize, results: &[Result<&str, &str>]) -> Job {
@@ -282,6 +282,19 @@ mod tests {
         assert_eq!(show(&j), Some(Act::Reveal("b".into())));
         j.first_left = None;
         assert_eq!(show(&j), None, "the user deleted the second");
+    }
+
+    #[test]
+    fn a_job_of_an_earlier_run_says_that_it_was_undone() {
+        let dir = crate::common::dir("activity-undone");
+        let mut h = crate::app::history::History::open(dir.join("jobs.tsv"), 30, 0);
+        let items = ["a", "b"].map(|n| ItemResult { input: n.into(), output: Ok(format!("{n}.new").into()) });
+        for (id, op, taken, left) in [(1, WEBP, Taken::All, None), (2, Op::MoveTo, Taken::All, None), (3, WEBP, Taken::NotAll, Some(1))] {
+            h.append(id, id, registry::id_of(op), Status::Succeeded, 2, &items).unwrap();
+            h.undone(id, taken, left).unwrap();
+        }
+        let shown = |e| { let s = Shown::past(e, None); (s.line(None, Lang::En), s.buttons(Lang::En).into_iter().map(|b| b.1).collect::<Vec<_>>()) };
+        assert_eq!(h.entries().iter().map(shown).collect::<Vec<_>>(), [("Partly undone".into(), vec![Act::Reveal("b.new".into())]), ("Undone, files are back".into(), vec![]), ("Undone, result moved to the Recycle Bin".into(), vec![])]);
     }
 
     #[test]

@@ -1,8 +1,10 @@
 //! Finished jobs in `jobs.tsv`, one line each, in the format of v0.4.0:
 //! `finished (unix seconds) \t operation id \t status \t total \t items`, where the items are `input \x1f output` or
 //! `input \x1f !error`, joined by `\x1e`. Windows paths cannot contain these characters.
+//! After an undo one more part follows the items: `undone`, or `undone partly` with the number of the first result that is
+//! left, counted from 0, if there is one. It has no `\x1f`, so v0.4 passes over it and keeps the line.
 //! Only the newest jobs are kept in memory, without their items: a job of 10,000 files is read when it is opened.
-use super::{jobs::{ItemResult, Status}, store::write_atomic};
+use super::{jobs::{ItemResult, Status, Taken}, store::write_atomic};
 use std::{collections::HashMap, fs::{File, OpenOptions}, io::{self, Read, Seek, SeekFrom, Write}, path::PathBuf};
 
 /// Jobs listed; older ones stay in the file until they are too old.
@@ -15,6 +17,8 @@ pub struct Entry {
     pub op: String,
     pub status: Status,
     pub total: usize,
+    /// Whether an undo took the results back. The first result in `summary` is then one that is left.
+    pub taken: Taken,
     pub summary: Summary,
     /// Set for a job of this run: `Jobs::list` may still have it.
     pub job: Option<u64>,
@@ -90,6 +94,24 @@ impl History {
         Ok(())
     }
 
+    /// An undo took back results of this job. `first_left`: the number of the first one that is still there.
+    pub fn undone(&mut self, job: u64, taken: Taken, first_left: Option<usize>) -> io::Result<()> {
+        let Some(e) = self.newest_first.iter_mut().find(|e| e.job == Some(job)) else { return Ok(()) };
+        let bytes = std::fs::read(&self.file)?;
+        let start = e.items.0;
+        let same = |(at, line): &(u64, &[u8])| *at < start && start < at + line.len() as u64 && parse(line, *at).is_some_and(|l| (l.finished, &l.op, l.items) == (e.finished, &e.op, e.items));
+        let (at, line) = lines(&bytes).find(same).ok_or(io::ErrorKind::InvalidData)?;
+        let kept = line.strip_suffix(b"\n").unwrap_or(line);
+        let kept = match read_mark(kept) { Some(_) => &kept[..kept.iter().rposition(|b| *b == b'\x1e').unwrap_or(kept.len())], None => kept };
+        let mark = match (taken, first_left) { (Taken::All, _) => "undone".into(), (_, Some(n)) => format!("undone partly {n}"), _ => "undone partly".into() };
+        let new = [kept, b"\x1e", mark.as_bytes(), b"\n"].concat();
+        let end = at as usize + line.len();
+        write_atomic(&self.file, &[&bytes[..at as usize], &new, &bytes[end..]].concat())?;
+        if let Some(l) = parse(&new, at) { *e = Entry { job: e.job, ..l }; }
+        for e in self.newest_first.iter_mut().filter(|e| e.items.0 >= end as u64) { e.items.0 = e.items.0 + new.len() as u64 - line.len() as u64; }
+        Ok(())
+    }
+
     pub fn items(&self, e: &Entry) -> io::Result<Vec<ItemResult>> {
         let (at, len) = e.items;
         let mut bytes = Vec::new();
@@ -120,6 +142,13 @@ fn read_items(bytes: &[u8]) -> impl Iterator<Item = ItemResult> {
     })
 }
 
+/// What an undo left behind the items of a line, and the number of the first result that is still there.
+fn read_mark(line: &[u8]) -> Option<(Taken, Option<usize>)> {
+    let mark = std::str::from_utf8(line.rsplit(|b| *b == b'\x1e').next()?).ok()?;
+    if mark == "undone" { return Some((Taken::All, None)); }
+    mark.strip_prefix("undone partly").map(|n| (Taken::NotAll, n.trim().parse().ok()))
+}
+
 /// The job on `line`, which starts at byte `at` of the file.
 fn parse(line: &[u8], at: u64) -> Option<Entry> {
     let line = line.strip_suffix(b"\n")?;
@@ -127,7 +156,8 @@ fn parse(line: &[u8], at: u64) -> Option<Entry> {
     let [finished, op, status, total, items] = f[..] else { return None };
     let text = |b| std::str::from_utf8(b).ok();
     let status = match status { b"Succeeded" => Status::Succeeded, b"Partial" => Status::Partial, b"Failed" => Status::Failed, _ => Status::Cancelled };
-    Some(Entry { finished: text(finished)?.parse().ok()?, op: text(op)?.to_string(), status, total: text(total)?.parse().ok()?,
-        summary: Summary::of(read_items(items)), job: None,
+    let (mut summary, mut taken) = (Summary::of(read_items(items)), Taken::No);
+    if let Some((t, left)) = read_mark(items) { (taken, summary.first) = (t, left.and_then(|n| read_items(items).nth(n)?.output.ok())); }
+    Some(Entry { finished: text(finished)?.parse().ok()?, op: text(op)?.to_string(), status, total: text(total)?.parse().ok()?, taken, summary, job: None,
         items: (at + (line.len() - items.len()) as u64, items.len() as u64) })
 }

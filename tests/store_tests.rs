@@ -1,6 +1,6 @@
 //! Settings and history on disk: upgrade from v0.4.1, and nothing lost when a file is damaged, newer, read-only or was
 //! being written when the PC stopped.
-use image_converter::{app::{history::History, jobs::{ItemResult, Status}, store::{write_atomic, Notice, Store}}, domain::{conversion::Compression, preset, settings::Window}};
+use image_converter::{app::{history::History, jobs::{ItemResult, Status, Taken}, store::{write_atomic, Notice, Store}}, domain::{conversion::Compression, preset, settings::Window}};
 use std::path::{Path, PathBuf};
 
 mod common;
@@ -201,6 +201,50 @@ fn history_is_the_same_file_as_in_v041() {
     assert_eq!(items, [result("C:\\Pictures\\Ảnh 1.png", Ok("C:\\Pictures\\Ảnh 1-demo.png"))]);
     h.append(1, written, &e.op, e.status, e.total, &items).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text.repeat(2));
+}
+
+/// What v0.4.1 makes of the file: the lines it keeps when it writes it again, and the items of each. As in its `load_history`.
+fn read_by_v041(text: &str) -> (String, Vec<Vec<ItemResult>>) {
+    let (mut kept, mut list) = (String::new(), Vec::new());
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [secs, id, _, _, items] = f[..] else { continue };
+        if secs.parse::<u64>().is_err() || !image_converter::domain::registry::all().any(|d| d.id == id) { continue; }
+        list.push(items.split('\x1e').filter(|s| !s.is_empty()).filter_map(|s| {
+            let (input, out) = s.split_once('\x1f')?;
+            Some(ItemResult { input: input.into(), output: match out.strip_prefix('!') { Some(e) => Err(e.to_string()), None => Ok(out.into()) } })
+        }).collect());
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    (kept, list)
+}
+
+#[test]
+fn an_undo_is_in_the_history_and_v041_reads_it_as_before() {
+    let d = dir("history-undo");
+    let file = d.join("jobs.tsv");
+    std::fs::write(&file, JOBS.replace("\r\n", "\n")).unwrap();
+    let mut h = History::open(file.clone(), 30, 0);
+    let items = [result("C:\\a.jpg", Ok("C:\\a.png")), result("C:\\b.jpg", Err("Blocked: odd")), result("C:\\c.jpg", Ok("C:\\c.png"))];
+    for id in 1..=4 { h.append(id, NOW + id, "convert.image.png", Status::Partial, 3, &items).unwrap(); }
+    let before = read_by_v041(&std::fs::read_to_string(&file).unwrap());
+    h.undone(2, Taken::NotAll, None).unwrap();
+    h.undone(1, Taken::All, None).unwrap();
+    h.undone(2, Taken::NotAll, Some(2)).unwrap(); // another try
+    h.undone(3, Taken::NotAll, None).unwrap();
+    h.undone(99, Taken::All, None).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    for h in [&h, &History::open(file.clone(), 30, 0)] {
+        assert_eq!(h.entries().iter().map(|e| (e.taken, e.summary.first.clone(), e.summary.done, e.summary.failed)).collect::<Vec<_>>(), [
+            (Taken::No, Some("C:\\a.png".into()), 2, 1), (Taken::NotAll, None, 2, 1), (Taken::NotAll, Some("C:\\c.png".into()), 2, 1), (Taken::All, None, 2, 1), (Taken::No, Some("C:\\Pictures\\Ảnh 1-demo.png".into()), 1, 0)]);
+        for e in &h.entries()[..4] { assert_eq!(h.items(e).unwrap(), items); }
+    }
+    assert_eq!(read_by_v041(&text), (text.clone(), before.1), "no line lost, no item read in another way");
+    // Another program changed the file: nothing is written into the middle of a line.
+    std::fs::write(&file, &text[10..]).unwrap();
+    assert!(h.undone(4, Taken::All, None).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text[10..]);
 }
 
 #[test]

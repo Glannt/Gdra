@@ -82,7 +82,7 @@ enum Event { Tell(News), Started(PathBuf), Made(PathBuf), Item(ItemResult, Optio
 
 /// An undo that runs. `left`: results without an answer yet. `gone`: those that are not there any more.
 /// `again`: another try may help. `before`: the state of the job.
-struct Undoing { handle: Handle, result: Undone, left: Vec<Option<PathBuf>>, gone: Vec<bool>, again: bool, before: Taken, /** The folders to remove. */ made: HashSet<PathBuf> }
+struct Undoing { /** `None` when Gdra ends. */ handle: Option<Handle>, result: Undone, left: Vec<Option<PathBuf>>, gone: Vec<bool>, again: bool, before: Taken, /** The folders to remove. */ made: HashSet<PathBuf> }
 
 /// The folders of these results and those above them.
 fn above<'a>(results: impl IntoIterator<Item = &'a Undo>) -> HashSet<&'a Path> {
@@ -213,16 +213,21 @@ impl Jobs {
 
     /// Ends everything, for the exit of the program: waits until the worker is gone and its temp files are deleted.
     pub fn stop(&mut self) {
-        for u in self.undoing.drain(..) { u.handle.stop(); }
+        for h in self.undoing.iter_mut().filter_map(|u| u.handle.take()) { h.stop(); }
         for (id, _) in std::mem::take(&mut self.waiting) { if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.cancelled = true; } self.finish(id); }
-        if let Some((id, handle)) = self.running.take() {
+        let running = self.running.take().map(|(id, handle)| {
             if let Some(j) = self.list.iter_mut().find(|j| j.id == id) { j.cancelled = true; }
             handle.stop();
-            for event in self.rx.try_iter() {
-                if let (Event::Item(result, undo), Some(j)) = (event, self.list.iter_mut().find(|j| j.id == id)) { j.items.push(result); j.undo.extend(undo); }
+            id
+        });
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Item(result, undo) => if let Some(j) = self.list.iter_mut().find(|j| Some(j.id) == running) { j.items.push(result); j.undo.extend(undo); },
+                Event::Undo(id, answer) => { self.undo_answer(id, answer); }
+                _ => {}
             }
-            self.finish(id);
         }
+        if let Some(id) = running { self.finish(id); }
     }
 
     /// The failed files of a finished job and what was to be done with them, for a new job. Cancelled files did not fail.
@@ -246,7 +251,7 @@ impl Jobs {
         let list = job.undo.iter().cloned().map(ToWorker::Undo).chain(made.iter().cloned().map(ToWorker::Made)).collect();
         let Ok(handle) = host::ask(self.exe.clone(), Task::Undo, list, move |m| tell(Some(m)), move |_| end(None)) else { return false };
         let left = job.undo.iter().map(|u| Some(u.output().into())).collect();
-        self.undoing.push(Undoing { handle, result: Undone { job: id, count: 0, kept: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone, made });
+        self.undoing.push(Undoing { handle: Some(handle), result: Undone { job: id, count: 0, kept: 0, refused: None }, left, gone: vec![false; job.undo.len()], again: false, before: job.undone, made });
         if let Some(job) = self.list.iter_mut().find(|j| j.id == id) { job.undone = Taken::Running; }
         true
     }
@@ -277,6 +282,10 @@ impl Jobs {
                     }
                     j.first_left = j.items.iter().filter_map(|i| i.output.as_ref().ok()).find(|o| !j.gone.contains(*o)).cloned();
                     j.undone = if u.result.refused.is_none() { Taken::All } else if u.result.count > 0 { Taken::NotAll } else { u.before };
+                    if j.undone != Taken::No {
+                        let first = j.first_left.as_ref().and_then(|p| j.items.iter().position(|i| i.output.as_ref() == Ok(p)));
+                        self.not_saved |= self.history.undone(id, j.undone, first).is_err();
+                    }
                 }
                 self.forget_folders(u.made);
                 return Some(u.result);

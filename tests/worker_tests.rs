@@ -528,6 +528,28 @@ fn after_an_undo_the_first_result_is_one_that_is_still_there() {
     assert!(!job.undo_open(Duration::MAX), "nothing more can be taken back");
 }
 
+/// The next Gdra only has the history.
+#[test]
+fn an_undone_job_is_undone_after_a_restart() {
+    let d = dir("undo-restart");
+    let inputs = pictures(&d, &["a.png", "b.png"]);
+    let mut j = jobs(&d);
+    let read = || { let e = History::open(d.root.join("jobs.tsv"), 30, 0).entries()[0].clone(); (e.taken, e.summary.first) };
+    let id = run(&mut j, op(Op::Grayscale), &inputs);
+    std::fs::write(d.join("a-new.png"), b"edited").unwrap();
+    undo(&mut j, id);
+    assert_eq!(read(), (Taken::NotAll, Some(d.join("a-new.png"))));
+    let id = run(&mut j, op(Op::Rotate(90)), &inputs);
+    undo(&mut j, id);
+    assert_eq!(read(), (Taken::All, None));
+    // Gdra is ended while the undo runs.
+    let id = run(&mut j, op(Op::Grayscale), &inputs[1..]);
+    let made = result(wait(&mut j, id), &inputs[1]).clone().unwrap();
+    assert!(j.undo(id));
+    j.stop();
+    assert_eq!(read().0 == Taken::All, !made.exists());
+}
+
 /// The folder of the results goes with the last of them, whichever job made it.
 #[test]
 fn undone_in_any_order_the_jobs_leave_no_folder_that_gdra_made() {

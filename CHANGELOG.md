@@ -46,6 +46,7 @@ Gdra uses semantic versioning while it is 0.x:
 - The wheel also opens when its key is pressed after the mouse button but just before the drag begins.
 - After an undo the Images page still said that the images were done. They can now be converted again, and the empty folders that Gdra had made for the results are removed.
 - After an undo of some results, "Show" in Activity could lead to a file that was no longer there. It now shows the first one that is left.
+- After a restart a job that was undone still says so in Activity. Before, it was listed as done, with "Show" for a file that was gone.
 - A long file name in a notice pushed the reason out of it. The name is now shortened in the middle.
 - File info did not show the dimensions of WebP, AVIF and SVG images, nor those of an image without a usual extension.
 
