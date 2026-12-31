@@ -115,7 +115,7 @@ impl View for Quarantined {
     fn ui(&mut self, ui: &mut Ui, app: &mut App) {
         let l = ui.lang;
         let entries: Vec<Entry> = app.scan.news().into_iter().cloned().collect();
-        let used = frame(ui, &quarantined(entries.len(), l), l.tr("They show signs of malware. They are locked away and cannot run.", "Các tệp này có dấu hiệu mã độc. Chúng đã bị khóa và không chạy được."),
+        let used = frame(ui, &quarantined(entries.len(), l), if entries.len() == 1 { l.tr("It shows signs of malware. It is locked away and cannot run.", "Tệp này có dấu hiệu mã độc. Tệp đã bị khóa và không chạy được.") } else { l.tr("They show signs of malware. They are locked away and cannot run.", "Các tệp này có dấu hiệu mã độc. Chúng đã bị khóa và không chạy được.") },
             &[Choice { text: l.tr("Keep in quarantine", "Giữ cách ly"), main: true, on: true }], &mut |ui| {
             ui.space(16.0);
             let inner = Rect { w: ui.area.w - 2.0, ..ui.area };

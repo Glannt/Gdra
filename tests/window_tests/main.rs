@@ -750,7 +750,7 @@ fn a_hidden_window_gets_a_notice_and_then_the_question() {
     r.get(notice, UIA_TextControlTypeId, "slow.evil.png");
     assert!(unsafe { GetWindowLongW(notice, GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0 && !evil.exists());
     press(&r, notice, "Review");
-    let question = window_with(&r, "They show signs of malware. They are locked away and cannot run.");
+    let question = window_with(&r, "It shows signs of malware. It is locked away and cannot run.");
     r.get(question, UIA_ButtonControlTypeId, "Keep in quarantine");
     // Esc is the same as Keep.
     post(question, WM_KEYDOWN, 0x1B, 0);
