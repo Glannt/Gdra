@@ -87,7 +87,7 @@ impl FileInfo {
         let mut lines = self.lines(&[("Media", "Container", ("Container", "Định dạng chứa")), ("Media", "Duration", ("Duration", "Thời lượng")), ("Media", "Bit rate", ("Bit rate", "Bitrate")),
             ("Media", "Title", ("Title", "Tiêu đề")), ("Media", "Artist", ("Artist", "Nghệ sĩ")), ("Media", "Album", ("Album", "Album"))], l);
         const KINDS: [Text; 6] = [("Audio", "Âm thanh"), ("Video", "Video"), ("Subtitle", "Phụ đề"), ("Data", "Dữ liệu"), ("Attachment", "Đính kèm"), ("Cover art", "Ảnh bìa")];
-        lines.extend(self.fields.iter().filter(|f| f[0] == "Streams").map(|f| Line::new(KINDS.into_iter().find(|k| k.0 == f[1]).unwrap_or(STREAMS), f[2].clone())));
+        lines.extend(self.fields.iter().filter(|f| f[0] == "Streams").map(|f| Line::new(KINDS.into_iter().find(|k| k.0 == f[1]).unwrap_or(STREAMS), stream(&f[2], l))));
         lines
     }
 
@@ -109,6 +109,17 @@ fn shown(field: &str, value: &str, l: Lang) -> String {
         ("Taken", v) => v.replacen(':', "-", 2),
         (_, v) => v.into(),
     }
+}
+
+/// A line of `media::info::stream_line` for the user.
+fn stream(line: &str, l: Lang) -> String {
+    if l == Lang::En { return line.into(); }
+    line.split(" · ").map(|part| match part {
+        "mono" => "1 kênh (mono)".into(),
+        "stereo" => "2 kênh (stereo)".into(),
+        p if p.ends_with(" kHz") => p.replace('.', ","),
+        p => p.into(),
+    }).collect::<Vec<String>>().join(" · ")
 }
 
 /// "4,302,118", in Vietnamese "4.302.118".
@@ -259,6 +270,14 @@ mod tests {
         assert_eq!(state(&[("Media", "Error", "x")], Some(Ok(()))), ["Streams=Not a readable media file"]);
         assert_eq!(state(&[], Some(Err(Reason::TookTooLong))), ["Streams=Took too long to read"], "the worker hung");
         assert_eq!(state(&[("Media", "Container", "MP3"), ("Media", "Duration", "3:05"), ("Streams", "Audio", "#0 mp3"), ("Streams", "Cover art", "#1 png")], Some(Ok(()))), ["Container=MP3", "Duration=3:05", "Audio=#0 mp3", "Cover art=#1 png"]);
+    }
+
+    #[test]
+    fn a_stream_is_in_the_words_and_numbers_of_the_user() {
+        let of = |value: &str| [Lang::En, Lang::Vi].map(|l| texts(&info(FileKind::Audio, &[("Media", "Container", "MP3"), ("Streams", "Audio", value)]), Some(Ok(())), l).pop().unwrap());
+        assert_eq!(of("#0 mp3 · 44.1 kHz · stereo · 192 kb/s · Tiếng Việt"), ["Audio=#0 mp3 · 44.1 kHz · stereo · 192 kb/s · Tiếng Việt", "Âm thanh=#0 mp3 · 44,1 kHz · 2 kênh (stereo) · 192 kb/s · Tiếng Việt"]);
+        assert_eq!(of("#0 aac · 48 kHz · mono")[1], "Âm thanh=#0 aac · 48 kHz · 1 kênh (mono)");
+        assert_eq!(of("#0 ac3 · 48 kHz · 5.1 · 384 kb/s")[1], "Âm thanh=#0 ac3 · 48 kHz · 5.1 · 384 kb/s");
     }
 
     #[test]

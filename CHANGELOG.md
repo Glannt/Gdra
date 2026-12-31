@@ -48,6 +48,7 @@ Gdra uses semantic versioning while it is 0.x:
 - After an undo of some results, "Show" in Activity could lead to a file that was no longer there. It now shows the first one that is left.
 - After a restart a job that was undone still says so in Activity. Before, it was listed as done, with "Show" for a file that was gone.
 - A long file name in a notice pushed the reason out of it. The name is now shortened in the middle.
+- File info in Vietnamese writes "44,1 kHz" and "2 kênh (stereo)".
 - File info did not show the dimensions of WebP, AVIF and SVG images, nor those of an image without a usual extension.
 
 ## v0.4.1
