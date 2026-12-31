@@ -116,7 +116,8 @@ impl Ffmpeg {
             match e {
                 Event::Answer(FromWorker::Step(s)) => self.state = State::Getting(s),
                 Event::Answer(FromWorker::Ffmpeg { own, folder }) => self.state = if own { State::Own(folder) } else { State::OnPath(folder) },
-                Event::Answer(FromWorker::Failed { detail, .. }) => self.error = Some(detail),
+                // The user knows that they cancelled it.
+                Event::Answer(FromWorker::Failed { detail, .. }) => self.error = (detail != Reason::Cancelled.key()).then_some(detail),
                 Event::Answer(_) => {}
                 Event::Ended(r) => {
                     self.run = None;
