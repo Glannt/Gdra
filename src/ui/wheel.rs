@@ -124,6 +124,8 @@ pub struct Wheel {
     /// The open group.
     pub group: Option<Text>,
     pub hover: Hit,
+    /// Where the pointer is, from the middle.
+    at: Option<Pt>,
     hovered: Instant,
     released: Option<Instant>,
     pub opened: Instant,
@@ -133,10 +135,10 @@ pub struct Wheel {
 
 impl Wheel {
     pub fn new(config: Config, mode: Mode, drag: bool, files: Option<FileContext>, now: Instant) -> Self {
-        let mut w = Self { drag, mode, files, config, ring: Vec::new(), group: None, hover: Hit::Outside, hovered: now, released: None, opened: now,
+        let mut w = Self { drag, mode, files, config, ring: Vec::new(), group: None, hover: Hit::Outside, at: None, hovered: now, released: None, opened: now,
             switched: now.checked_sub(SWITCHING).unwrap_or(now), switch: Switch::Turn };
         if !w.has(mode) { w.mode = w.next(); }
-        w.fill();
+        w.fill(now);
         w
     }
 
@@ -148,40 +150,49 @@ impl Wheel {
     /// The ring after this one, without those that would be empty; this one when there is no other.
     fn next(&self) -> Mode { [self.mode.next(), self.mode.next().next()].into_iter().find(|m| self.has(*m)).unwrap_or(self.mode) }
 
-    fn fill(&mut self) {
+    fn fill(&mut self, now: Instant) {
+        let was = self.lit().map(Entry::label);
         self.ring = fold(self.offered(self.mode));
         let inside = self.ring.iter().find_map(|e| match e { Entry::Group(g, v) if Some(*g) == self.group => Some(v.clone()), _ => None });
         match inside { Some(v) => self.ring = v.into_iter().map(Entry::Leaf).collect(), None => self.group = None }
+        self.hover = self.under();
+        // Another item came under the pointer: it is held from now.
+        if self.lit().map(Entry::label) != was { self.hovered = now; }
     }
 
     fn show(&mut self, mode: Mode, group: Option<Text>, how: Switch, now: Instant) {
-        (self.mode, self.group, self.switch, self.switched, self.hover) = (mode, group, how, now, Hit::Outside);
-        self.fill();
+        (self.mode, self.group, self.switch, self.switched) = (mode, group, how, now);
+        self.fill(now);
     }
 
     pub fn cycle(&mut self, now: Instant) { self.turn(self.next(), now); }
     fn turn(&mut self, to: Mode, now: Instant) { if to != self.mode || self.group.is_some() { self.show(to, None, Switch::Turn, now); } }
     pub fn set_files(&mut self, files: FileContext, now: Instant) {
         self.files = Some(files);
-        if self.has(self.mode) { self.fill(); } else { self.show(self.next(), None, Switch::Turn, now); }
+        if self.has(self.mode) { self.fill(now); } else { self.show(self.next(), None, Switch::Turn, now); }
     }
+
+    /// What the pointer is on. It may rest while the ring changes.
+    fn under(&self) -> Hit { self.at.map_or(Hit::Outside, |v| hit(v, self.ring.len())) }
 
     /// `at`: from the middle of the wheel; `None` when the pointer left it. True when it looks different now.
     pub fn point(&mut self, at: Option<Pt>, now: Instant) -> bool {
-        let h = at.map_or(Hit::Outside, |v| hit(v, self.ring.len()));
+        self.at = at;
+        let h = self.under();
         let new = h != self.hover;
         if new { (self.hover, self.hovered) = (h, now); }
         new
     }
 
+    fn lit(&self) -> Option<&Entry> { match self.hover { Hit::Item(i) => self.ring.get(i), _ => None } }
     /// The operation under the pointer.
-    pub fn leaf(&self) -> Option<Descriptor> { match self.hover { Hit::Item(i) => match self.ring.get(i) { Some(Entry::Leaf(d)) => Some(*d), _ => None }, _ => None } }
+    pub fn leaf(&self) -> Option<Descriptor> { match self.lit() { Some(Entry::Leaf(d)) => Some(*d), _ => None } }
 
     /// Opens the group under the pointer, or leaves the open one when the pointer is on the hub.
     fn enter(&mut self, now: Instant) -> bool {
-        let to = match self.hover {
-            Hit::Item(i) => match self.ring.get(i) { Some(Entry::Group(g, _)) => Some(*g), _ => return false },
-            Hit::Center if self.group.is_some() => None,
+        let to = match (self.hover, self.lit()) {
+            (_, Some(Entry::Group(g, _))) => Some(*g),
+            (Hit::Center, _) if self.group.is_some() => None,
             _ => return false,
         };
         self.show(self.mode, to, Switch::Rise, now);
@@ -353,7 +364,7 @@ mod tests {
         w.tick(now + ms(1299));
         assert_eq!(w.group, None);
         w.tick(now + ms(1300));
-        assert_eq!((w.group.is_some(), w.hover, w.switch), (true, Hit::Outside, Switch::Rise));
+        assert_eq!((w.group.is_some(), w.leaf().is_some(), w.switch), (true, true, Switch::Rise), "an item of the group is under the pointer now");
         on(&mut w, Some(0), now + ms(1400));
         w.tick(now + ms(5000));
         assert!(matches!(w.dropped(), Outcome::Run(d) if d.id == "convert.image.bmp"));
@@ -496,12 +507,71 @@ mod tests {
         let (mut w, now) = open();
         w.set_files(kinds(&[("a.wav", FileKind::Audio)]), now + ms(1200));
         assert_eq!((w.group, w.mode, labels(&w)), (None, Mode::Convert, vec!["MP3"]));
-        // A video: another ring, no group, nothing under the pointer until it moves.
+        // A video: another ring, no group.
         let (mut w, now) = open();
         w.set_files(kinds(&[("a.mp4", FileKind::Video)]), now + ms(1200));
-        assert_eq!((w.group, w.mode, w.hover, w.leaf()), (None, Mode::Actions, Hit::Outside, None));
-        assert_eq!(w.dropped(), Outcome::Close);
-        on(&mut w, Some(0), now + ms(1300));
-        assert!(w.leaf().is_some());
+        assert_eq!((w.group, w.mode), (None, Mode::Actions));
+        assert!(lit_is_under(&w) && w.leaf().is_some());
+        assert_eq!(w.dropped(), Outcome::Run(w.leaf().unwrap()));
+    }
+
+    /// The lit item is the one at the place of the pointer.
+    fn lit_is_under(w: &Wheel) -> bool { w.hover == w.at.map_or(Hit::Outside, |v| hit(v, w.ring.len())) }
+
+    #[test]
+    fn a_resting_pointer_lights_what_comes_under_it() {
+        // On WebP, then the drag turns out to carry a PNG: the ring is shorter.
+        let (mut w, now) = wheel(true, None);
+        let webp = index(&w, "WebP");
+        on(&mut w, Some(webp), now);
+        let place = w.at;
+        w.set_files(files(&["a.png"]), now + ms(500));
+        let lit = w.leaf();
+        assert!(lit_is_under(&w) && lit.is_some());
+        assert!(!w.point(place, now + ms(600)), "a move of nothing changes nothing");
+        assert_eq!((w.leaf(), w.dropped()), (lit, Outcome::Run(lit.unwrap())), "the drop runs what was lit");
+
+        // For every place, every ring and a turn of the ring.
+        for k in 0..36 {
+            let a = k as f32 * TAU / 36.0;
+            for names in [&["a.png"][..], &["a.txt"], &["a.png", "b.txt"], &[]] {
+                let (mut w, now) = wheel(true, None);
+                w.point(Some(Pt { x: a.sin() * 120.0, y: -a.cos() * 120.0 }), now);
+                w.set_files(files(names), now + ms(100));
+                assert!(lit_is_under(&w), "{names:?} at {k}");
+                w.cycle(now + ms(200));
+                assert!(lit_is_under(&w), "{names:?} at {k}, turned");
+            }
+        }
+
+        // A pointer that is not there lights nothing.
+        let (mut w, now) = wheel(true, None);
+        on(&mut w, Some(0), now);
+        w.point(None, now);
+        w.set_files(files(&["a.png"]), now);
+        assert_eq!((w.hover, w.dropped()), (Hit::Outside, Outcome::Close));
+    }
+
+    /// A group that comes under a resting pointer has to be held as long as any other.
+    #[test]
+    fn a_group_that_comes_under_the_pointer_is_held_from_then() {
+        let (mut w, now) = wheel(true, None);
+        w.point(Some(Pt { x: -100.0, y: 0.0 }), now);
+        assert!(w.leaf().is_some_and(|d| d.label.0 == "WAV" || d.label.0 == "MP3"));
+        w.set_files(files(&["a.png"]), now + ms(5000));
+        assert_eq!((w.hover, w.leaf()), (Hit::Item(index(&w, "More")), None));
+        assert_eq!(w.sleep(now + ms(5000)), Some(ms(1000)));
+        w.tick(now + ms(5999));
+        assert_eq!(w.group, None);
+        w.tick(now + ms(6000));
+        assert!(w.group.is_some() && lit_is_under(&w));
+
+        // One that was there all the time is not held anew.
+        let (mut w, now) = wheel(true, Some(files(&["a.png"])));
+        let more = index(&w, "More");
+        on(&mut w, Some(more), now);
+        w.set_files(files(&["a.png"]), now + ms(900));
+        w.tick(now + ms(1000));
+        assert!(w.group.is_some());
     }
 }
