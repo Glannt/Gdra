@@ -336,6 +336,9 @@ fn aquatic() -> Theme {
 }
 
 #[cfg(test)]
+mod again;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

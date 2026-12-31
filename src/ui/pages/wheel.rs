@@ -119,6 +119,7 @@ fn item(ui: &mut Ui, d: &Descriptor, i: usize, count: usize, on: bool) -> Option
     ui.divider(r);
     let parts = [id.at(0), id.at(1), id.at(2)];
     let lit = row.hot || parts.iter().any(|p| ui.is_focused(*p));
+    ui.note(r, lit);
     if let Some(c) = ui.canvas().filter(|_| lit) { c.fill(r, 0.0, t.subtle); }
     let mut used = None;
     let inner = r.cut_left(16.0).cut_right(8.0);

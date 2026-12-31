@@ -504,10 +504,10 @@ impl<'a> Ui<'a> {
         self.tag(color);
     }
 
-    /// Something without a node is visible here and looks so.
-    fn note(&mut self, r: Rect, look: impl Hash) {
+    /// Something without a node is visible here and looks so: a change is painted again.
+    pub fn note(&mut self, r: Rect, look: impl Hash) {
         let shown = r.intersect(self.clip);
-        if shown.is_empty() { return; }
+        if self.canvas.is_some() || shown.is_empty() { return; }
         let mut h = DefaultHasher::new();
         look.hash(&mut h);
         self.drawn.push((shown, h.finish()));
@@ -582,6 +582,8 @@ impl<'a> Ui<'a> {
             n.rect.h = used;
             n.shown = n.rect.intersect(self.clip);
         }
+        // Its round corners can come into view or leave it while the part that shows is as large as before.
+        self.note(Rect { h: used, ..top }, (top.y.to_bits(), used.to_bits()));
         self.space(used);
     }
 

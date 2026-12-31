@@ -125,7 +125,7 @@ fn toolbar(s: &mut State, ui: &mut Ui, app: &mut App, r: Rect, one: bool) {
 /// A line of the accent colour round what takes the dragged files.
 fn drop_edge(ui: &mut Ui, app: &App, r: Rect) {
     let accent = ui.theme.accent;
-    ui.tag(app.images.dragged);
+    ui.note(r.inset(-1.0, -1.0), app.images.dragged);
     if let Some(c) = ui.canvas().filter(|_| app.images.dragged) { c.stroke(r, 8.0, 2.0, accent); }
 }
 

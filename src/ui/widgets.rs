@@ -557,7 +557,11 @@ pub fn compare(ui: &mut Ui, id: Id, r: Rect, before: (&Pixels, &str), after: Opt
             c.dot(Pt { x, y: r.y + r.h / 2.0 }, 28.0, WHITE);
         }
     }
-    if after.is_some() { draw_icon(ui, icon::FLIP, Style::Icon, Rect::new(x - 8.0, r.y + r.h / 2.0 - 8.0, 16.0, 16.0), Color::new(0, 100)); }
+    // At the edge the handle is partly outside of the pictures.
+    if after.is_some() {
+        ui.note(Rect::new(x - 15.0, r.y + r.h / 2.0 - 15.0, 30.0, 30.0), split.to_bits());
+        draw_icon(ui, icon::FLIP, Style::Icon, Rect::new(x - 8.0, r.y + r.h / 2.0 - 8.0, 16.0, 16.0), Color::new(0, 100));
+    }
     let room = r.w / 2.0 - 16.0;
     for (text, left) in [(before.1, true), (after.map_or("", |a| a.1), false)] {
         if text.is_empty() { continue; }
