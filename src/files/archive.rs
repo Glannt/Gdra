@@ -1,7 +1,7 @@
 //! Zip and unzip.
 use super::transfer::split_name;
 use crate::domain::{context::{FileKind, Item}, output::{self, Temp}, reason::Reason};
-use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind}, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::{HashMap, HashSet}, fs::File, io::{self, ErrorKind, Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::Arc};
 use zip::{ZipArchive, ZipReadOptions, read::{Config, ZipArchiveMetadata, ZipFileEntry}, result::{ZipError, ZipResult}, unstable::read::ZipIterable};
 
 /// All items into one .zip next to the first item (Aggregate, ordered as selected).
@@ -106,8 +106,8 @@ fn place(entry: &ZipFileEntry) -> Result<PathBuf, String> {
 enum List {
     Every(ZipIterable<File>),
     /// By `ZipArchive`, which also finds a list that the end record describes wrongly. Of several entries with the same name it
-    /// knows only the last.
-    Unique(Arc<ZipArchiveMetadata>),
+    /// knows only the last. The number: where the list begins.
+    Unique(Arc<ZipArchiveMetadata>, u64),
 }
 
 impl List {
@@ -115,29 +115,57 @@ impl List {
         #[allow(clippy::map_identity)] // it shortens the lifetime of the entries
         Ok(match self {
             Self::Every(zip) => Box::new(zip.files()?.map(|e| e)),
-            Self::Unique(zip) => Box::new((0..zip.len()).map(|i| zip.entry(i))),
+            Self::Unique(zip, _) => Box::new((0..zip.len()).map(|i| zip.entry(i))),
         })
     }
 
     /// The outer error: the list cannot be read. The inner one: the archive is refused.
-    fn check(&mut self) -> ZipResult<Result<(), String>> {
-        let len = match self { Self::Every(zip) => zip.len(), Self::Unique(zip) => zip.len() };
+    fn check(&mut self, archive: &mut File) -> ZipResult<Result<(), String>> {
+        let len = match self { Self::Every(zip) => zip.len(), Self::Unique(zip, _) => zip.len() };
         if len > EXTRACT_MAX_ENTRIES { return Ok(Err(Reason::ZipTooManyEntries.key().into())); }
-        for entry in self.entries()? { if let Err(e) = place(&entry?) { return Ok(Err(e)); } }
-        Ok(match self { Self::Unique(zip) if zip.has_duplicate_names() => Err(Reason::ZipSameName.key().into()), _ => Ok(()) })
+        let mut last = None;
+        for entry in self.entries()? {
+            let entry = entry?;
+            if let Err(e) = place(&entry) { return Ok(Err(e)); }
+            last = Some(entry.central_header_start());
+        }
+        if matches!(self, Self::Unique(zip, _) if zip.has_duplicate_names()) { return Ok(Err(Reason::ZipSameName.key().into())); }
+        // The end record can count too few files; the others would be left out without a word.
+        Ok(if self.goes_on(last, archive)? { Err(Reason::NotZip.text("More files than the end record counts")) } else { Ok(()) })
+    }
+
+    /// Another file follows in the list after the one whose header is at `last`. Without any, the library takes the place of the
+    /// end record for that of the list; an empty zip has nothing before it.
+    fn goes_on(&mut self, last: Option<u64>, archive: &mut File) -> ZipResult<bool> {
+        let next = match (last, self) {
+            (Some(at), _) => {
+                let mut header = [0; 46];
+                archive.seek(SeekFrom::Start(at))?;
+                archive.read_exact(&mut header)?;
+                // Behind it are the name, the extra field and the comment.
+                [28, 30, 32].iter().fold(at + 46, |sum, i| sum + u16::from_le_bytes([header[*i], header[i + 1]]) as u64)
+            }
+            (None, Self::Every(zip)) => return Ok(zip.files()?.reader_mut().stream_position()? > 0),
+            (None, Self::Unique(_, start)) => return Ok(*start > 0),
+        };
+        let mut mark = Vec::new();
+        archive.seek(SeekFrom::Start(next))?;
+        archive.take(4).read_to_end(&mut mark)?;
+        Ok(mark == b"PK\x01\x02")
     }
 }
 
 fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
     let open = || File::open(archive).map_err(|e| e.to_string());
-    let checked = |list: ZipResult<List>| list.and_then(|mut l| Ok((l.check()?, l)));
+    let mut content = open()?;
+    let mut checked = |list: ZipResult<List>| list.and_then(|mut l| Ok((l.check(&mut content)?, l)));
     let (allowed, mut list) = match checked(ZipIterable::try_new(open()?, Config::default()).map(List::Every)) {
         Ok(l) => l,
-        Err(e) => checked(ZipArchive::new(open()?).map(|z| List::Unique(z.metadata()))).map_err(|_| e.to_string())?,
+        Err(e) => checked(ZipArchive::new(open()?).map(|z| List::Unique(z.metadata(), z.central_directory_start()))).map_err(|_| e.to_string())?,
     };
     // All names first: a refused archive has written nothing.
     allowed?;
-    let (mut content, mut written, mut numbers) = (open()?, 0u64, HashMap::new());
+    let (mut written, mut numbers) = (0u64, HashMap::new());
     for entry in list.entries().map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.name().unwrap_or_default().into_owned();
@@ -157,7 +185,7 @@ fn unzip_into(archive: &Path, to: &Path) -> Result<(), String> {
         let mut f = create(dir, &file.to_string_lossy(), &mut numbers).map_err(why)?;
         // Count real bytes, not the header's claim, and stop at the limit.
         let left = EXTRACT_MAX_BYTES - written;
-        let n = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut f).map_err(|e| e.to_string())?;
+        let n = std::io::copy(&mut Read::take(&mut entry, left + 1), &mut f).map_err(|e| e.to_string())?;
         // Of the packed bytes the library reads all that were claimed, also when the content ended before.
         written = written.saturating_add(n.max(packed));
         if written > EXTRACT_MAX_BYTES { return Err(Reason::ZipTooLarge.key().into()); }
@@ -185,7 +213,7 @@ fn create(dir: &Path, name: &str, numbers: &mut HashMap<String, u32>) -> io::Res
 mod tests {
     use super::*;
     use crate::domain::context::FileContext;
-    use std::{collections::BTreeMap, io::Read, time::{Duration, Instant}};
+    use std::{collections::BTreeMap, time::{Duration, Instant}};
 
     /// Every file under `dir` with its text.
     fn files(dir: &Path) -> BTreeMap<String, String> {
@@ -393,6 +421,51 @@ mod tests {
             assert_eq!(refused(&good, &|b| { let at = list(b); b[at + 16] ^= 1; }), Reason::NotZip, "{i}: wrong CRC");
             assert_eq!(refused(&good, &|b| for at in list(b)..b.len() - 4 { if b[at..].starts_with(b"PK\x01\x02") { b[at + 20..at + 24].copy_from_slice(&(u32::MAX - 1).to_le_bytes()); } }), Reason::ZipTooLarge, "{i}");
         }
+    }
+
+    /// The count of the end record is changed, also together with its size, which decides who reads the list, and with a comment
+    /// behind the last file.
+    #[test]
+    fn a_zip_with_more_files_than_it_counts_is_refused() {
+        let all = [("a.txt", "1"), ("s/b.txt", "2"), ("c.txt", "3")];
+        for count in 0..=3_u16 {
+            for (size, comment) in [(None, false), (Some(0), false), (Some(50), false), (None, true), (Some(0), true)] {
+                let d = crate::common::dir("zip-count");
+                let zip = foreign(d.join("z.zip"), &all);
+                let mut bytes = std::fs::read(&zip.path).unwrap();
+                if comment {
+                    // Of every file, so that the last one that is counted has one, too.
+                    let mut at = bytes.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+                    while bytes[at..].starts_with(b"PK\x01\x02") {
+                        let end = at + 46 + bytes[at + 28] as usize + bytes[at + 30] as usize;
+                        bytes[at + 32] = 5;
+                        bytes.splice(end..end, *b"hello");
+                        at = end + 5;
+                    }
+                    bytes[at + 12] += 15;
+                }
+                let end = bytes.windows(4).rposition(|b| b == b"PK\x05\x06").unwrap();
+                for at in [8, 10] { bytes[end + at..end + at + 2].copy_from_slice(&count.to_le_bytes()); }
+                if let Some(size) = size { bytes[end + 12..end + 16].copy_from_slice(&u32::to_le_bytes(size)); }
+                std::fs::write(&zip.path, bytes).unwrap();
+                let (out, left) = (extract(&zip), std::fs::read_dir(&d).unwrap().count());
+                let what = format!("{count} files, size {size:?}, comment: {comment}: {out:?}");
+                if count == 3 { assert_eq!(files(&out.expect(&what)), is(&all), "{what}"); continue; }
+                assert_eq!((Reason::parse(&out.expect_err(&what)).0, left), (Reason::NotZip, 1), "{what}");
+            }
+        }
+        // An end record without files in the comment of a zip with files.
+        let d = crate::common::dir("zip-count-comment");
+        let zip = foreign(d.join("z.zip"), &all);
+        let mut bytes = std::fs::read(&zip.path).unwrap();
+        let end = bytes.len() - 22;
+        bytes[end + 20] = 22;
+        bytes.extend([b"PK\x05\x06".as_slice(), &[0; 18]].concat());
+        std::fs::write(&zip.path, bytes).unwrap();
+        assert_eq!((Reason::parse(&extract(&zip).unwrap_err()).0, std::fs::read_dir(&d).unwrap().count()), (Reason::NotZip, 1));
+        // No file at all is no damage.
+        let d = crate::common::dir("zip-none");
+        assert!(files(&extract(&foreign(d.join("z.zip"), &[])).unwrap()).is_empty());
     }
 
     /// The bytes that are read count, also when the files stay small.

@@ -41,6 +41,7 @@ Gdra uses semantic versioning while it is 0.x:
 - An undo that was refused can be tried again from Activity, for the files that are left.
 - Zip refused files of the same name from different folders. They now get a number in the zip: "a.png", "a (1).png". "a.png" and "A.PNG" are different names and stay as they are.
 - Extract refused a zip with two names that are the same to Windows, and kept only the last of two entries with exactly the same name. The later file now gets a number and nothing is lost.
+- Extract refuses a zip that holds more files than it says as damaged. Before, only some of them were extracted and the job was "done".
 - The Images page uses the whole width of a large window.
 - The wheel leaves out rings that have nothing for the files: a video opens it at Actions at once.
 - The wheel also opens when its key is pressed after the mouse button but just before the drag begins.
